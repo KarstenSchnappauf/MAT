@@ -8,6 +8,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config import *
+from utils.logger import logger
 import openai
 import tiktoken
 from collections import Counter
@@ -30,11 +31,36 @@ def sparse_vector(text:str) -> Dict[str, float]:
     return {token: float(count) for token, count in counts.items()}
 
 def hybrid_search(query:str, top_k:int=TOP_K) -> List[Dict]:
+    # Log retrieval start
+    logger.log_agent_start("RETRIEVAL", "hybrid_search", {
+        "query": query[:200],
+        "top_k": top_k,
+        "collection": QDRANT_COLLECTION
+    })
+    
+    logger.log_agent_progress("RETRIEVAL", "Generating dense embeddings")
     dense_vec = embed_text(query)
+    
+    logger.log_agent_progress("RETRIEVAL", "Generating sparse vectors")
     sparse_vec = sparse_vector(query)
+    
+    search_type = "hybrid"
+    performance_metrics = {}
     
     # Try proper hybrid search using bundesgesetze collection schema
     try:
+        logger.log_agent_reasoning("RETRIEVAL", 
+            "Attempting hybrid search with dense + sparse vectors using bundesgesetze collection schema",
+            {
+                "dense_vector_size": len(dense_vec) if dense_vec else 0,
+                "sparse_vector_tokens": len(sparse_vec) if sparse_vec else 0,
+                "collection_schema": {
+                    "dense_vector_name": "'' (unnamed)",
+                    "sparse_vector_name": "lexical"
+                }
+            }
+        )
+        
         from qdrant_client.models import SparseVector, Prefetch, FusionQuery, Fusion
         
         # Convert string tokens to indices (hash-based mapping for consistency)
@@ -44,6 +70,9 @@ def hybrid_search(query:str, top_k:int=TOP_K) -> List[Dict]:
         
         # Create sparse vector in Qdrant format
         qdrant_sparse = {"indices": sparse_indices, "values": sparse_values}
+        
+        logger.log_agent_progress("RETRIEVAL", "Executing hybrid search with prefetch",
+            f"Dense prefetch: {top_k * 2}, Sparse prefetch: {top_k * 2}")
         
         # Use prefetch for proper hybrid search matching bundesgesetze schema
         prefetch = [
@@ -67,10 +96,24 @@ def hybrid_search(query:str, top_k:int=TOP_K) -> List[Dict]:
             with_payload=True,
         )
         hits = result.points
-        print(f"✅ Hybrid search successful: {len(hits)} results found")
+        
+        performance_metrics = {
+            "search_type": "hybrid_successful",
+            "results_found": len(hits),
+            "dense_prefetch_limit": top_k * 2,
+            "sparse_prefetch_limit": top_k * 2,
+            "fusion_method": "RRF"
+        }
         
     except Exception as e:
-        print(f"Hybrid search failed, falling back to dense search: {e}")
+        logger.log_error("RETRIEVAL", e, {
+            "attempted_search_type": "hybrid",
+            "fallback_action": "dense_only_search"
+        })
+        
+        logger.log_agent_progress("RETRIEVAL", "Falling back to dense-only search")
+        search_type = "dense_only"
+        
         # Fallback to dense-only search
         hits = client.search(
             collection_name=QDRANT_COLLECTION,
@@ -78,6 +121,13 @@ def hybrid_search(query:str, top_k:int=TOP_K) -> List[Dict]:
             limit=top_k,
             with_payload=True,
         )
+        
+        performance_metrics = {
+            "search_type": "dense_fallback",
+            "results_found": len(hits),
+            "error_reason": str(e)
+        }
+    # Process results
     results = []
     for h in hits:
         payload = h.payload or {}
@@ -89,4 +139,20 @@ def hybrid_search(query:str, top_k:int=TOP_K) -> List[Dict]:
             "metadata": payload.get("metadata", {}),
             "parent_law": payload.get("parent_law")
         })
+    
+    # Log detailed retrieval results
+    logger.log_retrieval_results(query, results, search_type)
+    
+    # Log completion with performance metrics
+    logger.log_agent_output("RETRIEVAL", "hybrid_search", {
+        "results_count": len(results),
+        "top_results": [
+            {
+                "score": r["score"],
+                "law_title": r["law_title"],
+                "content_preview": r["content"][:100] + "..." if r["content"] and len(r["content"]) > 100 else r["content"]
+            } for r in results[:3]
+        ]
+    }, performance_metrics)
+    
     return results

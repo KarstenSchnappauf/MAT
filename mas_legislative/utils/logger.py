@@ -1,0 +1,272 @@
+import time
+import json
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+from enum import Enum
+
+class LogLevel(Enum):
+    DEBUG = "DEBUG"
+    INFO = "INFO"
+    SUCCESS = "SUCCESS"
+    WARNING = "WARNING"
+    ERROR = "ERROR"
+
+class Colors:
+    """ANSI color codes for terminal output"""
+    RESET = '\033[0m'
+    BOLD = '\033[1m'
+    
+    # Standard colors
+    BLACK = '\033[30m'
+    RED = '\033[31m'
+    GREEN = '\033[32m'
+    YELLOW = '\033[33m'
+    BLUE = '\033[34m'
+    MAGENTA = '\033[35m'
+    CYAN = '\033[36m'
+    WHITE = '\033[37m'
+    
+    # Bright colors
+    BRIGHT_BLACK = '\033[90m'
+    BRIGHT_RED = '\033[91m'
+    BRIGHT_GREEN = '\033[92m'
+    BRIGHT_YELLOW = '\033[93m'
+    BRIGHT_BLUE = '\033[94m'
+    BRIGHT_MAGENTA = '\033[95m'
+    BRIGHT_CYAN = '\033[96m'
+    BRIGHT_WHITE = '\033[97m'
+    
+    # Background colors
+    BG_BLACK = '\033[40m'
+    BG_RED = '\033[41m'
+    BG_GREEN = '\033[42m'
+    BG_YELLOW = '\033[43m'
+    BG_BLUE = '\033[44m'
+    BG_MAGENTA = '\033[45m'
+    BG_CYAN = '\033[46m'
+    BG_WHITE = '\033[47m'
+
+class AgentLogger:
+    """Enhanced logger for Multi-Agent System with detailed tracking"""
+    
+    def __init__(self):
+        self.start_time = time.time()
+        self.current_step = 0
+        self.total_steps = 0
+        self.agent_timings = {}
+        self.workflow_state = {}
+        
+        # Agent-specific emojis and colors
+        self.agent_config = {
+            "PLANNER": {"emoji": "🧠", "color": Colors.BRIGHT_BLUE},
+            "RETRIEVAL": {"emoji": "🔍", "color": Colors.BRIGHT_CYAN},
+            "CONSTITUTION_VERIFIER": {"emoji": "⚖️", "color": Colors.BRIGHT_YELLOW},
+            "COLLISION_DETECTOR": {"emoji": "⚡", "color": Colors.BRIGHT_RED},
+            "DELEGATION_CHECKER": {"emoji": "📋", "color": Colors.BRIGHT_MAGENTA},
+            "TEMPORAL_AGENT": {"emoji": "⏰", "color": Colors.BRIGHT_GREEN},
+            "STRUCTURE_AGENT": {"emoji": "🏗️", "color": Colors.CYAN},
+            "LANGUAGE_REVIEWER": {"emoji": "📝", "color": Colors.MAGENTA},
+            "EXPLAINER": {"emoji": "📄", "color": Colors.BRIGHT_WHITE},
+            "WORKFLOW": {"emoji": "🔄", "color": Colors.GREEN},
+            "SYSTEM": {"emoji": "⚙️", "color": Colors.YELLOW}
+        }
+    
+    def _get_timestamp(self) -> str:
+        """Get formatted timestamp"""
+        return datetime.now().strftime("%H:%M:%S.%f")[:-3]
+    
+    def _get_elapsed_time(self) -> str:
+        """Get elapsed time since start"""
+        elapsed = time.time() - self.start_time
+        return f"{elapsed:.2f}s"
+    
+    def _format_agent_header(self, agent_name: str, action: str) -> str:
+        """Format agent header with emoji and colors"""
+        config = self.agent_config.get(agent_name, {"emoji": "🤖", "color": Colors.WHITE})
+        emoji = config["emoji"]
+        color = config["color"]
+        
+        timestamp = self._get_timestamp()
+        elapsed = self._get_elapsed_time()
+        
+        header = f"{color}{Colors.BOLD}{emoji} [{timestamp}] {agent_name}:{Colors.RESET} {action}"
+        return header
+    
+    def _format_data(self, data: Any, indent: int = 2) -> str:
+        """Format data for display with proper indentation"""
+        if isinstance(data, dict):
+            if len(data) == 0:
+                return "{}"
+            formatted = "{\n"
+            for key, value in data.items():
+                if isinstance(value, str) and len(value) > 100:
+                    # Truncate long strings
+                    value_str = f'"{value[:100]}..."'
+                elif isinstance(value, (dict, list)):
+                    value_str = self._format_data(value, indent + 2)
+                else:
+                    value_str = json.dumps(value, ensure_ascii=False)
+                
+                formatted += " " * indent + f'"{key}": {value_str},\n'
+            formatted = formatted.rstrip(',\n') + "\n" + " " * (indent-2) + "}"
+            return formatted
+        elif isinstance(data, list):
+            if len(data) == 0:
+                return "[]"
+            if len(data) > 3:
+                return f"[{len(data)} items: {data[0]}, {data[1]}, ...]"
+            return json.dumps(data, ensure_ascii=False, indent=2)
+        else:
+            return json.dumps(data, ensure_ascii=False)
+    
+    def _print_with_indent(self, message: str, indent: int = 0):
+        """Print message with proper indentation"""
+        indent_str = "  " * indent
+        for line in message.split('\n'):
+            print(f"{indent_str}{line}")
+    
+    def log_workflow_start(self, pdf_path: str, output_path: str):
+        """Log workflow initialization"""
+        print(f"\n{Colors.BRIGHT_GREEN}{'='*80}{Colors.RESET}")
+        print(f"{Colors.BRIGHT_GREEN}{Colors.BOLD}🚀 MULTI-AGENT LEGISLATIVE ANALYSIS STARTED{Colors.RESET}")
+        print(f"{Colors.BRIGHT_GREEN}{'='*80}{Colors.RESET}")
+        
+        header = self._format_agent_header("SYSTEM", "Initializing workflow")
+        print(header)
+        self._print_with_indent(f"{Colors.CYAN}📄 Input PDF:{Colors.RESET} {pdf_path}", 1)
+        self._print_with_indent(f"{Colors.CYAN}📝 Output Report:{Colors.RESET} {output_path}", 1)
+        self._print_with_indent(f"{Colors.CYAN}⏱️  Started at:{Colors.RESET} {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", 1)
+        print()
+    
+    def log_agent_start(self, agent_name: str, action: str, input_data: Dict[str, Any] = None):
+        """Log agent start with input data"""
+        header = self._format_agent_header(agent_name, f"Starting {action}")
+        print(header)
+        
+        if input_data:
+            self._print_with_indent(f"{Colors.BRIGHT_BLACK}📥 Input Data:{Colors.RESET}", 1)
+            formatted_input = self._format_data(input_data)
+            self._print_with_indent(formatted_input, 2)
+        
+        # Start timing for this agent
+        self.agent_timings[f"{agent_name}_{action}"] = time.time()
+    
+    def log_agent_reasoning(self, agent_name: str, reasoning: str, context: Dict[str, Any] = None):
+        """Log agent reasoning process"""
+        header = self._format_agent_header(agent_name, "Reasoning")
+        print(header)
+        
+        self._print_with_indent(f"{Colors.BRIGHT_BLACK}🧠 Thought Process:{Colors.RESET}", 1)
+        self._print_with_indent(f"{Colors.WHITE}{reasoning}{Colors.RESET}", 2)
+        
+        if context:
+            self._print_with_indent(f"{Colors.BRIGHT_BLACK}📋 Context:{Colors.RESET}", 1)
+            formatted_context = self._format_data(context)
+            self._print_with_indent(formatted_context, 2)
+    
+    def log_agent_progress(self, agent_name: str, step: str, details: str = None):
+        """Log agent progress step"""
+        header = self._format_agent_header(agent_name, f"Progress: {step}")
+        print(header)
+        
+        if details:
+            self._print_with_indent(f"{Colors.BRIGHT_BLACK}ℹ️  Details:{Colors.RESET} {details}", 1)
+    
+    def log_agent_output(self, agent_name: str, action: str, output_data: Dict[str, Any], 
+                        performance_metrics: Dict[str, Any] = None):
+        """Log agent completion with output data and performance"""
+        # Calculate timing
+        timing_key = f"{agent_name}_{action}"
+        duration = 0
+        if timing_key in self.agent_timings:
+            duration = time.time() - self.agent_timings[timing_key]
+            del self.agent_timings[timing_key]
+        
+        header = self._format_agent_header(agent_name, f"Completed {action}")
+        print(header)
+        
+        # Show performance first
+        if performance_metrics or duration > 0:
+            self._print_with_indent(f"{Colors.BRIGHT_BLACK}⚡ Performance:{Colors.RESET}", 1)
+            if duration > 0:
+                self._print_with_indent(f"Duration: {Colors.GREEN}{duration:.3f}s{Colors.RESET}", 2)
+            if performance_metrics:
+                for metric, value in performance_metrics.items():
+                    self._print_with_indent(f"{metric}: {Colors.YELLOW}{value}{Colors.RESET}", 2)
+        
+        # Show output data
+        if output_data:
+            self._print_with_indent(f"{Colors.BRIGHT_BLACK}📤 Output Data:{Colors.RESET}", 1)
+            formatted_output = self._format_data(output_data)
+            self._print_with_indent(formatted_output, 2)
+        
+        print()  # Add spacing after agent completion
+    
+    def log_retrieval_results(self, query: str, results: List[Dict], search_type: str = "hybrid"):
+        """Log detailed retrieval results"""
+        header = self._format_agent_header("RETRIEVAL", f"Search Results ({search_type})")
+        print(header)
+        
+        self._print_with_indent(f"{Colors.BRIGHT_BLACK}🔍 Query:{Colors.RESET} {query[:100]}{'...' if len(query) > 100 else ''}", 1)
+        self._print_with_indent(f"{Colors.BRIGHT_BLACK}📊 Results Found:{Colors.RESET} {Colors.GREEN}{len(results)}{Colors.RESET}", 1)
+        
+        if results:
+            self._print_with_indent(f"{Colors.BRIGHT_BLACK}🎯 Top Results:{Colors.RESET}", 1)
+            for i, result in enumerate(results[:3]):  # Show top 3 results
+                score = result.get('score', 'N/A')
+                content = result.get('content', result.get('text', ''))[:150]
+                if len(content) > 150:
+                    content += "..."
+                
+                self._print_with_indent(f"{Colors.CYAN}#{i+1}{Colors.RESET} (Score: {Colors.YELLOW}{score}{Colors.RESET})", 2)
+                self._print_with_indent(f"{Colors.WHITE}{content}{Colors.RESET}", 3)
+        print()
+    
+    def log_step_progress(self, current_step: int, total_steps: int, step_description: str):
+        """Log overall workflow step progress"""
+        self.current_step = current_step
+        self.total_steps = total_steps
+        
+        progress_percent = (current_step / total_steps) * 100 if total_steps > 0 else 0
+        progress_bar = "█" * int(progress_percent / 5) + "░" * (20 - int(progress_percent / 5))
+        
+        header = self._format_agent_header("WORKFLOW", f"Step {current_step}/{total_steps}")
+        print(header)
+        
+        self._print_with_indent(f"{Colors.BRIGHT_BLACK}📋 Description:{Colors.RESET} {step_description}", 1)
+        self._print_with_indent(f"{Colors.BRIGHT_BLACK}📈 Progress:{Colors.RESET} [{Colors.GREEN}{progress_bar}{Colors.RESET}] {progress_percent:.1f}%", 1)
+        print()
+    
+    def log_error(self, agent_name: str, error: Exception, context: Dict[str, Any] = None):
+        """Log error with context"""
+        header = self._format_agent_header(agent_name, f"ERROR: {type(error).__name__}")
+        print(f"{Colors.RED}{header}{Colors.RESET}")
+        
+        self._print_with_indent(f"{Colors.RED}❌ Error Message:{Colors.RESET} {str(error)}", 1)
+        
+        if context:
+            self._print_with_indent(f"{Colors.BRIGHT_BLACK}📋 Error Context:{Colors.RESET}", 1)
+            formatted_context = self._format_data(context)
+            self._print_with_indent(formatted_context, 2)
+        print()
+    
+    def log_workflow_complete(self, total_findings: int, report_path: str):
+        """Log workflow completion"""
+        total_duration = time.time() - self.start_time
+        
+        print(f"\n{Colors.BRIGHT_GREEN}{'='*80}{Colors.RESET}")
+        print(f"{Colors.BRIGHT_GREEN}{Colors.BOLD}✅ ANALYSIS COMPLETED SUCCESSFULLY{Colors.RESET}")
+        print(f"{Colors.BRIGHT_GREEN}{'='*80}{Colors.RESET}")
+        
+        header = self._format_agent_header("SYSTEM", "Workflow completed")
+        print(header)
+        
+        self._print_with_indent(f"{Colors.CYAN}📊 Total Findings:{Colors.RESET} {Colors.GREEN}{total_findings}{Colors.RESET}", 1)
+        self._print_with_indent(f"{Colors.CYAN}📝 Report Saved:{Colors.RESET} {report_path}", 1)
+        self._print_with_indent(f"{Colors.CYAN}⏱️  Total Duration:{Colors.RESET} {Colors.GREEN}{total_duration:.2f}s{Colors.RESET}", 1)
+        self._print_with_indent(f"{Colors.CYAN}🏁 Completed at:{Colors.RESET} {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", 1)
+        
+        print(f"{Colors.BRIGHT_GREEN}{'='*80}{Colors.RESET}\n")
+
+# Global logger instance
+logger = AgentLogger()
