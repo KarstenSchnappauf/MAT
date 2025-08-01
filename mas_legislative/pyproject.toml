@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mas_legislative"
+version = "0.1.0"
+description = "Multi-Agent System for Legislative Analysis"
+authors = [
+    {name = "MAS Legislative Team", email = "team@mas-legislative.com"}
+]
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = [
+    "langchain>=0.1.14,<0.2.0",
+    "langgraph>=0.0.20,<0.1.0",
+    "openai>=1.14.0,<2.0.0",
+    "qdrant-client>=1.9.1,<2.0.0",
+    "pdfplumber>=0.10.3,<0.12.0",
+    "pydantic>=2.6.4,<3.0.0",
+    "python-dotenv>=1.0.1,<2.0.0",
+    "tiktoken>=0.5.2,<0.6.0",
+    "numpy>=1.24.0,<2.0.0",
+    "requests>=2.28.0,<3.0.0",
+    "typing-extensions>=4.0.0,<5.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "black>=22.0.0",
+    "flake8>=5.0.0",
+    "mypy>=1.0.0",
+]
+
+[project.scripts]
+mas-legislative = "mas_legislative.main:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["*"]
+
+[tool.black]
+line-length = 88
+target-version = ['py38']
+
+[tool.mypy]
+python_version = "3.8"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true 
