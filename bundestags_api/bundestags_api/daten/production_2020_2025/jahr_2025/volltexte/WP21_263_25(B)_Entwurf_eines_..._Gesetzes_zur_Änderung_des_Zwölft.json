@@ -1,0 +1,33 @@
+{
+  "id": "280403",
+  "drucksachetyp": "Gesetzentwurf",
+  "dokumentart": "Drucksache",
+  "autoren_anzahl": 0,
+  "typ": "Dokument",
+  "vorgangsbezug_anzahl": 1,
+  "dokumentnummer": "263/25(B)",
+  "wahlperiode": 21,
+  "herausgeber": "BR",
+  "pdf_hash": "04e29c60bb86d505d253b1058a32fb8a",
+  "aktualisiert": "2025-07-11T15:26:39+02:00",
+  "vorgangsbezug": [
+    {
+      "id": "322916",
+      "titel": "... Gesetz zur Änderung des Zwölften Buches Sozialgesetzbuch",
+      "vorgangstyp": "Gesetzgebung"
+    }
+  ],
+  "fundstelle": {
+    "pdf_url": "https://dserver.bundestag.de/brd/2025/0263-25B.pdf",
+    "id": "280403",
+    "dokumentnummer": "263/25(B)",
+    "datum": "2025-07-11",
+    "dokumentart": "Drucksache",
+    "drucksachetyp": "Gesetzentwurf",
+    "herausgeber": "BR",
+    "urheber": []
+  },
+  "text": "Bundesrat Drucksache 263/25 (Beschluss) \n   \n  \n \n11.07.25 \n \n \n \n* Von einem nochmaligen Umdruck wird abgesehen. \nGesetzentwurf \ndes Bundesrates \nEntwurf eines ... Gesetzes zur Änderung des Zwölften Buches \nSozialgesetzbuch \nDer Bundesrat hat in seiner 1056. Sitzung am 11. Juli 2025 beschlossen, den \n \nEntwurf eines ... Gesetzes zur Änderung des Zwölften Buches Sozialgesetzbuch \n \ngemäß Artikel 76 Absatz 1 des Grundgesetzes beim Deutschen Bundestag\neinzubringen. \nDer Beschluss hat den Gesetzentwurf in der vom Bundesrat am 27. September 2024 \nbeschlossenen Fassung zum Inhalt - Drucksache 333/24 (Beschluss).*",
+  "titel": "Entwurf eines ... Gesetzes zur Änderung des Zwölften Buches Sozialgesetzbuch",
+  "datum": "2025-07-11"
+}

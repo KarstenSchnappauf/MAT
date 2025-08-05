@@ -12,11 +12,17 @@ from utils.logger import logger
 import openai
 import tiktoken
 from collections import Counter
+from typing import Union, Dict, Any, List
+import numpy as np
+import requests
 
 # Create OpenAI client
 client_openai = openai.OpenAI(api_key=OPENAI_API_KEY)
 
 client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
+
+# EU Law collection name
+EU_LAW_COLLECTION = "eu_law"
 
 enc = tiktoken.get_encoding("cl100k_base")
 
@@ -30,66 +36,147 @@ def sparse_vector(text:str) -> Dict[str, float]:
     # Map token -> weight (simple term frequency)
     return {token: float(count) for token, count in counts.items()}
 
-def hybrid_search(query:str, top_k:int=TOP_K) -> List[Dict]:
-    # Log retrieval start
-    logger.log_agent_start("RETRIEVAL", "hybrid_search", {
+def dual_collection_search(query: str, collections: List[str] = None, top_k: int = TOP_K, collection_weights: Dict[str, float] = None) -> List[Dict]:
+    """
+    Advanced dual collection search with intelligent result fusion
+    
+    Args:
+        query: Search query
+        collections: List of collections to search (default: ["bundesgesetze"])
+        top_k: Number of results per collection
+        collection_weights: Weights for each collection (default: equal weighting)
+    
+    Returns:
+        List of search results with collection metadata
+    """
+    if collections is None:
+        collections = [QDRANT_COLLECTION]  # Default to bundesgesetze only
+    
+    if collection_weights is None:
+        collection_weights = {col: 1.0 for col in collections}
+    
+    logger.log_agent_start("RETRIEVAL", "dual_collection_search", {
         "query": query[:200],
-        "top_k": top_k,
-        "collection": QDRANT_COLLECTION
+        "collections": collections,
+        "top_k_per_collection": top_k,
+        "collection_weights": collection_weights
     })
     
-    logger.log_agent_progress("RETRIEVAL", "Generating dense embeddings")
-    dense_vec = embed_text(query)
+    all_results = []
+    collection_performances = {}
     
-    logger.log_agent_progress("RETRIEVAL", "Generating sparse vectors")
+    for collection in collections:
+        try:
+            logger.log_agent_progress("RETRIEVAL", f"Searching collection: {collection}")
+            
+            # Get results from this collection
+            collection_results = _search_single_collection(query, collection, top_k)
+            
+            # Add collection metadata and apply weighting
+            weight = collection_weights.get(collection, 1.0)
+            for result in collection_results:
+                result['source_collection'] = collection
+                result['original_score'] = result['score']
+                result['weighted_score'] = result['score'] * weight
+                result['collection_weight'] = weight
+            
+            all_results.extend(collection_results)
+            collection_performances[collection] = {
+                "results_found": len(collection_results),
+                "avg_score": sum(r['original_score'] for r in collection_results) / len(collection_results) if collection_results else 0,
+                "weight_applied": weight
+            }
+            
+        except Exception as e:
+            logger.log_error("RETRIEVAL", e, {
+                "collection": collection,
+                "query": query[:100],
+                "fallback_action": "skip_collection"
+            })
+            collection_performances[collection] = {
+                "error": str(e),
+                "results_found": 0
+            }
+    
+    # Sort by weighted score and take top results
+    all_results.sort(key=lambda x: x['weighted_score'], reverse=True)
+    final_results = all_results[:top_k]
+    
+    # Log comprehensive results
+    logger.log_agent_output("RETRIEVAL", "dual_collection_search", {
+        "total_results": len(final_results),
+        "collections_searched": len(collections),
+        "collection_performances": collection_performances,
+        "top_results": [
+            {
+                "score": r["weighted_score"],
+                "original_score": r["original_score"],
+                "collection": r["source_collection"],
+                "content_preview": r["content"][:100] + "..." if r.get("content") and len(r["content"]) > 100 else r.get("content")
+            } for r in final_results[:3]
+        ]
+    }, {
+        "search_type": "dual_collection",
+        "collections_successful": len([k for k, v in collection_performances.items() if "error" not in v]),
+        "total_weighted_results": len(all_results)
+    })
+    
+    return final_results
+
+def _search_single_collection(query: str, collection_name: str, top_k: int) -> List[Dict]:
+    """Search a single collection with hybrid search"""
+    logger.log_agent_progress("RETRIEVAL", f"Generating embeddings for {collection_name}")
+    dense_vec = embed_text(query)
     sparse_vec = sparse_vector(query)
     
     search_type = "hybrid"
     performance_metrics = {}
     
-    # Try proper hybrid search using bundesgesetze collection schema
     try:
         logger.log_agent_reasoning("RETRIEVAL", 
-            "Attempting hybrid search with dense + sparse vectors using bundesgesetze collection schema",
+            f"Attempting hybrid search on {collection_name} collection",
             {
                 "dense_vector_size": len(dense_vec) if dense_vec else 0,
                 "sparse_vector_tokens": len(sparse_vec) if sparse_vec else 0,
-                "collection_schema": {
-                    "dense_vector_name": "'' (unnamed)",
-                    "sparse_vector_name": "lexical"
-                }
+                "collection": collection_name
             }
         )
         
         from qdrant_client.models import SparseVector, Prefetch, FusionQuery, Fusion
         
-        # Convert string tokens to indices (hash-based mapping for consistency)
-        token_to_index = {token: abs(hash(token)) % 50000 for token in sparse_vec.keys()}
+        # Convert string tokens to indices (ensure uniqueness)
+        token_to_index = {}
+        used_indices = set()
+        for token in sparse_vec.keys():
+            index = abs(hash(token)) % 50000
+            # Handle hash collisions by incrementing
+            while index in used_indices:
+                index = (index + 1) % 50000
+            token_to_index[token] = index
+            used_indices.add(index)
+        
         sparse_indices = list(token_to_index.values())
         sparse_values = [sparse_vec[token] for token in sparse_vec.keys()]
         
         # Create sparse vector in Qdrant format
         qdrant_sparse = {"indices": sparse_indices, "values": sparse_values}
         
-        logger.log_agent_progress("RETRIEVAL", "Executing hybrid search with prefetch",
-            f"Dense prefetch: {top_k * 2}, Sparse prefetch: {top_k * 2}")
-        
-        # Use prefetch for proper hybrid search matching bundesgesetze schema
+        # Use prefetch for hybrid search
         prefetch = [
             Prefetch(
-                query=qdrant_sparse,  # Sparse vector as dict
-                using="lexical",      # Using "lexical" sparse vector name from bundesgesetze
+                query=qdrant_sparse,
+                using="lexical",
                 limit=top_k * 2,
             ),
             Prefetch(
                 query=dense_vec,
-                using="",             # Using unnamed default dense vector from bundesgesetze
+                using="",
                 limit=top_k * 2,
             ),
         ]
         
         result = client.query_points(
-            collection_name=QDRANT_COLLECTION,
+            collection_name=collection_name,
             prefetch=prefetch,
             query=FusionQuery(fusion=Fusion.RRF),
             limit=top_k,
@@ -100,23 +187,20 @@ def hybrid_search(query:str, top_k:int=TOP_K) -> List[Dict]:
         performance_metrics = {
             "search_type": "hybrid_successful",
             "results_found": len(hits),
-            "dense_prefetch_limit": top_k * 2,
-            "sparse_prefetch_limit": top_k * 2,
-            "fusion_method": "RRF"
+            "collection": collection_name
         }
         
     except Exception as e:
         logger.log_error("RETRIEVAL", e, {
+            "collection": collection_name,
             "attempted_search_type": "hybrid",
             "fallback_action": "dense_only_search"
         })
         
-        logger.log_agent_progress("RETRIEVAL", "Falling back to dense-only search")
-        search_type = "dense_only"
-        
         # Fallback to dense-only search
+        search_type = "dense_only"
         hits = client.search(
-            collection_name=QDRANT_COLLECTION,
+            collection_name=collection_name,
             query_vector=dense_vec,
             limit=top_k,
             with_payload=True,
@@ -125,34 +209,196 @@ def hybrid_search(query:str, top_k:int=TOP_K) -> List[Dict]:
         performance_metrics = {
             "search_type": "dense_fallback",
             "results_found": len(hits),
+            "collection": collection_name,
             "error_reason": str(e)
         }
-    # Process results
+    
+    # Process results with collection-specific metadata handling
     results = []
     for h in hits:
         payload = h.payload or {}
-        results.append({
-            "id": h.id,
-            "score": h.score,
-            "content": payload.get("content"),
-            "law_title": payload.get("parent_law", {}).get("law_title") if payload.get("parent_law") else None,
-            "metadata": payload.get("metadata", {}),
-            "parent_law": payload.get("parent_law")
-        })
-    
-    # Log detailed retrieval results
-    logger.log_retrieval_results(query, results, search_type)
-    
-    # Log completion with performance metrics
-    logger.log_agent_output("RETRIEVAL", "hybrid_search", {
-        "results_count": len(results),
-        "top_results": [
-            {
-                "score": r["score"],
-                "law_title": r["law_title"],
-                "content_preview": r["content"][:100] + "..." if r["content"] and len(r["content"]) > 100 else r["content"]
-            } for r in results[:3]
-        ]
-    }, performance_metrics)
+        
+        # Handle different collection schemas
+        if collection_name == EU_LAW_COLLECTION:
+            # EU Law specific metadata
+            law_info = payload.get("parent_law", {})
+            results.append({
+                "id": h.id,
+                "score": h.score,
+                "content": payload.get("content"),
+                "law_title": law_info.get("law_title") or payload.get("law_names", {}).get("subject_title"),
+                "regulation_number": law_info.get("regulation_number"),
+                "document_type": law_info.get("document_type"),
+                "oj_reference": law_info.get("oj_reference"),
+                "adoption_date": law_info.get("adoption_date"),
+                "metadata": payload.get("metadata", {}),
+                "parent_law": law_info,
+                "collection_type": "eu_law"
+            })
+        else:
+            # Bundesgesetze specific metadata
+            results.append({
+                "id": h.id,
+                "score": h.score,
+                "content": payload.get("content"),
+                "law_title": payload.get("parent_law", {}).get("law_title") if payload.get("parent_law") else None,
+                "metadata": payload.get("metadata", {}),
+                "parent_law": payload.get("parent_law"),
+                "collection_type": "bundesgesetze"
+            })
     
     return results
+
+def hybrid_search(query:str, top_k:int=TOP_K) -> List[Dict]:
+    """
+    Legacy hybrid search function - maintained for backward compatibility
+    Searches only the bundesgesetze collection
+    """
+    return dual_collection_search(query, [QDRANT_COLLECTION], top_k)
+
+def smart_collection_search(query: str, collections: List[str], top_k: int = TOP_K, 
+                           confidence_threshold: float = 0.7) -> Dict[str, Any]:
+    """
+    Intelligent collection search with confidence assessment
+    
+    Args:
+        query: Search query
+        collections: Collections to search  
+        top_k: Results per collection
+        confidence_threshold: Minimum confidence for results
+    
+    Returns:
+        Dict with results and confidence metrics
+    """
+    logger.log_agent_start("RETRIEVAL", "smart_collection_search", {
+        "query": query[:200],
+        "collections": collections,
+        "confidence_threshold": confidence_threshold
+    })
+    
+    # Search all collections
+    all_results = dual_collection_search(query, collections, top_k)
+    
+    # Assess confidence based on score distribution and collection diversity
+    confidence_metrics = _assess_search_confidence(all_results, collections)
+    
+    # Filter results by confidence if needed
+    high_confidence_results = [
+        r for r in all_results 
+        if r.get('weighted_score', 0) >= confidence_threshold
+    ]
+    
+    search_assessment = {
+        "results": all_results,
+        "high_confidence_results": high_confidence_results,
+        "confidence_metrics": confidence_metrics,
+        "needs_additional_search": confidence_metrics.get("overall_confidence", 0) < confidence_threshold,
+        "recommended_additional_collections": _recommend_additional_collections(query, confidence_metrics, collections)
+    }
+    
+    logger.log_agent_output("RETRIEVAL", "smart_collection_search", {
+        "total_results": len(all_results),
+        "high_confidence_results": len(high_confidence_results),
+        "overall_confidence": confidence_metrics.get("overall_confidence", 0),
+        "needs_additional_search": search_assessment["needs_additional_search"],
+        "recommended_collections": search_assessment["recommended_additional_collections"]
+    }, confidence_metrics)
+    
+    return search_assessment
+
+def _assess_search_confidence(results: List[Dict], collections: List[str]) -> Dict[str, Any]:
+    """Assess confidence of search results"""
+    if not results:
+        return {
+            "overall_confidence": 0.0,
+            "score_distribution": "no_results",
+            "collection_coverage": 0.0,
+            "top_score": 0.0
+        }
+    
+    scores = [r.get('weighted_score', 0) for r in results]
+    top_score = max(scores) if scores else 0
+    avg_score = sum(scores) / len(scores) if scores else 0
+    
+    # Collection diversity
+    collections_with_results = set(r.get('source_collection') for r in results)
+    collection_coverage = len(collections_with_results) / len(collections) if collections else 0
+    
+    # Score distribution assessment
+    score_std = np.std(scores) if len(scores) > 1 else 0
+    score_distribution = "uniform" if score_std < 0.1 else "varied"
+    
+    # Overall confidence calculation
+    confidence_factors = [
+        top_score * 0.4,  # Top result quality
+        avg_score * 0.3,  # Average quality
+        collection_coverage * 0.2,  # Collection diversity
+        min(len(results) / 10, 1.0) * 0.1  # Result quantity (capped)
+    ]
+    
+    overall_confidence = sum(confidence_factors)
+    
+    return {
+        "overall_confidence": overall_confidence,
+        "top_score": top_score,
+        "avg_score": avg_score,
+        "score_distribution": score_distribution,
+        "collection_coverage": collection_coverage,
+        "collections_with_results": list(collections_with_results),
+        "result_count": len(results)
+    }
+
+def _recommend_additional_collections(query: str, confidence_metrics: Dict, current_collections: List[str]) -> List[str]:
+    """Recommend additional collections based on query and current confidence"""
+    recommendations = []
+    
+    # EU-related keywords
+    eu_keywords = [
+        "regulation", "directive", "commission", "council", "parliament", 
+        "european", "eu", "treaty", "article", "annex", "oj", "official journal"
+    ]
+    
+    # German law keywords  
+    de_keywords = [
+        "grundgesetz", "gg", "bundesgesetzbuch", "bgb", "strafgesetzbuch", "stgb",
+        "verfassung", "artikel", "absatz", "paragraph", "bundestag", "bundesrat"
+    ]
+    
+    query_lower = query.lower()
+    
+    # Check if we need EU law collection
+    if EU_LAW_COLLECTION not in current_collections:
+        if any(keyword in query_lower for keyword in eu_keywords):
+            recommendations.append(EU_LAW_COLLECTION)
+    
+    # Check if we need bundesgesetze collection
+    if QDRANT_COLLECTION not in current_collections:
+        if any(keyword in query_lower for keyword in de_keywords):
+            recommendations.append(QDRANT_COLLECTION)
+    
+    # If confidence is very low, recommend all available collections
+    if confidence_metrics.get("overall_confidence", 0) < 0.3:
+        all_collections = [QDRANT_COLLECTION, EU_LAW_COLLECTION]
+        recommendations.extend([c for c in all_collections if c not in current_collections])
+    
+    return list(set(recommendations))  # Remove duplicates
+
+# Additional utility functions for collection management
+def get_available_collections() -> List[str]:
+    """Get list of available collections"""
+    try:
+        response = requests.get(f"http://{QDRANT_HOST}:{QDRANT_PORT}/collections")
+        if response.status_code == 200:
+            collections_data = response.json()
+            return [col["name"] for col in collections_data.get("result", {}).get("collections", [])]
+        else:
+            logger.log_error("RETRIEVAL", Exception(f"Failed to get collections: {response.status_code}"), {})
+            return [QDRANT_COLLECTION]  # Fallback to default
+    except Exception as e:
+        logger.log_error("RETRIEVAL", e, {"action": "get_available_collections"})
+        return [QDRANT_COLLECTION]  # Fallback to default
+
+def validate_collection_access(collections: List[str]) -> Dict[str, bool]:
+    """Validate access to specified collections"""
+    available_collections = get_available_collections()
+    return {col: col in available_collections for col in collections}

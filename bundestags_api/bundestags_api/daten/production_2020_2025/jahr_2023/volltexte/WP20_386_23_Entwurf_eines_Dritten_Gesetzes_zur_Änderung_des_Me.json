@@ -1,0 +1,48 @@
+{
+  "id": "269251",
+  "drucksachetyp": "Gesetzentwurf",
+  "dokumentart": "Drucksache",
+  "autoren_anzahl": 0,
+  "typ": "Dokument",
+  "vorgangsbezug_anzahl": 1,
+  "dokumentnummer": "386/23",
+  "wahlperiode": 20,
+  "herausgeber": "BR",
+  "pdf_hash": "a53aa5fcc4dffd4e04599d1889cd50b7",
+  "aktualisiert": "2023-08-24T10:48:15+02:00",
+  "vorgangsbezug": [
+    {
+      "id": "302822",
+      "titel": "Drittes Gesetz zur Änderung des Mess- und Eichgesetzes",
+      "vorgangstyp": "Gesetzgebung"
+    }
+  ],
+  "urheber": [
+    {
+      "einbringer": false,
+      "bezeichnung": "BRg",
+      "titel": "Bundesregierung"
+    }
+  ],
+  "ressort": [
+    {
+      "federfuehrend": true,
+      "titel": "Bundesministerium für Wirtschaft und Klimaschutz"
+    }
+  ],
+  "fundstelle": {
+    "pdf_url": "https://dserver.bundestag.de/brd/2023/0386-23.pdf",
+    "id": "269251",
+    "dokumentnummer": "386/23",
+    "datum": "2023-08-18",
+    "dokumentart": "Drucksache",
+    "drucksachetyp": "Gesetzentwurf",
+    "herausgeber": "BR",
+    "urheber": [
+      "Bundesregierung"
+    ]
+  },
+  "text": "[Bundesrat Drucksache  386/23 \n \n  \n  \n \n18.08.23 \n Wi - Wo \n \nVertrieb: Bundesanzeiger Verlag GmbH, Postfach 10 05 34, 50445 Köln \nTelefon (02 21) 97 66 83 40, Fax (02 21) 97 66 83 44, www.bundesanzeiger-verlag.de \nISSN 0720-2946 \nGesetzentwurf \nder Bundesregierung \nB\nR\nFu\nss \nEntwurf eines Dritten Gesetzes zur Änderung des Mess- und \nEichgesetzes \nA. Problem und Ziel \nSmart-Meter-Gateways unterliegen dem Mess- und Eichrecht. Bislang gelten damit\nunterschiedslos alle Anforderungen des Mess- und Eichrechts auch für Smart-Meter-\nGateways. Gleichzeitig werden durch das Messstellenbetriebsgesetz (MsbG) sowie die \nTechnischen Richtlinien und Schutzprofile des Bundesamtes für Sicherheit in der\nInformationstechnik (BSI) besondere Anforderungen an die Datensicherheit und deren\nÜberwachung gestellt. Es ist daher sinnvoll, Smart-Meter-Gateways von bestimmten,\ninsbesondere die Digitalisierung betreffenden Anforderungen des Mess- und Eichrechts\nauszunehmen. \nB. Lösung \nMit dem Vorhaben werden die Regelungen über ein vorzeitiges Ende der Eichfrist\nangepasst. Andernfalls würde die Änderung der Eichfrist für Smart-Meter-Gateways (künftig \nunbefristet) in der Mess- und Eichverordnung leerlaufen. Der daraus zu ziehende Nutzen \nist, die Digitalisierung der Energiewende weiter zu unterstützen.  \nC. Alternativen \nKeine. Ohne eine Änderung der bestehenden Vorschriften würde die Änderung der\nEichfrist für Smart-Meter-Gateways (künftig unbefristet) in der Mess- und Eichverordnung\nleerlaufen. \nD. Haushaltsausgaben ohne Erfüllungsaufwand \nMit dem Gesetz sind keine Haushaltsausgaben ohne Erfüllungsaufwand verbunden. \nE. Erfüllungsaufwand \nE.1 Erfüllungsaufwand für Bürgerinnen und Bürger \nFür Bürgerinnen und Bürger entsteht kein zusätzlicher Erfüllungsaufwand. \n                                              \nFristablauf: 29.09.23\nE.2 Erfüllungsaufwand für die Wirtschaft \nErfüllungsaufwand für die Wirtschaft entsteht nicht.  \nNeue Informationspflichten werden nicht geschaffen. \nE.3 Erfüllungsaufwand der Verwaltung \nFür die Verwaltung entsteht durch dieses Vorhaben kein Erfüllungsaufwand. Bislang gibt \nes keine Tätigkeiten der Behörden in diesem Bereich, da es sich um eine Folgeänderung \nzur Änderung der Eichfrist (in der Mess- und Eichverordnung) handelt.  \nF. Weitere Kosten \nAuswirkungen auf das Preisniveau, insbesondere das Verbraucherpreisniveau, sind nicht \nzu erwarten. \n \nBundesrat Drucksache  386/23 \n \n  \n  \n \n18.08.23 \n Wi - Wo \n \n \nGesetzentwurf \nder Bundesregierung \nB\nR\nFu\nss \nEntwurf eines Dritten Gesetzes zur Änderung des Mess- und \nEichgesetzes \nBundesrepublik Deutschland             Berlin, 18. August 2023 \nDer Bundeskanzler \n \nAn den \nPräsidenten des Bundesrates \nHerrn Ersten Bürgermeister \nDr. Peter Tschentscher \n \nSehr geehrter Herr Präsident, \nhiermit übersende ich gemäß Artikel 76 Absatz 2 des Grundgesetzes den von der \nBundesregierung beschlossenen \nEntwurf eines Dritten Gesetzes zur Änderung des Mess- und Eichgesetzes \nmit Begründung und Vorblatt. \nFederführend ist das Bundesministerium für Wirtschaft und Klimaschutz. \nMit freundlichen Grüßen \nOlaf Scholz \n                                              \nFristablauf: 29.09.23 \n \n   \n \nEntwurf eines Dritten Gesetzes zur Änderung des Mess- und\nEichgesetzes \nVom ... \nDer Bundestag hat das folgende Gesetz beschlossen: \nArtikel 1 \nÄnderung des Mess- und Eichgesetzes \nDem § 37 Absatz 2 des Mess- und Eichgesetzes vom 25. Juli 2013 (BGBl. I S. 2722, \n2723), das zuletzt durch Artikel 1 des Gesetzes vom 9. Juni 2021 (BGBl. I S. 1663) geändert \nworden ist, wird folgender Satz angefügt:  \n„Satz 1 Nummer 2 ist nicht anzuwenden auf ein Smart-Meter-Gateway nach § 2 Satz 1 \nNummer 19 des Messstellenbetriebsgesetzes, wenn ein Smart-Meter-Gateway-\nAdministrator eine Software-Aktualisierung nach den Vorgaben des § 40 Absatz 5 der Mess- und \nEichverordnung durchführt.“  \nArtikel 2 \nInkrafttreten \nDieses Gesetz tritt am Tag nach der Verkündung in Kraft.\nBegründung \nA. Allgemeiner Teil \nI. Zielsetzung und Notwendigkeit der Regelungen \nSmart-Meter-Gateways unterliegen dem Mess- und Eichrecht. Bislang gelten damit\nunterschiedslos alle Anforderungen des Mess- und Eichrechts auch für Smart-Meter-Gateways. \nGleichzeitig werden durch das Messstellenbetriebsgesetz (MsbG) sowie die Technischen \nRichtlinien und Schutzprofile des Bundesamtes für Sicherheit in der Informationstechnik \n(BSI) besondere Anforderungen an die Datensicherheit und deren Überwachung gestellt. \nEs ist daher sinnvoll, Smart-Meter-Gateways von bestimmten, insbesondere die\nDigitalisierung betreffenden Anforderungen des Mess- und Eichrechts auszunehmen. \nII. Wesentlicher Inhalt des Entwurfs \nMit dem Vorhaben werden die Regelungen über ein vorzeitiges Ende der Eichfrist\nangepasst. Andernfalls würde die Änderung der Eichfrist für Smart-Meter-Gateways (künftig\nunbefristet) in der Mess- und Eichverordnung leerlaufen. Der daraus zu ziehende Nutzen ist, \ndie Digitalisierung der Energiewende weiter zu unterstützen. \nIII. Alternativen \nKeine. Ohne eine Änderung der bestehenden Vorschriften würde die Änderung der Eichfrist \nfür Smart-Meter-Gateways (künftig unbefristet) in der Mess- und Eichverordnung\nleerlaufen.  \nIV. Gesetzgebungskompetenz \nDem Bund steht nach Artikel 73 Nummer 4 des Grundgesetzes die ausschließliche\nGesetzgebungskompetenz zur Regelung der Angelegenheiten über Maße und Gewichte zu. \nHierzu gehört auch die Kompetenz zur Regelung des gesetzlichen Mess- und Eichwesens. \nV. Vereinbarkeit mit dem Recht der Europäischen Union und völkerrechtlichen \nVerträgen \nDie Verordnung ist mit europäischem Primär- und Sekundärrecht vereinbar und begründet \nkeine Diskriminierung von Unionsbürgerinnen und Unionsbürgern. Die Vorschriften sind \nvon den mitgliedstaatlichen Regelungsbefugnissen gedeckt.  \nVI. Gesetzesfolgen \n1. Rechts- und Verwaltungsvereinfachung \nDurch die Entfristung der Smart-Meter-Gateways sowie die Vereinfachung des Software-\nUpdates werden die Bürgerinnen und Bürger sowie die Wirtschaft finanziell und\norganisatorisch entlastet.\n2. Nachhaltigkeitsaspekte \nDie Vorschriften des Gesetzes stehen im Einklang mit den Leitgedanken der Deutschen \nNachhaltigkeitsstrategie (DNS), die der Umsetzung der UN-Agenda 2030 für nachhaltige \nEntwicklung der Vereinten Nationen dient. \nDas Gesetz unterstützt insbesondere ein nachhaltiges wirtschaftliches Wachstum durch\neinen klaren rechtlichen Rahmen (SDG 8, „Menschenwürdige Arbeit und\nWirtschaftswachstum“). Das Gesetz beinhaltet Regelungen, die unter ökonomischen Gesichtspunkten\nausgewogen sind und etwaige Belastungen für die Wirtschaft auf ein unbedingt erforderliches \nMinimum reduzieren. \nDie im vorliegenden Entwurf getroffenen Regelungen betreffen voraussichtlich keine\nsozialen Aspekte.  \n3. Haushaltsausgaben ohne Erfüllungsaufwand \nMit dem Gesetz sind keine Haushaltsausgaben ohne Erfüllungsaufwand verbunden.  \n4. Erfüllungsaufwand \nFür Bürgerinnen und Bürger entsteht kein zusätzlicher Erfüllungsaufwand. \nFür die Verwaltung entsteht durch dieses Vorhaben kein Erfüllungsaufwand. Bislang gibt \nes keine Tätigkeiten der Behörden in diesem Bereich, da es sich um eine Folgeänderung \nzur Änderung der Eichfrist (in der Mess- und Eichverordnung) handelt. \nNeue Informationspflichten werden nicht geschaffen. \n5. Weitere Kosten \nAuswirkungen auf das Preisniveau, insbesondere das Verbraucherpreisniveau, sind nicht \nzu erwarten.  \n6. Weitere Gesetzesfolgen \nDas Vorhaben hat keine Auswirkungen auf die Demografie. \nDas Vorhaben hat keine Auswirkungen auf die Gleichstellung zwischen Frauen und\nMännern. \nVII. Befristung; Evaluierung \nDas Mess- und Eichgesetz ist nicht befristet. Insofern kommt auch eine Befristung des\nÄnderungsvorhabens nicht in Betracht. \nB. Besonderer Teil \nZu Artikel 1 (Änderung des Mess- und Eichgesetzes) \nZu Nummer 1 \nDie Regelung stellt klar, dass eine Software-Aktualisierung durch einen Smart-Meter-\nGateway-Administrator (§ 2 Satz 1 Nummer 20 MsbG) nicht zu einem vorzeitigen Ende der\nEichfrist führt, wenn die Voraussetzungen des § 40 Absatz 5 MessEV beachtet wurden. \nDamit ist § 37 Absatz 6 MessEG nicht anzuwenden.  \nZu Artikel 2 (Inkrafttreten) \nUm die Digitalisierung der Energiewende weiter voranzubringen, sind die Änderungen für \nSmart-Meter-Gateways zwingend erforderlich und sollen daher unmittelbar nach\nVerkündung in Kraft treten.  \nDrucksache 386/23 - 4 -]",
+  "titel": "Entwurf eines Dritten Gesetzes zur Änderung des Mess- und Eichgesetzes",
+  "datum": "2023-08-18"
+}
