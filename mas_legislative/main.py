@@ -4,7 +4,7 @@ import argparse, os, sys
 sys.path = [p for p in sys.path if 'deer-flow' not in p]
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from graph.mas_graph import build_graph
+from graph.mas_graph_faiss import build_faiss_graph
 from config import OUTPUT_REPORT
 from utils.logger import logger
 
@@ -12,6 +12,7 @@ def main():
     parser = argparse.ArgumentParser(description="Run Legislative MAS")
     parser.add_argument("pdf_path", help="Path to draft bill PDF")
     parser.add_argument("-o", "--output", default=OUTPUT_REPORT, help="Output Markdown file")
+    parser.add_argument("--prompt", type=str, default="", help="Custom analysis instructions for the AI system")
     args = parser.parse_args()
 
     # Initialize workflow logging
@@ -28,11 +29,12 @@ def main():
     try:
         # Build workflow
         logger.log_agent_start("SYSTEM", "workflow_build", {
-            "graph_type": "LangGraph StateGraph",
-            "agents_available": "All specialized legislative agents"
+            "graph_type": "Enhanced FAISS-based LangGraph StateGraph",
+            "agents_available": "All specialized legislative agents",
+            "architecture": "FAISS vector store (eliminates chunk recursion)"
         })
         
-        workflow = build_graph()
+        workflow = build_faiss_graph()
         
         logger.log_agent_output("SYSTEM", "workflow_build", {
             "workflow_built": True,
@@ -43,10 +45,19 @@ def main():
         logger.log_agent_start("WORKFLOW", "full_analysis", {
             "input_pdf": args.pdf_path,
             "output_target": args.output,
-            "analysis_type": "Multi-agent legislative analysis"
+            "analysis_type": "Multi-agent legislative analysis with custom instructions" if args.prompt else "Multi-agent legislative analysis",
+            "custom_prompt_provided": bool(args.prompt),
+            "custom_prompt_preview": args.prompt[:100] + "..." if len(args.prompt) > 100 else args.prompt
         })
         
-        final_state = workflow.invoke({"pdf_path": args.pdf_path})
+        # Prepare initial state with custom prompt
+        initial_state = {"pdf_path": args.pdf_path}
+        if args.prompt:
+            initial_state["custom_prompt"] = args.prompt
+            logger.log_agent_progress("SYSTEM", "Custom prompt integration", 
+                                    f"User instructions: {args.prompt[:150]}{'...' if len(args.prompt) > 150 else ''}")
+        
+        final_state = workflow.invoke(initial_state)
 
         # Save report
         report_md = final_state.get("report_md", "# Kein Bericht erzeugt")

@@ -51,7 +51,7 @@ class PlannerAgent(BaseAgent):
             "temporal_agent", "structure_agent", "language_reviewer"
         ])
 
-    def plan_comprehensive(self, task: str, document_preview: str = None) -> Dict[str, Any]:
+    def plan_comprehensive(self, task: str, document_preview: str = None, custom_prompt: str = "") -> Dict[str, Any]:
         """
         Comprehensive planning including collection selection and agent sequencing
         

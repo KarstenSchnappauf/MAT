@@ -16,6 +16,8 @@ import os
 # Import dual collection search
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tools.retrieval import smart_collection_search, dual_collection_search, EU_LAW_COLLECTION, QDRANT_COLLECTION
+from tools.tavily_search import search_legal_topic
+from utils.logger import logger
 
 class ConstitutionEUVerifier(BaseAgent):
     def __init__(self):
@@ -76,7 +78,8 @@ class ConstitutionEUVerifier(BaseAgent):
         return initial_finding
 
     def run_with_collections(self, chunk: str, collections: List[str], 
-                           collection_weights: Dict[str, float] = None) -> Tuple[Finding, Dict[str, Any]]:
+                           collection_weights: Dict[str, float] = None,
+                           custom_prompt: str = "") -> Tuple[Finding, Dict[str, Any]]:
         """
         Run analysis with specific collections and return search context
         
@@ -112,11 +115,11 @@ class ConstitutionEUVerifier(BaseAgent):
         
         # Choose analysis method based on available contexts
         if de_context and eu_context:
-            finding = self._comprehensive_analysis(chunk, de_context, eu_context)
+            finding = self._comprehensive_analysis(chunk, de_context, eu_context, custom_prompt)
         else:
             # Fallback to single context analysis
             combined_context = "\n\n".join([r["content"] for r in retrieved_docs])
-            finding = self._single_context_analysis(chunk, combined_context)
+            finding = self._single_context_analysis(chunk, combined_context, custom_prompt)
         
         # Enhance finding with confidence assessment
         finding.confidence_metrics = self.assess_confidence(finding, {
@@ -191,14 +194,27 @@ class ConstitutionEUVerifier(BaseAgent):
         
         return finding
 
-    def _comprehensive_analysis(self, chunk: str, de_context: str, eu_context: str) -> Finding:
+    def _comprehensive_analysis(self, chunk: str, de_context: str, eu_context: str, custom_prompt: str = "") -> Finding:
         """Perform comprehensive analysis with both DE and EU contexts"""
-        chain = self.comprehensive_prompt | self.llm | (lambda x: x.content)
-        raw = chain.invoke({
-            "chunk": chunk, 
-            "de_context": de_context[:2000],  # Limit context size
-            "eu_context": eu_context[:2000]
-        })
+        
+        if custom_prompt:
+            # Use custom comprehensive prompt
+            custom_comprehensive_prompt = self._create_custom_comprehensive_prompt(custom_prompt)
+            chain = custom_comprehensive_prompt | self.llm | (lambda x: x.content)
+            raw = chain.invoke({
+                "chunk": chunk,
+                "de_context": de_context[:2000],  # Limit context size
+                "eu_context": eu_context[:2000],
+                "custom_instructions": custom_prompt
+            })
+        else:
+            # Use standard comprehensive prompt
+            chain = self.comprehensive_prompt | self.llm | (lambda x: x.content)
+            raw = chain.invoke({
+                "chunk": chunk, 
+                "de_context": de_context[:2000],  # Limit context size
+                "eu_context": eu_context[:2000]
+            })
         
         try:
             data = json.loads(raw)
@@ -222,35 +238,401 @@ class ConstitutionEUVerifier(BaseAgent):
                 details={"error": str(e), "analysis_type": "comprehensive_dual_collection"}
             )
 
-    def _single_context_analysis(self, chunk: str, context: str) -> Finding:
-        """Fallback single context analysis"""
-        return self._perform_initial_analysis(chunk, context)
+    def _single_context_analysis(self, chunk: str, context: str, custom_prompt: str = "") -> Finding:
+        """Fallback single context analysis with optional custom prompt"""
+        if custom_prompt:
+            return self._perform_initial_analysis_with_custom_prompt(chunk, context, custom_prompt)
+        else:
+            return self._perform_initial_analysis(chunk, context)
 
     def request_additional_eu_law_context(self, chunk: str, current_confidence: float) -> Optional[str]:
         """
-        Request additional EU law context when confidence is low
-        Used by other agents in feedback loops
+        Enhanced method to request additional EU law context when confidence is low.
+        Now includes web search for current legal developments.
+        Used by other agents in feedback loops.
         
         Args:
             chunk: Text chunk that needs additional context
             current_confidence: Current confidence level of requesting agent
             
         Returns:
-            Additional EU law context or None if not helpful
+            Additional EU law context (collection + web) or None if not helpful
         """
         if current_confidence > 0.7:
             return None  # No additional context needed
         
-        # Search specifically in EU law collection
+        logger.log_agent_start("CONSTITUTION_EU_VERIFIER", "additional_context_request", {
+            "current_confidence": current_confidence,
+            "chunk_preview": chunk[:150],
+            "context_strategy": "eu_collection_plus_web_search"
+        })
+        
+        context_parts = []
+        
+        # Phase 1: Search specifically in EU law collection
         eu_results = dual_collection_search(
             query=chunk,
             collections=[EU_LAW_COLLECTION],
             top_k=5
         )
         
-        if not eu_results:
+        if eu_results:
+            eu_collection_context = "\n\n".join([r["content"] for r in eu_results])
+            context_parts.append("=== EU-RECHTSSAMMLUNG ===\n" + eu_collection_context[:800])
+            logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "EU collection context added", 
+                                    f"Found {len(eu_results)} relevant EU law documents")
+        
+        # Phase 2: Web search for current legal developments (if confidence is very low)
+        if current_confidence < 0.5:
+            web_context = self._get_web_based_eu_context(chunk)
+            if web_context:
+                context_parts.append("\n\n=== AKTUELLE RECHTSENTWICKLUNGEN ===\n" + web_context)
+                logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Web context added", 
+                                        "Integrated current legal developments from web search")
+        
+        if not context_parts:
+            logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "No additional context found")
             return None
         
-        # Return consolidated EU context
-        eu_context = "\n\n".join([r["content"] for r in eu_results])
-        return eu_context[:1500]  # Limit context size
+        final_context = "\n".join(context_parts)[:1500]  # Limit total context size
+        
+        logger.log_agent_output("CONSTITUTION_EU_VERIFIER", "additional_context_request", {
+            "context_provided": True,
+            "context_length": len(final_context),
+            "sources_included": len(context_parts),
+            "eu_collection_included": bool(eu_results),
+            "web_context_included": len(context_parts) > 1
+        })
+        
+        return final_context
+
+    def _get_web_based_eu_context(self, chunk: str) -> Optional[str]:
+        """
+        Get current EU law context from web search
+        
+        Args:
+            chunk: Text chunk to search context for
+            
+        Returns:
+            Web-based EU law context or None
+        """
+        try:
+            # Extract key legal concepts for targeted search
+            search_terms = self._extract_legal_concepts_for_web_search(chunk)
+            
+            if not search_terms:
+                return None
+            
+            logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Web search for EU context", 
+                                    f"Searching for: {search_terms}")
+            
+            # Perform targeted web search for EU law topics
+            web_result = search_legal_topic(search_terms, context="EU-Recht Deutschland Verfassung")
+            
+            if not web_result.get("available", False) or not web_result.get("results"):
+                logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Web search unavailable or no results")
+                return None
+            
+            # Format web results for EU context
+            web_context_parts = []
+            for result in web_result["results"][:3]:  # Limit to top 3 results
+                title = result.get("title", "")
+                content = result.get("content", "")
+                source_type = result.get("source_type", "")
+                
+                if content and len(content) > 50:  # Only meaningful content
+                    web_context_parts.append(f"**{title}** ({source_type}): {content[:200]}...")
+            
+            if web_context_parts:
+                return "\n\n".join(web_context_parts)
+            else:
+                return None
+                
+        except Exception as e:
+            logger.log_error("CONSTITUTION_EU_VERIFIER", e, {
+                "action": "web_based_eu_context_search",
+                "chunk_preview": chunk[:100]
+            })
+            return None
+
+    def _extract_legal_concepts_for_web_search(self, chunk: str) -> str:
+        """
+        Extract key legal concepts from chunk for targeted web search
+        
+        Args:
+            chunk: Text chunk to analyze
+            
+        Returns:
+            Search terms for web search
+        """
+        # Key EU/Constitutional law indicators
+        eu_law_indicators = [
+            "grundrecht", "verfassung", "eu-recht", "europäisch", "richtlinie", "verordnung",
+            "unionrecht", "subsidiarität", "verhältnismäßigkeit", "rechtsstaat", "demokratie",
+            "menschenwürde", "gleichheit", "datenschutz", "privatsphäre", "meinungsfreiheit"
+        ]
+        
+        # Extract concepts that appear in the chunk
+        found_concepts = []
+        chunk_lower = chunk.lower()
+        
+        for indicator in eu_law_indicators:
+            if indicator in chunk_lower:
+                found_concepts.append(indicator)
+        
+        # Also extract quoted law references (e.g., "Art. 12 GG")
+        import re
+        law_refs = re.findall(r'art\.?\s*\d+.*?(?:gg|tfeu|aeuv|eugh|egmr)', chunk_lower)
+        found_concepts.extend(law_refs[:2])  # Limit law references
+        
+        # Create search terms focusing on the most important concepts
+        if found_concepts:
+            primary_concepts = found_concepts[:3]  # Most relevant concepts
+            return " ".join(primary_concepts)
+        else:
+            # Fallback: extract general legal terms
+            legal_words = []
+            words = chunk.split()[:50]  # Don't analyze too much text
+            for word in words:
+                if len(word) > 4 and any(legal_term in word.lower() for legal_term in 
+                                       ["recht", "gesetz", "norm", "regel", "bestimm", "vorschrift"]):
+                    legal_words.append(word.lower())
+                    if len(legal_words) >= 3:
+                        break
+            return " ".join(legal_words) if legal_words else "Verfassungsrecht"
+
+    def run_with_web_enhancement(self, chunk: str, collections: List[str], 
+                                collection_weights: Dict[str, float] = None,
+                                enable_web_search: bool = True,
+                                custom_prompt: str = "") -> Tuple[Finding, Dict[str, Any]]:
+        """
+        Enhanced run method with optional web search integration
+        
+        Args:
+            chunk: Text chunk to analyze
+            collections: Collections to search
+            collection_weights: Weights for different collections
+            enable_web_search: Whether to enable web search for low-confidence findings
+            
+        Returns:
+            Tuple of (Finding, search_context) with potential web enhancement
+        """
+        logger.log_agent_start("CONSTITUTION_EU_VERIFIER", "web_enhanced_analysis", {
+            "collections": collections,
+            "web_search_enabled": enable_web_search,
+            "chunk_preview": chunk[:150]
+        })
+        
+        # Perform standard collection-based analysis first
+        finding, search_context = self.run_with_collections(chunk, collections, collection_weights, custom_prompt)
+        
+        # Check if web enhancement is beneficial
+        if (enable_web_search and 
+            finding.confidence_metrics and 
+            finding.confidence_metrics.overall_confidence < 0.6):
+            
+            logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Low confidence detected", 
+                                    f"Attempting web enhancement (confidence: {finding.confidence_metrics.overall_confidence:.2f})")
+            
+            # Get additional web context
+            web_context = self._get_web_based_eu_context(chunk)
+            
+            if web_context:
+                # Re-analyze with enhanced context including web information
+                enhanced_finding = self._analyze_with_web_context(chunk, finding, web_context)
+                
+                if enhanced_finding and enhanced_finding.confidence > finding.confidence:
+                    logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Web enhancement successful", 
+                                            f"Confidence improved: {finding.confidence:.2f} → {enhanced_finding.confidence:.2f}")
+                    
+                    # Update search context to include web enhancement info
+                    search_context["web_enhancement"] = {
+                        "applied": True,
+                        "confidence_improvement": enhanced_finding.confidence - finding.confidence,
+                        "web_context_length": len(web_context)
+                    }
+                    
+                    return enhanced_finding, search_context
+                else:
+                    logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Web enhancement did not improve results")
+            else:
+                logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "No web context available for enhancement")
+        
+        # Add web enhancement status to search context
+        search_context["web_enhancement"] = {
+            "applied": False,
+            "reason": "confidence_sufficient" if not enable_web_search or finding.confidence >= 0.6 else "no_web_context"
+        }
+        
+        logger.log_agent_output("CONSTITUTION_EU_VERIFIER", "web_enhanced_analysis", {
+            "final_confidence": finding.confidence,
+            "web_enhancement_applied": search_context["web_enhancement"]["applied"],
+            "analysis_successful": True
+        })
+        
+        return finding, search_context
+
+    def _analyze_with_web_context(self, chunk: str, original_finding: Finding, web_context: str) -> Optional[Finding]:
+        """
+        Re-analyze chunk with additional web context
+        
+        Args:
+            chunk: Original text chunk
+            original_finding: Original analysis result
+            web_context: Additional web context
+            
+        Returns:
+            Enhanced finding or None if enhancement failed
+        """
+        try:
+            # Create enhanced prompt that includes web context
+            enhanced_system_prompt = (
+                "Du führst eine erweiterte Verfassungs- und EU-Rechtsprüfung durch mit Zugriff auf "
+                "aktuelle Rechtsentwicklungen. Berücksichtige sowohl die systematische Rechtssammlung "
+                "als auch aktuelle Entwicklungen in deiner Analyse. "
+                "Antworte als JSON: {{'issue': str, 'confidence': 0-1, 'norm_refs': list, 'severity': str, "
+                "'constitutional_analysis': str, 'eu_law_analysis': str, 'web_context_analysis': str, 'final_assessment': str}}"
+            )
+            
+            enhanced_prompt = ChatPromptTemplate.from_messages([
+                ("system", enhanced_system_prompt),
+                ("user", (
+                    "DRAFT_CHUNK:\n{chunk}\n\n"
+                    "SYSTEMATISCHE_RECHTSSAMMLUNG:\n{original_context}\n\n"
+                    "AKTUELLE_RECHTSENTWICKLUNGEN:\n{web_context}\n\n"
+                    "Führe eine umfassende Analyse durch, die alle verfügbaren Informationsquellen berücksichtigt."
+                ))
+            ])
+            
+            # Prepare original context from finding
+            original_context = original_finding.details.get("constitutional_analysis", "") + "\n" + \
+                             original_finding.details.get("eu_law_analysis", "")
+            
+            chain = enhanced_prompt | self.llm | (lambda x: x.content)
+            raw = chain.invoke({
+                "chunk": chunk,
+                "original_context": original_context[:1000],
+                "web_context": web_context
+            })
+            
+            data = json.loads(raw)
+            
+            enhanced_finding = Finding(
+                issue=data.get("issue", original_finding.issue),
+                confidence=data.get("confidence", original_finding.confidence),
+                norm_refs=data.get("norm_refs", original_finding.norm_refs),
+                severity=data.get("severity", original_finding.severity),
+                details={
+                    "constitutional_analysis": data.get("constitutional_analysis", ""),
+                    "eu_law_analysis": data.get("eu_law_analysis", ""),
+                    "web_context_analysis": data.get("web_context_analysis", ""),
+                    "final_assessment": data.get("final_assessment", ""),
+                    "analysis_type": "web_enhanced_comprehensive",
+                    "web_context_integrated": True
+                }
+            )
+            
+            return enhanced_finding
+            
+        except Exception as e:
+            logger.log_error("CONSTITUTION_EU_VERIFIER", e, {
+                "action": "web_context_reanalysis",
+                "original_confidence": original_finding.confidence
+            })
+            return None
+
+    def _perform_initial_analysis_with_custom_prompt(self, chunk: str, context: str, custom_prompt: str) -> Finding:
+        """Perform initial analysis with custom user prompt"""
+        # Create custom prompt template
+        custom_initial_prompt = ChatPromptTemplate.from_messages([
+            ("system", (
+                "Du prüfst Textabschnitte auf Verfassungs- und EU-Rechtskonformität mit intelligenter Datenquellennutzung. "
+                "Berücksichtige dabei BESONDERS die spezifischen Benutzeranweisungen und fokussiere auf die gewünschten Aspekte. "
+                "Antworte als JSON: {{'issue': str, 'confidence': 0-1, 'norm_refs': list, 'needs_eu_law': bool, 'analysis_scope': str, 'custom_focus': str}}"
+            )),
+            ("user", (
+                "DRAFT_CHUNK:\n{chunk}\n---\n"
+                "RETRIEVED_CONTEXT:\n{context}\n---\n"
+                "SPEZIFISCHE_BENUTZERANWEISUNGEN:\n{custom_instructions}\n\n"
+                "Führe die Analyse durch und berücksichtige dabei besonders die Benutzeranweisungen."
+            ))
+        ])
+        
+        chain = custom_initial_prompt | self.llm | (lambda x: x.content)
+        raw = chain.invoke({
+            "chunk": chunk, 
+            "context": context,
+            "custom_instructions": custom_prompt
+        })
+        
+        try:
+            data = json.loads(raw)
+            finding = Finding(
+                issue=data.get("issue", ""),
+                confidence=data.get("confidence", 0.5),
+                norm_refs=data.get("norm_refs", []),
+                severity=data.get("severity", "info"),
+                details={
+                    **data,
+                    "custom_prompt_applied": True,
+                    "custom_focus": data.get("custom_focus", "")
+                }
+            )
+            
+            # Quick confidence assessment
+            finding.confidence_metrics = self.assess_confidence(finding, {
+                "query": chunk,
+                "retrieved_documents": [{"content": context, "source_collection": "unknown"}],
+                "custom_prompt_provided": True
+            })
+            
+            return finding
+            
+        except Exception as e:
+            return Finding(
+                issue=raw[:200] if raw else "Custom analysis failed",
+                confidence=0.3,
+                severity="error",
+                details={
+                    "error": str(e), 
+                    "raw_response": raw[:500] if raw else "",
+                    "custom_prompt_applied": True
+                }
+            )
+
+    def _create_custom_comprehensive_prompt(self, custom_prompt: str) -> ChatPromptTemplate:
+        """Create comprehensive analysis prompt with custom user instructions"""
+        return ChatPromptTemplate.from_messages([
+            ("system", (
+                "Du führst eine umfassende Verfassungs- und EU-Rechtsprüfung durch mit Zugriff auf deutsche Gesetze UND EU-Recht. "
+                "Nutze beide Quellen optimal und berücksichtige dabei BESONDERS die spezifischen Benutzeranweisungen. "
+                "Fokussiere auf die vom Benutzer gewünschten Aspekte der Analyse. "
+                "Antworte als JSON: {{'issue': str, 'confidence': 0-1, 'norm_refs': list, 'severity': str, "
+                "'constitutional_analysis': str, 'eu_law_analysis': str, 'custom_focus_analysis': str, 'final_assessment': str}}"
+            )),
+            ("user", (
+                "DRAFT_CHUNK:\n{chunk}\n---\n"
+                "DE_CONTEXT:\n{de_context}\n---\n"
+                "EU_CONTEXT:\n{eu_context}\n---\n"
+                "SPEZIFISCHE_BENUTZERANWEISUNGEN:\n{custom_instructions}\n\n"
+                "Führe eine umfassende Analyse durch, die beide Rechtsquellen berücksichtigt und "
+                "dabei BESONDERS auf die spezifischen Benutzeranweisungen eingeht."
+            ))
+        ])
+
+    def run_with_custom_prompt(self, chunk: str, context: str, custom_prompt: str) -> Finding:
+        """
+        Standard run method with custom prompt support
+        
+        Args:
+            chunk: Text chunk to analyze
+            context: Legal context from retrieval
+            custom_prompt: Custom user instructions
+            
+        Returns:
+            Finding with custom prompt integration
+        """
+        if not custom_prompt:
+            return self.run(chunk, context)
+        
+        return self._perform_initial_analysis_with_custom_prompt(chunk, context, custom_prompt)

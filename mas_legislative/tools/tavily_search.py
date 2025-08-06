@@ -1,0 +1,335 @@
+"""
+Tavily Search Integration for Legislative Analysis
+Provides web search capabilities for current legal information and context
+"""
+
+import sys
+import os
+from typing import List, Dict, Optional, Any
+import json
+
+# Add parent directory to path for imports
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from config import TAVILY_API_KEY
+from utils.logger import logger
+
+# Import Tavily only if available
+try:
+    from langchain_community.tools.tavily_search import TavilySearchResults
+    TAVILY_AVAILABLE = bool(TAVILY_API_KEY)
+except ImportError:
+    TAVILY_AVAILABLE = False
+    logger.log_error("TAVILY", ImportError("langchain-community not available"), {
+        "suggestion": "Install langchain-community for web search capabilities"
+    })
+
+class TavilyLegalSearch:
+    """Enhanced Tavily search specifically tailored for legislative analysis"""
+    
+    def __init__(self):
+        self.available = TAVILY_AVAILABLE and TAVILY_API_KEY is not None
+        if self.available:
+            self.search_tool = TavilySearchResults(
+                api_key=TAVILY_API_KEY,
+                max_results=5,
+                search_depth="advanced",
+                include_answer=True,
+                include_raw_content=False
+            )
+        else:
+            self.search_tool = None
+            
+        logger.log_agent_start("TAVILY", "initialization", {
+            "available": self.available,
+            "api_key_configured": bool(TAVILY_API_KEY),
+            "search_depth": "advanced" if self.available else "unavailable"
+        })
+
+    def search_current_legal_context(self, findings: List[Dict], max_searches: int = 3) -> Dict[str, Any]:
+        """
+        Search for current legal context based on analysis findings
+        
+        Args:
+            findings: List of findings from legal analysis
+            max_searches: Maximum number of search queries to execute
+            
+        Returns:
+            Dictionary with search results and metadata
+        """
+        if not self.available:
+            return {"available": False, "results": [], "error": "Tavily search not available"}
+        
+        logger.log_agent_start("TAVILY", "current_legal_context_search", {
+            "findings_count": len(findings),
+            "max_searches": max_searches,
+            "search_strategy": "legal_context_focused"
+        })
+        
+        # Extract key legal concepts and issues for search
+        search_queries = self._generate_search_queries(findings, max_searches)
+        
+        all_results = []
+        search_metadata = {
+            "queries_executed": 0,
+            "total_results": 0,
+            "successful_searches": 0,
+            "query_details": []
+        }
+        
+        for i, query in enumerate(search_queries):
+            try:
+                logger.log_agent_progress("TAVILY", f"Executing search {i+1}/{len(search_queries)}", query[:100])
+                
+                # Execute search with German legal context
+                enhanced_query = f"Deutschland Recht Gesetz {query} aktuelle Rechtsprechung"
+                results = self.search_tool.invoke({"query": enhanced_query})
+                
+                processed_results = self._process_search_results(results, query)
+                all_results.extend(processed_results)
+                
+                search_metadata["queries_executed"] += 1
+                search_metadata["total_results"] += len(processed_results)
+                search_metadata["successful_searches"] += 1
+                search_metadata["query_details"].append({
+                    "query": query,
+                    "enhanced_query": enhanced_query,
+                    "results_count": len(processed_results)
+                })
+                
+            except Exception as e:
+                logger.log_error("TAVILY", e, {
+                    "query": query,
+                    "search_index": i,
+                    "action": "search_execution"
+                })
+                search_metadata["query_details"].append({
+                    "query": query,
+                    "error": str(e),
+                    "results_count": 0
+                })
+        
+        result = {
+            "available": True,
+            "results": all_results,
+            "metadata": search_metadata,
+            "summary": self._generate_search_summary(all_results)
+        }
+        
+        logger.log_agent_output("TAVILY", "current_legal_context_search", {
+            "total_results": len(all_results),
+            "successful_queries": search_metadata["successful_searches"],
+            "failed_queries": search_metadata["queries_executed"] - search_metadata["successful_searches"],
+            "summary_available": bool(result["summary"])
+        }, search_metadata)
+        
+        return result
+
+    def search_specific_legal_topic(self, topic: str, context: str = "") -> Dict[str, Any]:
+        """
+        Search for current information on a specific legal topic
+        
+        Args:
+            topic: Specific legal topic or concept
+            context: Additional context for the search
+            
+        Returns:
+            Dictionary with search results
+        """
+        if not self.available:
+            return {"available": False, "results": [], "error": "Tavily search not available"}
+        
+        logger.log_agent_start("TAVILY", "specific_topic_search", {
+            "topic": topic,
+            "context_available": bool(context),
+            "search_strategy": "topic_focused"
+        })
+        
+        # Create focused query for specific legal topic
+        query_parts = ["Deutschland", "Recht", "Gesetz", topic]
+        if context:
+            query_parts.append(context[:100])  # Limit context length
+        
+        query = " ".join(query_parts) + " aktuelle Entwicklung"
+        
+        try:
+            results = self.search_tool.invoke({"query": query})
+            processed_results = self._process_search_results(results, topic)
+            
+            result = {
+                "available": True,
+                "results": processed_results,
+                "query_used": query,
+                "topic": topic
+            }
+            
+            logger.log_agent_output("TAVILY", "specific_topic_search", {
+                "results_found": len(processed_results),
+                "query_successful": True,
+                "topic": topic
+            })
+            
+            return result
+            
+        except Exception as e:
+            logger.log_error("TAVILY", e, {
+                "topic": topic,
+                "query": query,
+                "action": "specific_topic_search"
+            })
+            return {
+                "available": True,
+                "results": [],
+                "error": str(e),
+                "query_used": query,
+                "topic": topic
+            }
+
+    def _generate_search_queries(self, findings: List[Dict], max_queries: int) -> List[str]:
+        """Generate focused search queries based on findings"""
+        queries = []
+        
+        # Extract key legal concepts
+        legal_concepts = set()
+        norm_references = set()
+        
+        for finding in findings:
+            # Extract issue keywords
+            issue = finding.get("issue", "")
+            if issue and len(issue) > 10:  # Avoid very short issues
+                # Extract key terms from issue description
+                words = issue.replace(",", "").replace(".", "").split()
+                legal_terms = [w for w in words if len(w) > 4][:3]  # Take meaningful words
+                legal_concepts.update(legal_terms)
+            
+            # Extract norm references
+            norm_refs = finding.get("norm_refs", [])
+            for ref in norm_refs[:2]:  # Limit to avoid too many queries
+                if isinstance(ref, str) and len(ref) < 50:  # Reasonable length
+                    norm_references.add(ref)
+        
+        # Create queries from legal concepts
+        for concept in list(legal_concepts)[:max_queries//2]:
+            queries.append(f"{concept} Rechtsprechung Kommentar")
+        
+        # Create queries from norm references
+        for norm in list(norm_references)[:(max_queries - len(queries))]:
+            queries.append(f"{norm} aktuelle Anwendung")
+        
+        # Fallback generic queries if no specific concepts found
+        if not queries:
+            queries = [
+                "Verfassungsrecht aktuelle Entwicklung",
+                "EU-Recht Deutschland Umsetzung",
+                "Gesetzgebung Rechtsprechung aktuell"
+            ][:max_queries]
+        
+        return queries[:max_queries]
+
+    def _process_search_results(self, raw_results: List[Dict], query: str) -> List[Dict]:
+        """Process and filter search results for legal relevance"""
+        processed = []
+        
+        if not isinstance(raw_results, list):
+            return processed
+        
+        for result in raw_results:
+            if not isinstance(result, dict):
+                continue
+                
+            # Extract and clean result data
+            processed_result = {
+                "title": result.get("title", "").strip(),
+                "url": result.get("url", ""),
+                "content": result.get("content", "").strip()[:1000],  # Limit content length
+                "relevance_score": self._calculate_legal_relevance(result, query),
+                "query": query,
+                "source_type": self._identify_source_type(result.get("url", ""))
+            }
+            
+            # Only include results with some legal relevance
+            if processed_result["relevance_score"] > 0.3:
+                processed.append(processed_result)
+        
+        # Sort by relevance score
+        processed.sort(key=lambda x: x["relevance_score"], reverse=True)
+        
+        return processed
+
+    def _calculate_legal_relevance(self, result: Dict, query: str) -> float:
+        """Calculate relevance score for legal context"""
+        score = 0.5  # Base score
+        
+        title = result.get("title", "").lower()
+        content = result.get("content", "").lower()
+        url = result.get("url", "").lower()
+        
+        # Legal domain indicators
+        legal_domains = ["bundesgerichtshof", "bundesverwaltungsgericht", "bundesverfassungsgericht", 
+                        "gesetze", "recht", "jura", "legal", "europa.eu", "bundestag.de"]
+        if any(domain in url for domain in legal_domains):
+            score += 0.3
+        
+        # Legal terminology
+        legal_terms = ["gesetz", "recht", "verordnung", "urteil", "entscheidung", "rechtsprechung",
+                      "verfassung", "eu-recht", "bundesrecht", "kommentar"]
+        legal_term_count = sum(1 for term in legal_terms if term in title or term in content)
+        score += min(legal_term_count * 0.1, 0.3)
+        
+        # Query relevance
+        query_words = query.lower().split()[:3]  # Use main query terms
+        query_relevance = sum(1 for word in query_words if word in title or word in content[:500])
+        score += min(query_relevance * 0.1, 0.2)
+        
+        return min(score, 1.0)
+
+    def _identify_source_type(self, url: str) -> str:
+        """Identify the type of legal source"""
+        url_lower = url.lower()
+        
+        if any(domain in url_lower for domain in ["bundesgerichtshof", "bgh"]):
+            return "Bundesgerichtshof"
+        elif any(domain in url_lower for domain in ["bundesverfassungsgericht", "bverfg"]):
+            return "Bundesverfassungsgericht"
+        elif "europa.eu" in url_lower:
+            return "EU-Institution"
+        elif "bundestag.de" in url_lower:
+            return "Bundestag"
+        elif any(domain in url_lower for domain in ["gesetze", "recht", "legal"]):
+            return "Rechtsdatenbank"
+        else:
+            return "Sonstige Quelle"
+
+    def _generate_search_summary(self, results: List[Dict]) -> str:
+        """Generate a summary of search results"""
+        if not results:
+            return "Keine relevanten aktuellen Informationen gefunden."
+        
+        # Group by source type
+        source_types = {}
+        for result in results:
+            source_type = result.get("source_type", "Unbekannt")
+            if source_type not in source_types:
+                source_types[source_type] = []
+            source_types[source_type].append(result)
+        
+        summary_parts = [f"Gefunden: {len(results)} relevante aktuelle Quellen"]
+        
+        for source_type, source_results in source_types.items():
+            summary_parts.append(f"- {source_type}: {len(source_results)} Quelle(n)")
+        
+        return " | ".join(summary_parts)
+
+
+# Global instance for easy access
+tavily_search = TavilyLegalSearch()
+
+
+def search_current_legal_context(findings: List[Dict], max_searches: int = 3) -> Dict[str, Any]:
+    """Convenience function for searching current legal context"""
+    return tavily_search.search_current_legal_context(findings, max_searches)
+
+
+def search_legal_topic(topic: str, context: str = "") -> Dict[str, Any]:
+    """Convenience function for searching specific legal topics"""
+    return tavily_search.search_specific_legal_topic(topic, context)

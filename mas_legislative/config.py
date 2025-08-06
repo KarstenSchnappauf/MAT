@@ -9,6 +9,10 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 if not OPENAI_API_KEY:
     raise ValueError("OPENAI_API_KEY not found in environment variables. Please check /Users/karsten/MAT/.env")
 
+# Tavily API Key (optional - for enhanced web search capabilities)
+TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
+# Note: If TAVILY_API_KEY is not set, web search features will be disabled gracefully
+
 # Qdrant
 QDRANT_HOST = os.getenv("QDRANT_HOST", "localhost")
 QDRANT_PORT = int(os.getenv("QDRANT_PORT", "6333"))
