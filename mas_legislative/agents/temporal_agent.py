@@ -1,30 +1,280 @@
 import sys
 import os
+import time
+from datetime import datetime
 
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agents.base import BaseAgent, Finding
+from agents.base import BaseAgent, Finding, CollisionData, NormReference, AgentScratchpad
 from config import *
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from langchain_openai import ChatOpenAI
 from langchain.prompts import ChatPromptTemplate
 import json
 
-class TemporalLogicAgent(BaseAgent):
+# Import enhanced retrieval and web search
+from tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
+from tools.tavily_search import search_legal_topic
+from utils.logger import logger
+
+class AdvancedTemporalLogicAgent(BaseAgent):
+    """
+    Advanced Temporal Logic Agent mit Kollisions-Awareness für:
+    - Inkrafttreten und zeitliche Regelungen
+    - Übergangs- und Befristungsregelungen  
+    - Zeitliche Kollisionen (lex posterior)
+    - EU-Umsetzungsfristen vs. deutsche Zeitpläne
+    """
+    
     def __init__(self):
-        self.system_prompt = "Du Überprüfst Inkrafttreten, Übergangs- und Befristungsregelungen."
+        super().__init__()
+        
+        self.system_prompt_standard = (
+            "Du bist ein spezialisierter Temporalanalyst für deutsche und EU-Rechtsanalyse mit "
+            "KOLLISIONS-AWARENESS. Prüfe SYSTEMATISCH:\n\n"
+            
+            "**DEUTSCHE TEMPORALE REGELUNGEN:**\n"
+            "- Inkrafttreten klar geregelt? (Tag/Monat/Jahr)\n"
+            "- Übergangsregelungen für Bestandsfälle vorhanden?\n"
+            "- Befristungsregelungen verfassungskonform?\n"
+            "- Evaluationsklauseln und Sunset-Klauseln?\n\n"
+            
+            "**EU-TEMPORALE KONFLIKTE:**\n"
+            "- Umsetzungsfristen für EU-Richtlinien eingehalten?\n"
+            "- Kollision zwischen EU-Zeitplänen und deutschen Regelungen?\n"
+            "- Verzögerte Umsetzung vs. EU-Vertragsverletzungsverfahren?\n\n"
+            
+            "**ZEITLICHE KOLLISIONS-DETEKTION:**\n"
+            "- **Vertikale Konflikte:** EU-Fristen vs. deutsche Zeitpläne\n"
+            "- **Horizontale Konflikte:** Widersprüchliche Inkrafttreten zwischen deutschen Gesetzen\n"
+            "- **Systemübergreifende Konflikte:** Verschiedene Zeitregime\n\n"
+            
+            "**LEX POSTERIOR PRINZIP:**\n"
+            "- Späteres Gesetz verdrängt früheres bei Kollision\n"
+            "- Ausnahmen bei spezielleren Regelungen (lex specialis)\n"
+            "- EU-Recht Zeitvorrang vs. deutsches Recht\n\n"
+            
+            "**DETAILLIERTE NORMREFERENZIERUNG:**\n"
+            "- Exakte Datums- und Zeitangaben\n"
+            "- Vollständige Übergangsbestimmungen\n"
+            "- Relevante Rechtsprechung zu Zeitkonflikten\n\n"
+            
+            "Nutze verfügbare METADATEN (law_title, paragraph_number, references, legal_terms) "
+            "für präzise zeitliche Analyse.\n\n"
+            
+            "Antworte als JSON:\n"
+            "{{\n"
+            "  'temporal_issues': [{{'type': 'inkrafttreten|übergang|befristung|eu_frist|kollision', 'description': '', 'severity': 'critical|high|medium|low', 'affected_norm': '', 'date_conflict': ''}}],\n"
+            "  'collision_detected': bool,\n"
+            "  'collision_type': 'vertical|horizontal|cross_system|temporal|none',\n"
+            "  'inkrafttreten_geregelt': bool,\n"
+            "  'übergangsregelungen_vorhanden': bool,\n"
+            "  'eu_umsetzungsfristen_beachtet': bool,\n"
+            "  'lex_posterior_konflikte': [{{'older_norm': '', 'newer_norm': '', 'resolution': ''}}],\n"
+            "  'zeitliche_lücken': [{{'type': '', 'beschreibung': ''}}],\n"
+            "  'norm_references': ['detaillierte referenzen'],\n"
+            "  'resolution_strategy': 'zeitliche lösungsstrategie',\n"
+            "  'confidence': 0.0-1.0,\n"
+            "  'detailed_analysis': 'umfassende zeitanalyse',\n"
+            "  'requires_web_research': bool\n"
+            "}}"
+        )
+        
         self.model_name = AGENT_MODEL
         self.llm = ChatOpenAI(model=self.model_name, temperature=0.0, openai_api_key=OPENAI_API_KEY)
-        self.prompt = ChatPromptTemplate.from_messages([
-            ("system", self.system_prompt),
-            ("user", "DRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}")
+        
+        # Standard prompt
+        self.prompt_standard = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard),
+            ("user", (
+                "DRAFT_CHUNK:\n{chunk}\n\n"
+                "RETRIEVED_CONTEXT:\n{context}\n\n"
+                "SCRATCHPAD_KOLLISIONEN:\n{collision_context}\n\n"
+                "CUSTOM_PROMPT:\n{custom_prompt}\n\n"
+                "Führe eine systematische zeitliche Analyse mit Kollisions-Awareness durch."
+            ))
         ])
-    def run(self, chunk:str, context:str) -> Finding:
-        chain = self.prompt | self.llm | (lambda x: x.content)
-        raw = chain.invoke({"chunk": chunk, "context": context})
+        
+        self.preferred_collections = [QDRANT_COLLECTION, EU_LAW_COLLECTION]
+        self.confidence_threshold = 0.7
+        
+    def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
+        """Main temporal analysis with scratchpad integration"""
+        if scratchpad is None:
+            scratchpad = AgentScratchpad()
+            
+        return self.run_with_scratchpad(chunk, context, scratchpad)
+    
+    def run_with_scratchpad(self, chunk: str, context: str, 
+                          scratchpad: AgentScratchpad) -> Finding:
+        """Enhanced temporal checking with collision awareness"""
+        start_time = time.time()
+        
+        logger.log_agent_start("ADVANCED_TEMPORAL_AGENT", "temporal_analysis", {
+            "research_mode": scratchpad.research_mode,
+            "collision_findings_available": len(scratchpad.collision_findings),
+            "chunk_preview": chunk[:150]
+        })
+        
+        # Create collision context from scratchpad
+        collision_context = self._create_collision_context(scratchpad)
+        
+        # Run temporal analysis
+        finding = self._run_standard_mode(chunk, context, scratchpad, collision_context)
+        
+        # Update scratchpad with temporal insights
+        insights = [
+            f"Inkrafttreten: {finding.details.get('inkrafttreten_geregelt', 'Unbekannt')}",
+            f"Übergangsregelungen: {finding.details.get('übergangsregelungen_vorhanden', 'Unbekannt')}",
+            f"EU-Fristen: {finding.details.get('eu_umsetzungsfristen_beachtet', 'Unbekannt')}"
+        ]
+        
+        # Check for new temporal collisions
+        new_collision = None
+        if finding.details.get("collision_detected", False):
+            new_collision = CollisionData(
+                collision_type=finding.details.get("collision_type", "temporal"),
+                collision_severity=finding.details.get("temporal_issues", [{}])[0].get("severity", "medium"),
+                affected_norms=finding.details.get("norm_references", []),
+                conflicting_passages=[],
+                applicable_principles=["lex_posterior"],  # Primary principle for temporal conflicts
+                resolution_strategy=finding.details.get("resolution_strategy", ""),
+                confidence=finding.confidence
+            )
+            insights.append(f"Zeitkollision erkannt: {new_collision.collision_type}")
+        
+        # Add lex posterior conflicts to collision data
+        lex_posterior_conflicts = finding.details.get("lex_posterior_konflikte", [])
+        if lex_posterior_conflicts and new_collision:
+            new_collision.conflicting_passages = [
+                {
+                    "type": "lex_posterior_conflict",
+                    "older_norm": conflict.get("older_norm", ""),
+                    "newer_norm": conflict.get("newer_norm", ""),
+                    "resolution": conflict.get("resolution", "")
+                }
+                for conflict in lex_posterior_conflicts
+            ]
+        
+        self.update_scratchpad(scratchpad, insights, new_collision)
+        
+        # Track performance
+        duration = time.time() - start_time
+        self.track_performance("temporal_analysis", duration, {
+            "mode": scratchpad.research_mode,
+            "collision_aware": len(scratchpad.collision_findings) > 0,
+            "temporal_issues_found": len(finding.details.get("temporal_issues", [])),
+            "lex_posterior_conflicts": len(lex_posterior_conflicts)
+        })
+        
+        logger.log_agent_output("ADVANCED_TEMPORAL_AGENT", "temporal_analysis", {
+            "temporal_issues_count": len(finding.details.get("temporal_issues", [])),
+            "lex_posterior_conflicts_count": len(lex_posterior_conflicts),
+            "confidence": finding.confidence,
+            "analysis_duration": duration,
+            "collision_detected": bool(new_collision)
+        })
+        
+        return finding
+    
+    def _create_collision_context(self, scratchpad: AgentScratchpad) -> str:
+        """Create collision context from scratchpad for temporal analysis"""
+        if not scratchpad.collision_findings:
+            return "Keine vorherigen Kollisionsbefunde verfügbar."
+        
+        context_parts = ["=== KOLLISIONS-KONTEXT FÜR ZEITANALYSE ==="]
+        
+        for collision in scratchpad.collision_findings:
+            context_parts.append(
+                f"- {collision.collision_type.upper()} Kollision ({collision.collision_severity}): "
+                f"{collision.resolution_strategy[:100]}..."
+            )
+            
+            # Highlight temporal aspects of existing collisions
+            if collision.collision_type == "vertical" and "eu" in collision.resolution_strategy.lower():
+                context_parts.append("  → Potentielle EU-Umsetzungsfristen beachten")
+            elif collision.collision_type == "horizontal":
+                context_parts.append("  → Lex posterior Prinzip prüfen")
+            
+            if collision.applicable_principles:
+                context_parts.append(f"  Lösungsprinzipien: {', '.join(collision.applicable_principles)}")
+        
+        return "\n".join(context_parts)
+    
+    def _run_standard_mode(self, chunk: str, context: str, 
+                          scratchpad: AgentScratchpad, collision_context: str) -> Finding:
+        """Standard temporal checking mode"""
+        
+        chain = self.prompt_standard | self.llm | (lambda x: x.content)
+        raw = chain.invoke({
+            "chunk": chunk,
+            "context": context,
+            "collision_context": collision_context,
+            "custom_prompt": scratchpad.custom_prompt
+        })
+        
+        return self._parse_temporal_response(raw, "standard")
+    
+    def _parse_temporal_response(self, raw_response: str, mode: str) -> Finding:
+        """Parse temporal analysis response"""
+        
         try:
-            data = json.loads(raw)
-            return Finding(**data)
-        except Exception:
-            return Finding(issue=raw[:200], confidence=0.5, severity="warning")
+            data = json.loads(raw_response)
+            
+            # Determine severity based on temporal issues
+            issues = data.get("temporal_issues", [])
+            severity = "info"
+            if issues:
+                severities = [issue.get("severity", "low") for issue in issues]
+                if "critical" in severities:
+                    severity = "critical"
+                elif "high" in severities:
+                    severity = "high"
+                elif "medium" in severities:
+                    severity = "medium"
+            
+            # Also consider lex posterior conflicts for severity
+            lex_posterior_conflicts = data.get("lex_posterior_konflikte", [])
+            if lex_posterior_conflicts and severity == "info":
+                severity = "medium"  # Temporal conflicts are at least medium severity
+            
+            finding = Finding(
+                issue=data.get("detailed_analysis", "Zeitanalyse durchgeführt"),
+                confidence=data.get("confidence", 0.5),
+                norm_refs=[],  # Will be populated later
+                severity=severity,
+                details={
+                    **data,
+                    "analysis_mode": mode,
+                    "temporal_analysis_applied": True
+                },
+                performance_metrics={}
+            )
+            
+            return finding
+            
+        except json.JSONDecodeError as e:
+            return Finding(
+                issue=f"Zeitanalyse-Fehler: {raw_response[:200]}",
+                confidence=0.3,
+                severity="error",
+                details={
+                    "error": str(e),
+                    "raw_response": raw_response[:500],
+                    "analysis_mode": mode
+                }
+            )
+        except Exception as e:
+            return Finding(
+                issue=f"Unerwarteter Fehler in Zeitanalyse: {str(e)}",
+                confidence=0.2,
+                severity="error",
+                details={
+                    "error": str(e),
+                    "analysis_mode": mode
+                }
+            )
+
+# Backward compatibility
+TemporalLogicAgent = AdvancedTemporalLogicAgent

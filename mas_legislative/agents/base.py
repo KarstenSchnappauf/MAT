@@ -1,7 +1,9 @@
 from abc import ABC, abstractmethod
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 from pydantic import BaseModel, Field
 import json
+from datetime import datetime
+import threading
 
 class ConfidenceMetrics(BaseModel):
     overall_confidence: float = Field(..., ge=0, le=1)
@@ -10,22 +12,123 @@ class ConfidenceMetrics(BaseModel):
     needs_additional_sources: bool = False
     recommended_actions: List[str] = []
 
+class CollisionData(BaseModel):
+    """Data structure for collision detection results"""
+    collision_type: str  # "vertical", "horizontal", "cross_system"
+    collision_severity: str  # "critical", "high", "medium", "low"
+    affected_norms: List[str] = []
+    conflicting_passages: List[Dict[str, Any]] = []
+    applicable_principles: List[str] = []  # lex superior, lex specialis, lex posterior
+    resolution_strategy: str = ""
+    confidence: float = Field(..., ge=0, le=1)
+
+class NormReference(BaseModel):
+    """Detailed norm reference with exact citations"""
+    document_id: str
+    law_name: str
+    paragraph: str
+    absatz: Optional[str] = None
+    satz: Optional[str] = None
+    full_citation: str
+    qdrant_id: Optional[str] = None
+    content_snippet: str
+    relevance_score: float = Field(..., ge=0, le=1)
+
+class AgentScratchpad(BaseModel):
+    """Shared scratchpad for inter-agent communication"""
+    collision_findings: List[CollisionData] = []
+    norm_references: List[NormReference] = []
+    shared_context: Dict[str, Any] = {}
+    agent_insights: Dict[str, List[str]] = {}  # agent_name -> insights
+    research_mode: str = "standard"  # "standard" or "deep"
+    custom_prompt: str = ""
+    performance_metrics: Dict[str, Any] = {}
+    created_at: datetime = Field(default_factory=datetime.now)
+    updated_at: datetime = Field(default_factory=datetime.now)
+
 class Finding(BaseModel):
     issue: str
     confidence: float = Field(..., ge=0, le=1)
-    norm_refs: list[str] = []
+    norm_refs: List[NormReference] = []
     severity: str = "info"
-    details: dict[str, Any] = {}
+    details: Dict[str, Any] = {}
     confidence_metrics: Optional[ConfidenceMetrics] = None
+    collision_data: Optional[CollisionData] = None
+    web_research_results: List[Dict[str, Any]] = []
+    performance_metrics: Dict[str, Any] = {}
 
 class BaseAgent(ABC):
     system_prompt: str
     model_name: str
     confidence_threshold: float = 0.7  # Default confidence threshold
+    
+    def __init__(self):
+        self.scratchpad_lock = threading.Lock()
+        self.agent_name = self.__class__.__name__
+        self.performance_tracker = {}
 
     @abstractmethod
     def run(self, *args, **kwargs) -> Any:
         ...
+    
+    def update_scratchpad(self, scratchpad: AgentScratchpad, insights: List[str], 
+                         collision_data: Optional[CollisionData] = None) -> None:
+        """Update shared scratchpad with agent insights"""
+        with self.scratchpad_lock:
+            scratchpad.agent_insights[self.agent_name] = insights
+            if collision_data:
+                scratchpad.collision_findings.append(collision_data)
+            scratchpad.updated_at = datetime.now()
+    
+    def extract_detailed_norm_references(self, retrieved_docs: List[Dict[str, Any]], 
+                                       query: str) -> List[NormReference]:
+        """Extract detailed norm references from retrieved documents"""
+        references = []
+        
+        for doc in retrieved_docs:
+            if doc.get("score", 0) < 0.5:  # Skip low-relevance docs
+                continue
+                
+            metadata = doc.get("metadata", {})
+            content = doc.get("content", "")
+            
+            # Extract detailed citation info
+            law_name = metadata.get("law_title", metadata.get("haupttitel", "Unbekannt"))
+            paragraph = metadata.get("paragraph_number", "Unbekannt")
+            
+            # Build full citation
+            full_citation = f"{law_name}"
+            if paragraph != "Unbekannt":
+                full_citation += f", {paragraph}"
+            if metadata.get("absatz"):
+                full_citation += f" Abs. {metadata.get('absatz')}"
+            
+            reference = NormReference(
+                document_id=doc.get("id", ""),
+                law_name=law_name,
+                paragraph=paragraph,
+                absatz=metadata.get("absatz"),
+                full_citation=full_citation,
+                qdrant_id=doc.get("id"),
+                content_snippet=content[:200] + "..." if len(content) > 200 else content,
+                relevance_score=doc.get("score", 0)
+            )
+            references.append(reference)
+        
+        return references
+    
+    def track_performance(self, operation: str, duration: float, 
+                         details: Dict[str, Any] = None) -> None:
+        """Track performance metrics for analysis"""
+        if operation not in self.performance_tracker:
+            self.performance_tracker[operation] = []
+        
+        metric = {
+            "timestamp": datetime.now().isoformat(),
+            "duration": duration,
+            "details": details or {}
+        }
+        self.performance_tracker[operation].append(metric)
 
     def assess_confidence(self, finding: Finding, context: Dict[str, Any] = None) -> ConfidenceMetrics:
         """

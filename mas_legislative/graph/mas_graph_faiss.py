@@ -15,33 +15,41 @@ from tools import retrieval as retr
 from tools.retrieval import validate_collection_access, get_available_collections
 from tools.pdf_loader import load_pdf
 from tools.faiss_pdf_store import load_pdf_to_faiss, search_pdf_faiss, compare_pdf_with_laws, is_faiss_loaded, get_faiss_status
-from agents.planner_agent import PlannerAgent
-from agents.base import Finding, ConfidenceMetrics
+from agents.planner_agent import AdvancedPlannerAgent
+from agents.base import Finding, ConfidenceMetrics, AgentScratchpad
 from config import TOP_K
-from agents import constitution_eu_verifier as cev
-from agents import collision_detector as cd
-from agents import delegation_checker as dc
-from agents import temporal_agent as ta
-from agents import structure_agent as sa
-from agents import language_reviewer as lr
+from agents.constitution_eu_verifier import ConstitutionEUVerifier
+from agents.collision_detector import AdvancedCollisionDetector
+from agents.delegation_checker import AdvancedDelegationChecker
+from agents.temporal_agent import AdvancedTemporalLogicAgent
+from agents.structure_agent import AdvancedStructureAgent
+from agents.language_reviewer import AdvancedLanguageReviewer
 from agents.explainer import ExplainerAgent
 from utils.logger import logger
 import json
 
+# Enhanced Agent Map with new collision-aware agents
 AGENT_MAP = {
-    "constitution_eu_verifier": cev.ConstitutionEUVerifier(),
-    "collision_detector": cd.CollisionDetector(),
-    "delegation_checker": dc.DelegationChecker(),
-    "temporal_agent": ta.TemporalLogicAgent(),
-    "structure_agent": sa.StructureAgent(),
-    "language_reviewer": lr.LanguageReviewer(),
+    "ConstitutionEUVerifier": ConstitutionEUVerifier(),
+    "AdvancedCollisionDetector": AdvancedCollisionDetector(),
+    "AdvancedDelegationChecker": AdvancedDelegationChecker(),
+    "AdvancedTemporalLogicAgent": AdvancedTemporalLogicAgent(),
+    "AdvancedStructureAgent": AdvancedStructureAgent(),
+    "AdvancedLanguageReviewer": AdvancedLanguageReviewer(),
+    # Legacy compatibility
+    "constitution_eu_verifier": ConstitutionEUVerifier(),
+    "collision_detector": AdvancedCollisionDetector(),
+    "delegation_checker": AdvancedDelegationChecker(),
+    "temporal_agent": AdvancedTemporalLogicAgent(),
+    "structure_agent": AdvancedStructureAgent(),
+    "language_reviewer": AdvancedLanguageReviewer(),
 }
 
 def build_faiss_graph():
     """Build enhanced workflow graph with FAISS architecture"""
     g = StateGraph(dict)
 
-    planner = PlannerAgent()
+    planner = AdvancedPlannerAgent()
     explainer = ExplainerAgent()
 
     def preprocess_and_load_faiss(state):
@@ -96,17 +104,30 @@ def build_faiss_graph():
             enhanced_task = base_task
         
         logger.log_agent_progress("PLANNER", "Enhanced planning with FAISS architecture")
-        planning_result = planner.plan_comprehensive(
-            task=enhanced_task,
-            document_preview=text[:3000] if text else None,
-            custom_prompt=custom_prompt
-        )
+        # Use enhanced planner with scratchpad
+        try:
+            planning_result, scratchpad = planner.plan_comprehensive_with_scratchpad(
+                task=enhanced_task,
+                document_preview=text[:3000] if text else None,
+                custom_prompt=custom_prompt
+            )
+        except Exception as e:
+            # Fallback to legacy planner
+            logger.log_error("PLANNER", e, {"action": "enhanced_planning_fallback"})
+            planning_result = planner.plan_comprehensive(
+                task=enhanced_task,
+                document_preview=text[:3000] if text else None,
+                custom_prompt=custom_prompt
+            )
+            scratchpad = None
         
-        # Store planning results
+        # Store planning results and scratchpad
         state["sequence"] = planning_result["agent_sequence"]
         state["collections"] = planning_result["collections"]
-        state["collection_weights"] = planning_result["collection_weights"]
-        state["planning_reasoning"] = planning_result["reasoning"]
+        state["collection_weights"] = planning_result.get("collection_weights", {})
+        state["planning_reasoning"] = planning_result.get("reasoning", "")
+        state["planning_result"] = planning_result
+        state["scratchpad"] = scratchpad
         state["findings"] = []
         
         # Log custom prompt integration if available
@@ -130,151 +151,188 @@ def build_faiss_graph():
         return state
 
     def analyze_with_faiss(state):
-        logger.log_step_progress(2, 4, "Direct semantic analysis using FAISS + Qdrant comparison")
+        logger.log_step_progress(2, 4, "Enhanced collision-aware analysis using FAISS + Qdrant")
         
-        # Verify FAISS persistence at workflow start
-        current_faiss_status = is_faiss_loaded()
-        detailed_status = get_faiss_status()
+        # Initialize scratchpad from planning results
+        custom_prompt = state.get("custom_prompt", "")
+        collections = state.get("collections", ["bundesgesetze"])
         
-        logger.log_agent_start("WORKFLOW", "faiss_based_analysis", {
-            "faiss_available_state": state.get("faiss_available", False),
-            "faiss_currently_loaded": current_faiss_status,
-            "planned_agents": state["sequence"],
-            "selected_collections": state["collections"],
-            "analysis_strategy": "Direct semantic search + Qdrant comparison",
-            "faiss_detailed_status": detailed_status
+        # Use enhanced planner to get scratchpad
+        planning_result = state.get("planning_result", {})
+        if "research_mode" not in planning_result:
+            # Fallback: create basic planning result
+            planning_result = {
+                "research_mode": "standard",
+                "collections": collections,
+                "agent_sequence": state["sequence"],
+                "expected_complexity": "medium"
+            }
+        
+        # Initialize scratchpad for collision-aware analysis
+        scratchpad = AgentScratchpad(
+            research_mode=planning_result.get("research_mode", "standard"),
+            custom_prompt=custom_prompt,
+            shared_context={
+                "collections": collections,
+                "expected_complexity": planning_result.get("expected_complexity", "medium"),
+                "pdf_text_length": len(state.get("pdf_text", "")),
+                "analysis_type": "enhanced_collision_detection"
+            }
+        )
+        
+        logger.log_agent_start("WORKFLOW", "enhanced_collision_analysis", {
+            "scratchpad_initialized": True,
+            "research_mode": scratchpad.research_mode,
+            "collections": collections,
+            "agents_planned": state["sequence"],
+            "custom_prompt_provided": bool(custom_prompt)
         })
         
-        # Update state with current FAISS status
-        state["faiss_available"] = current_faiss_status
-        state["faiss_status"] = detailed_status
-        
-        # Validate collections
-        collections = state.get("collections", ["bundesgesetze"])
-        collection_weights = state.get("collection_weights", {})
-        collection_status = validate_collection_access(collections)
-        available_collections = [col for col, available in collection_status.items() if available]
-        
-        if not available_collections:
-            logger.log_error("WORKFLOW", Exception("No collections available"), {
-                "requested_collections": collections,
-                "fallback_action": "use_default_collection"
-            })
-            available_collections = ["bundesgesetze"]
-        
-        custom_prompt = state.get("custom_prompt", "")
-        
-        # Execute agents with FAISS-based analysis
+        # Execute agents with enhanced collision-aware analysis
         all_findings = []
+        pdf_text = state.get("pdf_text", "")
         
         for i, agent_name in enumerate(state["sequence"]):
+            if agent_name not in AGENT_MAP:
+                logger.log_error("WORKFLOW", Exception(f"Unknown agent: {agent_name}"), {
+                    "agent_name": agent_name,
+                    "available_agents": list(AGENT_MAP.keys())
+                })
+                continue
+            
             agent = AGENT_MAP[agent_name]
             
-            # Verify FAISS availability for each agent
-            agent_faiss_available = is_faiss_loaded()
-            
-            logger.log_agent_start(agent_name.upper(), "faiss_based_analysis", {
+            logger.log_agent_start(agent_name.upper(), "enhanced_collision_analysis", {
                 "agent_step": f"{i + 1}/{len(state['sequence'])}",
-                "faiss_available_state": state.get("faiss_available", False),
-                "faiss_currently_loaded": agent_faiss_available,
-                "collections": available_collections,
-                "custom_instructions_provided": bool(custom_prompt)
+                "scratchpad_collisions": len(scratchpad.collision_findings),
+                "scratchpad_insights": len(scratchpad.agent_insights),
+                "research_mode": scratchpad.research_mode
             })
             
             try:
-                if hasattr(agent, 'run_with_faiss') and agent_faiss_available:
-                    # Use FAISS-enhanced analysis
-                    logger.log_agent_progress(agent_name.upper(), "Using FAISS-based semantic search")
-                    finding = agent.run_with_faiss(
-                        collections=available_collections,
-                        collection_weights=collection_weights,
-                        custom_prompt=custom_prompt
+                # Use scratchpad-enabled run method
+                chunk_text = pdf_text[:4000] if pdf_text else "No PDF text available"
+                context_text = ""  # Will be provided by retrieval system
+                
+                if hasattr(agent, 'run_with_scratchpad'):
+                    # Enhanced scratchpad-aware agents
+                    logger.log_agent_progress(agent_name.upper(), "Using enhanced collision-aware analysis")
+                    finding = agent.run_with_scratchpad(
+                        chunk=chunk_text,
+                        context=context_text,
+                        scratchpad=scratchpad
                     )
                     
-                elif hasattr(agent, 'run_with_pdf_comparison') and agent_faiss_available:
-                    # Use direct PDF comparison
-                    logger.log_agent_progress(agent_name.upper(), "Using direct PDF-to-Qdrant comparison")
-                    finding = agent.run_with_pdf_comparison(
-                        pdf_text=state["pdf_text"],
-                        collections=available_collections,
-                        custom_prompt=custom_prompt
-                    )
-                    
-                elif hasattr(agent, 'run_with_custom_prompt') and custom_prompt:
-                    # Use custom prompt with full PDF text as context
-                    logger.log_agent_progress(agent_name.upper(), "Using custom prompt analysis")
-                    finding = agent.run_with_custom_prompt(
-                        state["pdf_text"][:5000],  # Use beginning of PDF as "chunk"
-                        context="",  # No additional context needed
-                        custom_prompt=custom_prompt
+                elif hasattr(agent, 'run') and len(agent.__class__.__name__) > 10:
+                    # Enhanced agents with standard run method
+                    logger.log_agent_progress(agent_name.upper(), "Using enhanced agent with scratchpad support")
+                    finding = agent.run(
+                        chunk=chunk_text,
+                        context=context_text,
+                        scratchpad=scratchpad
                     )
                     
                 else:
-                    # Standard analysis with PDF text
-                    logger.log_agent_progress(agent_name.upper(), "Using standard analysis")
+                    # Legacy agents - fallback
+                    logger.log_agent_progress(agent_name.upper(), "Using legacy agent (fallback)")
                     finding = agent.run(
-                        state["pdf_text"][:3000],  # Use beginning of PDF
-                        context=""
+                        chunk=chunk_text,
+                        context=context_text
                     )
                 
-                # Convert finding to dict and store
-                finding_dict = finding.dict() if hasattr(finding, 'dict') else finding
-                all_findings.append(finding_dict)
+                # Store finding
+                all_findings.append(finding)
                 
-                logger.log_agent_output(agent_name.upper(), "faiss_based_analysis", {
-                    "finding_generated": True,
-                    "confidence": finding_dict.get("confidence", 0.0) if isinstance(finding_dict, dict) else 0.0,
-                    "analysis_method": "faiss_based" if agent_faiss_available else "standard",
-                    "faiss_persistent": agent_faiss_available
-                }, {
-                    "faiss_enhanced": agent_faiss_available,
-                    "custom_prompt_applied": bool(custom_prompt)
+                logger.log_agent_output(agent_name.upper(), "enhanced_collision_analysis", {
+                    "analysis_completed": True,
+                    "confidence": finding.confidence,
+                    "severity": finding.severity,
+                    "collision_detected": bool(getattr(finding, 'collision_data', None)),
+                    "scratchpad_updated": True
                 })
                 
             except Exception as e:
                 logger.log_error(agent_name.upper(), e, {
-                    "faiss_available_state": state.get("faiss_available", False),
-                    "faiss_currently_loaded": agent_faiss_available,
-                    "collections_used": available_collections,
-                    "custom_prompt_provided": bool(custom_prompt),
-                    "faiss_status": get_faiss_status()
+                    "action": "enhanced_collision_analysis",
+                    "agent_type": agent.__class__.__name__
                 })
                 
-                # Create fallback finding
-                fallback_finding = {
-                    "issue": f"Error in {agent_name} analysis: {str(e)}",
-                    "confidence": 0.0,
-                    "severity": "error",
-                    "norm_refs": []
-                }
-                all_findings.append(fallback_finding)
+                # Create error finding
+                error_finding = Finding(
+                    issue=f"Agent {agent_name} analysis failed: {str(e)}",
+                    confidence=0.1,
+                    severity="error",
+                    details={"error": str(e), "agent": agent_name}
+                )
+                all_findings.append(error_finding)
         
+        # Store findings and scratchpad in state
         state["findings"] = all_findings
+        state["scratchpad"] = scratchpad
         
-        logger.log_agent_output("WORKFLOW", "faiss_based_analysis", {
+        logger.log_agent_output("WORKFLOW", "enhanced_collision_analysis", {
             "total_findings": len(all_findings),
             "agents_executed": len(state["sequence"]),
-            "faiss_enhanced": state.get("faiss_available", False),
+            "collision_findings": len(scratchpad.collision_findings),
+            "agent_insights": len(scratchpad.agent_insights),
             "analysis_completed": True
         }, {
-            "successful_analyses": len([f for f in all_findings if f.get("confidence", 0) > 0]),
-            "avg_confidence": sum(f.get("confidence", 0) for f in all_findings) / len(all_findings) if all_findings else 0,
-            "architecture": "FAISS-based direct search"
+            "successful_analyses": len([f for f in all_findings if hasattr(f, 'confidence') and f.confidence > 0]),
+            "research_mode": scratchpad.research_mode,
+            "architecture": "Enhanced collision-aware analysis"
         })
         
         return state
 
     def generate_enhanced_report(state):
-        logger.log_step_progress(3, 4, "Enhanced report generation with FAISS insights")
+        logger.log_step_progress(3, 4, "Enhanced report generation with collision dashboard")
         
-        logger.log_agent_start("EXPLAINER", "faiss_enhanced_report", {
+        # Import dashboard here to avoid circular imports
+        from tools.collision_dashboard import CollisionDashboard
+        
+        logger.log_agent_start("EXPLAINER", "enhanced_collision_report", {
             "total_findings": len(state["findings"]),
-            "faiss_available": state.get("faiss_available", False),
-            "task": "Generate comprehensive report with direct PDF analysis insights"
+            "collision_findings": len(state.get("scratchpad", {}).collision_findings if hasattr(state.get("scratchpad", {}), 'collision_findings') else []),
+            "task": "Generate comprehensive report with collision dashboard integration"
         })
         
-        findings_json = json.dumps(state["findings"], ensure_ascii=False, indent=2)
+        # Convert findings to proper format
+        findings_list = []
+        for finding in state["findings"]:
+            if hasattr(finding, 'dict'):
+                findings_list.append(finding.dict())
+            elif isinstance(finding, dict):
+                findings_list.append(finding)
+            else:
+                findings_list.append({
+                    "issue": str(finding),
+                    "confidence": 0.5,
+                    "severity": "info"
+                })
+        
+        findings_json = json.dumps(findings_list, ensure_ascii=False, indent=2)
         custom_prompt = state.get("custom_prompt", "")
+        
+        # Generate collision dashboard if scratchpad available
+        dashboard_report = ""
+        scratchpad = state.get("scratchpad")
+        if scratchpad and hasattr(scratchpad, 'collision_findings'):
+            try:
+                from tools.collision_dashboard import CollisionDashboard
+                dashboard = CollisionDashboard()
+                dashboard_report = dashboard.generate_collision_overview(scratchpad)
+                logger.log_agent_progress("EXPLAINER", "Collision dashboard generated successfully")
+            except Exception as e:
+                logger.log_error("EXPLAINER", e, {"action": "dashboard_generation"})
+                dashboard_report = "# Dashboard-Generierung fehlgeschlagen\n\nFehler beim Erstellen des Kollisions-Dashboards."
+        
+        # Combine dashboard with regular findings for comprehensive report
+        if dashboard_report:
+            combined_input = f"COLLISION_DASHBOARD:\n{dashboard_report}\n\nDETAILED_FINDINGS:\n{findings_json}"
+            logger.log_agent_progress("EXPLAINER", "Dashboard integration", 
+                                    f"Integrated collision dashboard with {len(scratchpad.collision_findings) if scratchpad else 0} collision findings")
+        else:
+            combined_input = findings_json
         
         # Determine if web search should be used
         should_use_web = should_use_web_search_for_report(state["findings"])
@@ -289,7 +347,7 @@ def build_faiss_graph():
                                             f"Incorporating user instructions: {custom_prompt[:100]}{'...' if len(custom_prompt) > 100 else ''}")
                 
                 report_md = explainer.run_with_web_context(
-                    findings_json, 
+                    combined_input, 
                     enable_web_search=True, 
                     max_web_searches=3,
                     custom_prompt=custom_prompt
@@ -298,9 +356,9 @@ def build_faiss_graph():
                 if custom_prompt:
                     logger.log_agent_progress("EXPLAINER", "Custom prompt integration", 
                                             f"Incorporating user instructions: {custom_prompt[:100]}{'...' if len(custom_prompt) > 100 else ''}")
-                    report_md = explainer.run_with_custom_prompt(findings_json, custom_prompt)
+                    report_md = explainer.run_with_custom_prompt(combined_input, custom_prompt)
                 else:
-                    report_md = explainer.run(findings_json)
+                    report_md = explainer.run(combined_input)
             
             # Add FAISS architecture note
             if state.get("faiss_available", False):
@@ -348,7 +406,7 @@ def build_faiss_graph():
     return g.compile()
 
 
-def should_use_web_search_for_report(findings: List[Dict]) -> bool:
+def should_use_web_search_for_report(findings) -> bool:
     """
     Intelligent decision on whether to use web search for report enhancement
     (Reused from original mas_graph.py)
@@ -358,9 +416,20 @@ def should_use_web_search_for_report(findings: List[Dict]) -> bool:
     constitution_eu_findings = 0
     
     for finding in findings:
-        issue = finding.get("issue", "").lower()
-        confidence = finding.get("confidence", 0.0)
-        severity = finding.get("severity", "info")
+        # Handle both Finding objects and dicts
+        if hasattr(finding, 'issue'):
+            # Finding object (Pydantic model)
+            issue = finding.issue.lower()
+            confidence = finding.confidence
+            severity = finding.severity
+        elif isinstance(finding, dict):
+            # Dict object (fallback)
+            issue = finding.get("issue", "").lower()
+            confidence = finding.get("confidence", 0.0)
+            severity = finding.get("severity", "info")
+        else:
+            # Unknown object type - skip
+            continue
         
         if confidence > 0.7:
             total_high_confidence += 1

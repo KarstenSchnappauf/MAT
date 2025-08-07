@@ -82,7 +82,22 @@ class ExplainerAgent(BaseAgent):
         
         if enable_web_search:
             try:
-                findings_data = json.loads(findings_json)
+                # Handle both JSON strings and formatted strings with dashboard
+                if findings_json.strip().startswith("COLLISION_DASHBOARD:"):
+                    # Extract JSON from formatted string
+                    json_start = findings_json.find("DETAILED_FINDINGS:")
+                    if json_start != -1:
+                        json_part = findings_json[json_start + len("DETAILED_FINDINGS:"):].strip()
+                        findings_data = json.loads(json_part) if json_part else []
+                    else:
+                        findings_data = []
+                elif findings_json.strip():
+                    # Standard JSON string
+                    findings_data = json.loads(findings_json)
+                else:
+                    # Empty or None input
+                    findings_data = []
+                
                 logger.log_agent_progress("EXPLAINER", "Performing web search for current legal context")
                 
                 # Search for current legal context

@@ -49,7 +49,7 @@ class ConstitutionEUVerifier(BaseAgent):
         self.confidence_threshold = 0.6  # Lower threshold for constitutional issues
 
     def run(self, chunk: str, context: str, collections: List[str] = None, 
-            planning_context: Dict[str, Any] = None) -> Finding:
+            planning_context: Dict[str, Any] = None, scratchpad=None) -> Finding:
         """
         Enhanced run method with intelligent collection usage and confidence assessment
         
@@ -74,6 +74,16 @@ class ConstitutionEUVerifier(BaseAgent):
             # Perform enhanced search if confidence is low
             enhanced_finding = self._perform_enhanced_analysis(chunk, collections, planning_context)
             return enhanced_finding
+        
+        # Optional: enhance with scratchpad awareness if provided
+        if scratchpad and hasattr(scratchpad, 'collision_findings'):
+            # Add collision context to finding details if collisions exist
+            if len(scratchpad.collision_findings) > 0:
+                initial_finding.details["collision_awareness"] = True
+                initial_finding.details["existing_collisions"] = len(scratchpad.collision_findings)
+                # Log collision awareness
+                logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Collision awareness integration",
+                                        f"Found {len(scratchpad.collision_findings)} existing collisions in scratchpad")
         
         return initial_finding
 

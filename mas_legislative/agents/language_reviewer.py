@@ -1,30 +1,343 @@
 import sys
 import os
+import time
+from datetime import datetime
 
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agents.base import BaseAgent, Finding
+from agents.base import BaseAgent, Finding, CollisionData, NormReference, AgentScratchpad
 from config import *
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from langchain_openai import ChatOpenAI
 from langchain.prompts import ChatPromptTemplate
 import json
 
-class LanguageReviewer(BaseAgent):
+# Import enhanced retrieval and web search
+from tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
+from tools.tavily_search import search_legal_topic
+from utils.logger import logger
+
+class AdvancedLanguageReviewer(BaseAgent):
+    """
+    Advanced Language Reviewer mit Kollisions-Awareness für:
+    - Sprachliche Klarheit und Verständlichkeit
+    - Rechtsterminologie und Konsistenz  
+    - Sprachliche Kollisionen zwischen Gesetzen
+    - EU-deutsche Terminologie-Harmonisierung
+    """
+    
     def __init__(self):
-        self.system_prompt = "Du bewertest Lesbarkeit und sprachliche Konsistenz, gib style_score zurück. "
+        super().__init__()
+        
+        self.system_prompt_standard = (
+            "Du bist ein spezialisierter Sprachanalyst für deutsche und EU-Rechtsanalyse mit "
+            "KOLLISIONS-AWARENESS. Prüfe SYSTEMATISCH:\n\n"
+            
+            "**DEUTSCHE RECHTSSPRACHE:**\n"
+            "- Verständlichkeit und Klarheit der Formulierungen?\n"
+            "- Konsistente Verwendung von Rechtsbegriffen?\n"
+            "- Vermeidung von Amtsdeutsch und Nominalstil?\n"
+            "- Gender-gerechte Sprache nach aktuellen Standards?\n"
+            "- Präzision der Rechtsterminologie?\n\n"
+            
+            "**EU-DEUTSCHE TERMINOLOGIE-HARMONISIERUNG:**\n"
+            "- Terminologiekollisionen zwischen EU- und deutschem Recht?\n"
+            "- Korrekte Übersetzung/Übernahme von EU-Rechtsbegriffen?\n"
+            "- Sprachliche Inkompatibilitäten bei Richtlinien-Umsetzung?\n\n"
+            
+            "**SPRACHLICHE KOLLISIONS-DETEKTION:**\n"
+            "- **Vertikale Konflikte:** EU-Terminologie vs. deutsche Rechtsbegriffe\n"
+            "- **Horizontale Konflikte:** Inkonsistente Begrifflichkeiten zwischen deutschen Gesetzen\n"
+            "- **Systemübergreifende Konflikte:** Verschiedene Fachsprachen\n\n"
+            
+            "**SPRACHLICHE LÖSUNGSPRINZIPIEN:**\n"
+            "- Lex superior: EU-Terminologie bei Unionsrecht\n"
+            "- Lex specialis: Fachspezifische Begriffe vor allgemeinen\n"
+            "- Sprachliche Kohärenz: Einheitliche Terminologie innerhalb Rechtsgebiet\n\n"
+            
+            "**DETAILLIERTE SPRACHREFERENZIERUNG:**\n"
+            "- Exakte Begriffsdefinitionen und Verwendungskontext\n"
+            "- Vollständige Terminologie-Konsistenz-Prüfung\n"
+            "- Relevante Sprachrichtlinien und -standards\n\n"
+            
+            "Nutze verfügbare METADATEN (legal_terms, law_title) für präzise Sprachanalyse.\n\n"
+            
+            "Antworte als JSON:\n"
+            "{{\n"
+            "  'language_issues': [{{'type': 'klarheit|konsistenz|terminologie|gender|kollision', 'description': '', 'severity': 'critical|high|medium|low', 'affected_term': '', 'suggested_improvement': ''}}],\n"
+            "  'collision_detected': bool,\n"
+            "  'collision_type': 'vertical|horizontal|cross_system|terminological|none',\n"
+            "  'verständlichkeit_score': 0.0-1.0,\n"
+            "  'terminologie_konsistenz': bool,\n"
+            "  'eu_terminologie_kompatibel': bool,\n"
+            "  'gender_konform': bool,\n"
+            "  'amtsdeutsch_probleme': [{{'text': '', 'verbesserung': ''}}],\n"
+            "  'terminologie_konflikte': [{{'eu_begriff': '', 'deutscher_begriff': '', 'empfehlung': ''}}],\n"
+            "  'inkonsistente_begriffe': [{{'begriff1': '', 'begriff2': '', 'kontext': '', 'lösung': ''}}],\n"
+            "  'norm_references': ['detaillierte referenzen'],\n"
+            "  'style_score': 0.0-1.0,\n"
+            "  'resolution_strategy': 'sprachliche lösungsstrategie',\n"
+            "  'confidence': 0.0-1.0,\n"
+            "  'detailed_analysis': 'umfassende sprachanalyse',\n"
+            "  'requires_web_research': bool\n"
+            "}}"
+        )
+        
         self.model_name = AGENT_MODEL
         self.llm = ChatOpenAI(model=self.model_name, temperature=0.0, openai_api_key=OPENAI_API_KEY)
-        self.prompt = ChatPromptTemplate.from_messages([
-            ("system", self.system_prompt),
-            ("user", "DRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}")
+        
+        # Standard prompt
+        self.prompt_standard = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard),
+            ("user", (
+                "DRAFT_CHUNK:\n{chunk}\n\n"
+                "RETRIEVED_CONTEXT:\n{context}\n\n"
+                "SCRATCHPAD_KOLLISIONEN:\n{collision_context}\n\n"
+                "TERMINOLOGIE_KONTEXT:\n{terminology_context}\n\n"
+                "CUSTOM_PROMPT:\n{custom_prompt}\n\n"
+                "Führe eine systematische Sprachanalyse mit Kollisions-Awareness durch."
+            ))
         ])
-    def run(self, chunk:str, context:str) -> Finding:
-        chain = self.prompt | self.llm | (lambda x: x.content)
-        raw = chain.invoke({"chunk": chunk, "context": context})
+        
+        self.preferred_collections = [QDRANT_COLLECTION, EU_LAW_COLLECTION]
+        self.confidence_threshold = 0.7
+        
+    def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
+        """Main language analysis with scratchpad integration"""
+        if scratchpad is None:
+            scratchpad = AgentScratchpad()
+            
+        return self.run_with_scratchpad(chunk, context, scratchpad)
+    
+    def run_with_scratchpad(self, chunk: str, context: str, 
+                          scratchpad: AgentScratchpad) -> Finding:
+        """Enhanced language checking with collision awareness"""
+        start_time = time.time()
+        
+        logger.log_agent_start("ADVANCED_LANGUAGE_REVIEWER", "language_analysis", {
+            "research_mode": scratchpad.research_mode,
+            "collision_findings_available": len(scratchpad.collision_findings),
+            "chunk_preview": chunk[:150]
+        })
+        
+        # Create collision context from scratchpad
+        collision_context = self._create_collision_context(scratchpad)
+        
+        # Create terminology context for language analysis
+        terminology_context = self._create_terminology_context(chunk, context)
+        
+        # Run language analysis
+        finding = self._run_standard_mode(chunk, context, scratchpad, collision_context, terminology_context)
+        
+        # Update scratchpad with language insights
+        insights = [
+            f"Verständlichkeit: {finding.details.get('verständlichkeit_score', 'Unbekannt')}",
+            f"Terminologie: {finding.details.get('terminologie_konsistenz', 'Unbekannt')}",
+            f"EU-Kompatibilität: {finding.details.get('eu_terminologie_kompatibel', 'Unbekannt')}",
+            f"Style Score: {finding.details.get('style_score', 'Unbekannt')}"
+        ]
+        
+        # Check for new linguistic collisions
+        new_collision = None
+        if finding.details.get("collision_detected", False):
+            new_collision = CollisionData(
+                collision_type=finding.details.get("collision_type", "terminological"),
+                collision_severity=finding.details.get("language_issues", [{}])[0].get("severity", "medium"),
+                affected_norms=finding.details.get("norm_references", []),
+                conflicting_passages=[],
+                applicable_principles=["linguistic_coherence"],  # Primary principle for language issues
+                resolution_strategy=finding.details.get("resolution_strategy", ""),
+                confidence=finding.confidence
+            )
+            insights.append(f"Sprachkollision erkannt: {new_collision.collision_type}")
+        
+        # Add terminology conflicts to collision data
+        terminology_conflicts = finding.details.get("terminologie_konflikte", [])
+        if terminology_conflicts and new_collision:
+            new_collision.conflicting_passages = [
+                {
+                    "type": "terminology_conflict",
+                    "eu_term": conflict.get("eu_begriff", ""),
+                    "german_term": conflict.get("deutscher_begriff", ""),
+                    "recommendation": conflict.get("empfehlung", "")
+                }
+                for conflict in terminology_conflicts
+            ]
+        
+        self.update_scratchpad(scratchpad, insights, new_collision)
+        
+        # Track performance
+        duration = time.time() - start_time
+        self.track_performance("language_analysis", duration, {
+            "mode": scratchpad.research_mode,
+            "collision_aware": len(scratchpad.collision_findings) > 0,
+            "language_issues_found": len(finding.details.get("language_issues", [])),
+            "terminology_conflicts": len(terminology_conflicts),
+            "style_score": finding.details.get("style_score", 0)
+        })
+        
+        logger.log_agent_output("ADVANCED_LANGUAGE_REVIEWER", "language_analysis", {
+            "language_issues_count": len(finding.details.get("language_issues", [])),
+            "terminology_conflicts_count": len(terminology_conflicts),
+            "style_score": finding.details.get("style_score", 0),
+            "confidence": finding.confidence,
+            "analysis_duration": duration,
+            "collision_detected": bool(new_collision)
+        })
+        
+        return finding
+    
+    def _create_collision_context(self, scratchpad: AgentScratchpad) -> str:
+        """Create collision context from scratchpad for language analysis"""
+        if not scratchpad.collision_findings:
+            return "Keine vorherigen Kollisionsbefunde verfügbar."
+        
+        context_parts = ["=== KOLLISIONS-KONTEXT FÜR SPRACHANALYSE ==="]
+        
+        for collision in scratchpad.collision_findings:
+            context_parts.append(
+                f"- {collision.collision_type.upper()} Kollision ({collision.collision_severity}): "
+                f"{collision.resolution_strategy[:100]}..."
+            )
+            
+            # Highlight linguistic implications of existing collisions
+            if collision.collision_type == "vertical" and "eu" in collision.resolution_strategy.lower():
+                context_parts.append("  → EU-Terminologie in deutscher Umsetzung prüfen")
+            elif collision.collision_type == "horizontal":
+                context_parts.append("  → Sprachliche Konsistenz zwischen Gesetzen prüfen")
+        
+        return "\n".join(context_parts)
+    
+    def _create_terminology_context(self, chunk: str, context: str) -> str:
+        """Create terminology-specific context for language analysis"""
+        
+        terminology_indicators = []
+        
+        # Look for legal terminology in the chunk
+        legal_terms = []
+        common_legal_terms = [
+            "recht", "pflicht", "berechtigt", "verpflichtet", "bestimmt", "regelt",
+            "gilt", "anwendung", "vorschrift", "bestimmung", "regelung", "norm"
+        ]
+        
+        for term in common_legal_terms:
+            if term in chunk.lower():
+                legal_terms.append(term)
+        
+        if legal_terms:
+            terminology_indicators.append(f"Rechtsbegriffe: {', '.join(legal_terms[:5])}")
+        
+        # Look for EU terminology indicators
+        eu_terms = []
+        eu_indicators = [
+            "richtlinie", "verordnung", "beschluss", "union", "mitgliedstaat",
+            "kommission", "rat", "parlament", "vertrag", "unionrecht"
+        ]
+        
+        for term in eu_indicators:
+            if term in chunk.lower():
+                eu_terms.append(term)
+        
+        if eu_terms:
+            terminology_indicators.append(f"EU-Begriffe: {', '.join(eu_terms[:3])}")
+        
+        # Look for formal language indicators
+        formal_indicators = []
+        if any(word in chunk.lower() for word in ["gemäß", "entsprechend", "hinsichtlich", "bezüglich"]):
+            formal_indicators.append("Amtssprache erkannt")
+        if chunk.count("§") > 0 or chunk.count("Art.") > 0:
+            formal_indicators.append("Normverweise erkannt")
+        
+        if formal_indicators:
+            terminology_indicators.extend(formal_indicators)
+        
+        if terminology_indicators:
+            return "TERMINOLOGIE-INDIKATOREN: " + " | ".join(terminology_indicators)
+        else:
+            return "Keine spezifischen Terminologie-Indikatoren erkannt."
+    
+    def _run_standard_mode(self, chunk: str, context: str, scratchpad: AgentScratchpad, 
+                          collision_context: str, terminology_context: str) -> Finding:
+        """Standard language checking mode"""
+        
+        chain = self.prompt_standard | self.llm | (lambda x: x.content)
+        raw = chain.invoke({
+            "chunk": chunk,
+            "context": context,
+            "collision_context": collision_context,
+            "terminology_context": terminology_context,
+            "custom_prompt": scratchpad.custom_prompt
+        })
+        
+        return self._parse_language_response(raw, "standard")
+    
+    def _parse_language_response(self, raw_response: str, mode: str) -> Finding:
+        """Parse language analysis response"""
+        
         try:
-            data = json.loads(raw)
-            return Finding(**data)
-        except Exception:
-            return Finding(issue=raw[:200], confidence=0.5, severity="warning")
+            data = json.loads(raw_response)
+            
+            # Determine severity based on language issues
+            issues = data.get("language_issues", [])
+            severity = "info"
+            if issues:
+                severities = [issue.get("severity", "low") for issue in issues]
+                if "critical" in severities:
+                    severity = "critical"
+                elif "high" in severities:
+                    severity = "high"
+                elif "medium" in severities:
+                    severity = "medium"
+            
+            # Also consider style score for severity
+            style_score = data.get("style_score", 1.0)
+            if style_score < 0.5 and severity == "info":
+                severity = "medium"
+            elif style_score < 0.3:
+                severity = "high"
+            
+            # Consider terminology conflicts
+            terminology_conflicts = data.get("terminologie_konflikte", [])
+            if terminology_conflicts and severity == "info":
+                severity = "medium"
+            
+            finding = Finding(
+                issue=data.get("detailed_analysis", "Sprachanalyse durchgeführt"),
+                confidence=data.get("confidence", 0.5),
+                norm_refs=[],  # Will be populated later
+                severity=severity,
+                details={
+                    **data,
+                    "analysis_mode": mode,
+                    "language_analysis_applied": True
+                },
+                performance_metrics={}
+            )
+            
+            return finding
+            
+        except json.JSONDecodeError as e:
+            return Finding(
+                issue=f"Sprachanalyse-Fehler: {raw_response[:200]}",
+                confidence=0.3,
+                severity="error",
+                details={
+                    "error": str(e),
+                    "raw_response": raw_response[:500],
+                    "analysis_mode": mode
+                }
+            )
+        except Exception as e:
+            return Finding(
+                issue=f"Unerwarteter Fehler in Sprachanalyse: {str(e)}",
+                confidence=0.2,
+                severity="error",
+                details={
+                    "error": str(e),
+                    "analysis_mode": mode
+                }
+            )
+
+# Backward compatibility
+LanguageReviewer = AdvancedLanguageReviewer
