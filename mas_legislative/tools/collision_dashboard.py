@@ -22,10 +22,29 @@ from utils.logger import logger
 
 class CollisionDashboard:
     """
-    Advanced Collision Dashboard for comprehensive collision analysis tracking
+    🆕 O3-Enhanced Advanced Collision Dashboard for comprehensive collision analysis tracking
+    
+    Features:
+    - Executive Summary with Risk-Level Assessment
+    - Deep Research Mode as Standard
+    - O3-Model Integration for Handlungsempfehlungen
+    - BGH-Standard Citation Support
+    - Enhanced Performance Tracking
     """
     
     def __init__(self):
+        # O3 Model for enhanced recommendations
+        from langchain_openai import ChatOpenAI
+        from config import OPENAI_API_KEY
+        
+        # 🆕 O3 Model for enhanced dashboard recommendations
+        self.o3_model = ChatOpenAI(
+            model="o3",
+            temperature=1,  # 🔧 O3 only supports temperature=1 (default)
+            max_tokens=4000,
+            openai_api_key=OPENAI_API_KEY
+        )
+        
         self.dashboard_data = {
             "session_id": datetime.now().strftime("%Y%m%d_%H%M%S"),
             "start_time": datetime.now(),
@@ -36,7 +55,11 @@ class CollisionDashboard:
             "resolution_strategies": {},
             "active_collisions": [],
             "resolved_collisions": [],
-            "scratchpad_updates": []
+            "scratchpad_updates": [],
+            "research_mode": "deep",  # Default to deep research
+            "o3_recommendations": [],
+            "executive_summary": {},
+            "enhanced_citations": []
         }
     
     def generate_collision_overview(self, scratchpad: AgentScratchpad) -> str:
@@ -50,23 +73,26 @@ class CollisionDashboard:
         # Update dashboard data with current scratchpad
         self._update_dashboard_data(scratchpad)
         
+        # 🆕 Generate O3-Enhanced Executive Summary first
+        executive_summary = self._generate_o3_executive_summary(scratchpad)
+        
         # Generate overview sections
         overview_sections = []
         
-        # 1. Executive Summary
-        overview_sections.append(self._generate_executive_summary(scratchpad))
+        # 1. 🆕 O3-Enhanced Executive Summary with Risk Assessment
+        overview_sections.append(executive_summary)
         
-        # 2. Collision Analysis Matrix
-        overview_sections.append(self._generate_collision_matrix(scratchpad))
+        # 2. Enhanced Collision Analysis Matrix
+        overview_sections.append(self._generate_enhanced_collision_matrix(scratchpad))
         
-        # 3. Resolution Strategy Overview
-        overview_sections.append(self._generate_resolution_overview(scratchpad))
+        # 3. 🆕 O3-Resolution Strategy Overview with Handlungsempfehlungen
+        overview_sections.append(self._generate_o3_resolution_overview(scratchpad))
         
-        # 4. Agent Performance Summary
-        overview_sections.append(self._generate_performance_summary(scratchpad))
+        # 4. Enhanced Agent Performance Summary
+        overview_sections.append(self._generate_enhanced_performance_summary(scratchpad))
         
-        # 5. Detailed Collision Findings
-        overview_sections.append(self._generate_detailed_findings(scratchpad))
+        # 5. Detailed Collision Findings with BGH-Citations
+        overview_sections.append(self._generate_detailed_findings_enhanced(scratchpad))
         
         dashboard_report = "\n\n".join(overview_sections)
         
@@ -366,6 +392,287 @@ class CollisionDashboard:
             })
             return ""
     
+    def _generate_o3_executive_summary(self, scratchpad: AgentScratchpad) -> str:
+        """🆕 Generate O3-Enhanced Executive Summary with Risk Assessment"""
+        try:
+            from langchain.prompts import ChatPromptTemplate
+            
+            # Create O3 prompt for executive summary
+            o3_summary_prompt = ChatPromptTemplate.from_messages([
+                ("system", """Du bist ein hochspezialisierter Rechtsexperte für Executive Summaries und Risiko-Assessment.
+
+Erstelle eine präzise Executive Summary basierend auf den Kollisionsbefunden:
+
+**AUFGABE:**
+1. **Risiko-Level Assessment**: Bewerte das Gesamtrisiko (Niedrig/Mittel/Hoch/Kritisch)
+2. **Kollisions-Übersicht**: Fasse die wichtigsten Kollisionen zusammen
+3. **Prioritäten-Matrix**: Identifiziere die dringendsten Handlungsfelder
+4. **Strategische Empfehlungen**: Gib konkrete nächste Schritte
+
+**FORMAT:**
+- **Gesamtbewertung**: [Risiko-Level] - [Begründung]
+- **Kritische Befunde**: [Top 3 wichtigste Kollisionen]
+- **Handlungspriorität**: [Sofortige Maßnahmen]
+- **Strategische Empfehlung**: [Langfristige Lösungsansätze]"""),
+                ("human", "Kollisionsbefunde: {collision_data}\nAgent-Insights: {agent_insights}\nPerformance-Daten: {performance_data}")
+            ])
+            
+            # Prepare data for O3 analysis
+            collision_summary = []
+            for collision in scratchpad.collision_findings:
+                collision_summary.append({
+                    "type": collision.collision_type,
+                    "severity": collision.collision_severity,
+                    "affected_norms": collision.affected_norms[:3],  # Top 3
+                    "resolution_strategy": collision.resolution_strategy[:100]  # Summary
+                })
+            
+            agent_summary = {}
+            for agent, insights in scratchpad.agent_insights.items():
+                agent_summary[agent] = insights[:2]  # Top 2 insights per agent
+            
+            # Generate O3 executive summary
+            summary_chain = o3_summary_prompt | self.o3_model | (lambda x: x.content)
+            
+            o3_summary = summary_chain.invoke({
+                "collision_data": json.dumps(collision_summary, ensure_ascii=False, indent=2),
+                "agent_insights": json.dumps(agent_summary, ensure_ascii=False, indent=2),
+                "performance_data": json.dumps(scratchpad.performance_metrics, ensure_ascii=False, indent=2)
+            })
+            
+            # Store for dashboard data
+            self.dashboard_data["executive_summary"] = {
+                "generated_at": datetime.now().isoformat(),
+                "risk_level": self._extract_risk_level(o3_summary),
+                "summary": o3_summary
+            }
+            
+            return f"# 🎯 **EXECUTIVE SUMMARY - Enhanced Collision Analysis**\n\n{o3_summary}"
+            
+        except Exception as e:
+            logger.log_error("COLLISION_DASHBOARD", e, {"action": "o3_executive_summary"})
+            return self._generate_fallback_executive_summary(scratchpad)
+    
+    def _generate_enhanced_collision_matrix(self, scratchpad: AgentScratchpad) -> str:
+        """🆕 Generate enhanced collision matrix with detailed norm references"""
+        matrix_lines = ["# 📊 **ENHANCED COLLISION ANALYSIS MATRIX**\n"]
+        
+        if not scratchpad.collision_findings:
+            matrix_lines.append("✅ **Keine Rechtskollisionen erkannt**\n")
+            return "\n".join(matrix_lines)
+        
+        # Group by collision type
+        collision_groups = {}
+        for collision in scratchpad.collision_findings:
+            collision_type = collision.collision_type
+            if collision_type not in collision_groups:
+                collision_groups[collision_type] = []
+            collision_groups[collision_type].append(collision)
+        
+        # Generate enhanced matrix
+        for collision_type, collisions in collision_groups.items():
+            matrix_lines.append(f"## ⚔️ **{collision_type.upper()} KOLLISIONEN**")
+            matrix_lines.append(f"**Anzahl:** {len(collisions)}")
+            
+            for i, collision in enumerate(collisions, 1):
+                severity_icon = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🟢"}.get(collision.collision_severity, "⚪")
+                
+                matrix_lines.append(f"### {severity_icon} **Kollision #{i}** ({collision.collision_severity.upper()})")
+                matrix_lines.append(f"**Betroffene Normen:** {len(collision.affected_norms)}")
+                
+                # Show first 3 affected norms with details
+                for norm in collision.affected_norms[:3]:
+                    matrix_lines.append(f"- {norm}")
+                
+                if len(collision.affected_norms) > 3:
+                    matrix_lines.append(f"- ... und {len(collision.affected_norms) - 3} weitere")
+                
+                matrix_lines.append(f"**Lösungsprinzipien:** {', '.join(collision.applicable_principles)}")
+                matrix_lines.append(f"**Confidence:** {collision.confidence:.2f}")
+                matrix_lines.append("")
+        
+        return "\n".join(matrix_lines)
+    
+    def _generate_o3_resolution_overview(self, scratchpad: AgentScratchpad) -> str:
+        """🆕 Generate O3-Enhanced resolution overview with concrete recommendations"""
+        try:
+            from langchain.prompts import ChatPromptTemplate
+            
+            # Create O3 prompt for resolution strategies
+            o3_resolution_prompt = ChatPromptTemplate.from_messages([
+                ("system", """Du bist ein hochspezialisierter Rechtsexperte für Kollisionsauflösung und Handlungsempfehlungen.
+
+Erstelle konkrete, umsetzbare Handlungsempfehlungen basierend auf den erkannten Rechtskollisionen:
+
+**AUFGABE:**
+1. **Prioritätssetzung**: Ordne Kollisionen nach Dringlichkeit
+2. **Lösungsstrategien**: Wende Lex superior/specialis/posterior systematisch an
+3. **Konkrete Maßnahmen**: Formuliere spezifische Änderungsvorschläge
+4. **Zeitplan**: Schlage Umsetzungsreihenfolge vor
+
+**FORMAT:**
+- **Sofortmaßnahmen** (0-2 Wochen): [Kritische Kollisionen]
+- **Kurzfristig** (1-3 Monate): [Wichtige Anpassungen]
+- **Mittelfristig** (3-6 Monate): [Strukturelle Verbesserungen]
+- **Langfristig** (6+ Monate): [Präventive Maßnahmen]"""),
+                ("human", "Kollisionsdaten: {collision_data}\nLösungsstrategien: {resolution_strategies}")
+            ])
+            
+            # Prepare resolution data
+            resolution_data = []
+            for collision in scratchpad.collision_findings:
+                resolution_data.append({
+                    "type": collision.collision_type,
+                    "severity": collision.collision_severity,
+                    "principles": collision.applicable_principles,
+                    "strategy": collision.resolution_strategy,
+                    "confidence": collision.confidence
+                })
+            
+            # Generate O3 resolution overview
+            resolution_chain = o3_resolution_prompt | self.o3_model | (lambda x: x.content)
+            
+            o3_resolutions = resolution_chain.invoke({
+                "collision_data": json.dumps(resolution_data, ensure_ascii=False, indent=2),
+                "resolution_strategies": json.dumps(self.dashboard_data["resolution_strategies"], ensure_ascii=False, indent=2)
+            })
+            
+            # Store recommendations
+            self.dashboard_data["o3_recommendations"] = {
+                "generated_at": datetime.now().isoformat(),
+                "recommendations": o3_resolutions
+            }
+            
+            return f"# 🎯 **O3-ENHANCED RESOLUTION STRATEGIES**\n\n{o3_resolutions}"
+            
+        except Exception as e:
+            logger.log_error("COLLISION_DASHBOARD", e, {"action": "o3_resolution_overview"})
+            return self._generate_fallback_resolution_overview(scratchpad)
+    
+    def _generate_enhanced_performance_summary(self, scratchpad: AgentScratchpad) -> str:
+        """🆕 Generate enhanced performance summary with deep research metrics"""
+        summary_lines = ["# 📈 **ENHANCED AGENT PERFORMANCE SUMMARY**\n"]
+        
+        summary_lines.append(f"**Research Mode:** {scratchpad.research_mode.upper()} (Standard: Deep)")
+        summary_lines.append(f"**Analysierte Agenten:** {len(scratchpad.agent_insights)}")
+        summary_lines.append(f"**Performance-Modus:** Deep Research als Standard")
+        summary_lines.append("")
+        
+        # Agent-specific performance
+        for agent_name, insights in scratchpad.agent_insights.items():
+            summary_lines.append(f"## 🤖 **{agent_name}**")
+            summary_lines.append(f"**Insights generiert:** {len(insights)}")
+            
+            # Show top insights
+            for insight in insights[:3]:
+                summary_lines.append(f"- {insight}")
+            
+            if len(insights) > 3:
+                summary_lines.append(f"- ... und {len(insights) - 3} weitere Insights")
+            
+            summary_lines.append("")
+        
+        # Performance metrics if available
+        if scratchpad.performance_metrics:
+            summary_lines.append("## ⚡ **PERFORMANCE METRICS**")
+            for metric, value in scratchpad.performance_metrics.items():
+                if isinstance(value, (int, float)):
+                    summary_lines.append(f"**{metric}:** {value:.2f}s" if isinstance(value, float) else f"**{metric}:** {value}")
+                else:
+                    summary_lines.append(f"**{metric}:** {value}")
+            summary_lines.append("")
+        
+        return "\n".join(summary_lines)
+    
+    def _generate_detailed_findings_enhanced(self, scratchpad: AgentScratchpad) -> str:
+        """🆕 Generate detailed findings with BGH-standard citations"""
+        findings_lines = ["# 📋 **DETAILED COLLISION FINDINGS - Enhanced Citations**\n"]
+        
+        if not scratchpad.collision_findings:
+            findings_lines.append("✅ **Keine detaillierten Kollisionsbefunde verfügbar**\n")
+            return "\n".join(findings_lines)
+        
+        for i, collision in enumerate(scratchpad.collision_findings, 1):
+            findings_lines.append(f"## 📄 **Kollisionsbefund #{i}**")
+            findings_lines.append(f"**Typ:** {collision.collision_type}")
+            findings_lines.append(f"**Schweregrad:** {collision.collision_severity}")
+            findings_lines.append(f"**Confidence:** {collision.confidence:.2f}")
+            findings_lines.append("")
+            
+            # Affected norms with enhanced details
+            if collision.affected_norms:
+                findings_lines.append("### 📖 **Betroffene Normen:**")
+                for norm in collision.affected_norms:
+                    findings_lines.append(f"- {norm}")
+                findings_lines.append("")
+            
+            # Conflicting passages with Qdrant references
+            if collision.conflicting_passages:
+                findings_lines.append("### ⚔️ **Konfligierende Passagen:**")
+                for passage in collision.conflicting_passages:
+                    findings_lines.append(f"**Quelle:** {passage.get('source', 'Unbekannt')}")
+                    findings_lines.append(f"**Paragraph:** {passage.get('paragraph', 'Unbekannt')}")
+                    if passage.get('qdrant_id'):
+                        findings_lines.append(f"**Qdrant-ID:** {passage.get('qdrant_id')}")
+                    findings_lines.append(f"**Inhalt:** {passage.get('content', '')[:200]}...")
+                    findings_lines.append("")
+            
+            # Resolution strategy
+            if collision.resolution_strategy:
+                findings_lines.append("### 🎯 **Lösungsstrategie:**")
+                findings_lines.append(collision.resolution_strategy)
+                findings_lines.append("")
+            
+            # Applicable principles
+            if collision.applicable_principles:
+                findings_lines.append("### ⚖️ **Anwendbare Rechtsprinzipien:**")
+                for principle in collision.applicable_principles:
+                    principle_description = {
+                        "lex_superior": "Lex superior derogat legi inferiori - Höherrangiges Recht verdrängt niederrangiges",
+                        "lex_specialis": "Lex specialis derogat legi generali - Spezielleres Recht verdrängt allgemeines",
+                        "lex_posterior": "Lex posterior derogat legi priori - Späteres Recht verdrängt früheres"
+                    }.get(principle, principle)
+                    
+                    findings_lines.append(f"- **{principle_description}**")
+                findings_lines.append("")
+        
+        return "\n".join(findings_lines)
+    
+    def _extract_risk_level(self, o3_summary: str) -> str:
+        """Extract risk level from O3 summary"""
+        risk_keywords = {
+            "kritisch": "Kritisch",
+            "hoch": "Hoch", 
+            "mittel": "Mittel",
+            "niedrig": "Niedrig"
+        }
+        
+        summary_lower = o3_summary.lower()
+        for keyword, level in risk_keywords.items():
+            if keyword in summary_lower:
+                return level
+        
+        return "Unbekannt"
+    
+    def _generate_fallback_executive_summary(self, scratchpad: AgentScratchpad) -> str:
+        """Fallback executive summary when O3 fails"""
+        return f"""# 🎯 **EXECUTIVE SUMMARY - Standard Analysis**
+
+**Gesamtbewertung:** {len(scratchpad.collision_findings)} Kollisionen erkannt
+**Research Mode:** {scratchpad.research_mode}
+**Analysierte Agenten:** {len(scratchpad.agent_insights)}
+
+**Hinweis:** O3-Enhanced Analysis nicht verfügbar - Standard-Analyse verwendet"""
+    
+    def _generate_fallback_resolution_overview(self, scratchpad: AgentScratchpad) -> str:
+        """Fallback resolution overview when O3 fails"""
+        return f"""# 🎯 **RESOLUTION STRATEGIES - Standard Analysis**
+
+**Erkannte Kollisionen:** {len(scratchpad.collision_findings)}
+**Verfügbare Lösungsprinzipien:** Lex superior, Lex specialis, Lex posterior
+
+**Hinweis:** O3-Enhanced Recommendations nicht verfügbar - Standard-Analyse verwendet"""
+
     def get_collision_metrics(self, scratchpad: AgentScratchpad) -> Dict[str, Any]:
         """Get collision metrics for external analysis"""
         

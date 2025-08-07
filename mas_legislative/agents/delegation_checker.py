@@ -20,15 +20,23 @@ from utils.logger import logger
 
 class AdvancedDelegationChecker(BaseAgent):
     """
-    Advanced Delegation Checker mit Kollisions-Awareness für:
-    - Verordnungsermächtigungen nach Art. 80 GG
+    🆕 O3-Enhanced Advanced Delegation Checker mit Kollisions-Awareness für:
+    - Vollständige Art. 80 GG Drei-Kriterien-Prüfung (Inhalt, Zweck, Ausmaß)
+    - Automatische Zitiergebot-Korrektur und Ermächtigungsadressat-Identifikation
     - EU-Delegierte Rechtsakte vs. Deutsche Ermächtigungen  
-    - Zitiergebot und Bestimmtheitsgebot
-    - Kollisionserkennung bei Delegationskonflikten
+    - O3-Model für detaillierte Begründungen und Handlungsempfehlungen
+    - BGH-Standard Zitierformat mit Qdrant-Referenzen
     """
     
     def __init__(self):
         super().__init__()
+        
+        # O3 Model for detailed reasoning
+        self.o3_model = ChatOpenAI(
+            model="o3",
+            temperature=1,  # 🔧 O3 only supports temperature=1 (default)
+            max_tokens=4000
+        )
         
         self.system_prompt_standard = (
             "Du bist ein spezialisierter Delegationsprüfer für deutsche und EU-Rechtsanalyse mit "
@@ -63,25 +71,69 @@ class AdvancedDelegationChecker(BaseAgent):
             "Nutze verfügbare METADATEN (law_title, paragraph_number, references, legal_terms) "
             "für präzise Analyse.\n\n"
             
-            "Antworte als JSON:\n"
+            "Antworte als JSON mit vollständiger Art. 80 GG Analyse:\n"
             "{{\n"
-            "  'delegation_issues': [{{'type': 'ermächtigung|zitiergebot|bestimmtheit|kollision', 'description': '', 'severity': 'critical|high|medium|low', 'affected_norm': ''}}],\n"
-            "  'collision_detected': bool,\n"
-            "  'collision_type': 'vertical|horizontal|cross_system|none',\n"
-            "  'ermächtigungsgrundlage_vorhanden': bool,\n"
-            "  'bestimmtheitsgebot_erfüllt': bool,\n"
-            "  'zitiergebot_beachtet': bool,\n"
-            "  'eu_delegation_konflikt': bool,\n"
-            "  'norm_references': ['detaillierte referenzen'],\n"
-            "  'resolution_strategy': 'lösungsstrategie',\n"
+            "  'delegation_issues_detected': bool,\n"
+            "  'art_80_gg_detailed_check': {{\n"
+            "    'inhalt_bestimmt': {{'compliant': bool, 'details': 'spezifische Textpassage', 'deficiency': 'konkreter Mangel'}},\n"
+            "    'zweck_bestimmt': {{'compliant': bool, 'details': 'spezifische Textpassage', 'deficiency': 'konkreter Mangel'}},\n"
+            "    'ausmass_bestimmt': {{'compliant': bool, 'details': 'spezifische Textpassage', 'deficiency': 'konkreter Mangel'}}\n"
+            "  }},\n"
+            "  'zitiergebot_analysis': {{\n"
+            "    'compliant': bool,\n"
+            "    'current_citation': 'aktuelle Zitierung',\n"
+            "    'correct_citation': 'korrekte Zitierung falls falsch',\n"
+            "    'missing_elements': ['fehlende Elemente']\n"
+            "  }},\n"
+            "  'ermächtigungsadressat_analysis': {{\n"
+            "    'current_addressee': 'aktueller Adressat',\n"
+            "    'correct_addressee': 'korrekter Adressat',\n"
+            "    'justification': 'Begründung für korrekten Adressaten'\n"
+            "  }},\n"
+            "  'eu_delegation_conflicts': ['detaillierte Konfliktbeschreibung'],\n"
+            "  'collision_data': {{'type': 'vertical|horizontal', 'severity': 'critical|high|medium|low'}},\n"
+            "  'resolution_recommendations': ['konkrete Änderungsvorschläge'],\n"
+            "  'requires_o3_reasoning': bool,\n"
             "  'confidence': 0.0-1.0,\n"
-            "  'detailed_analysis': 'umfassende delegationsanalyse',\n"
-            "  'requires_web_research': bool\n"
+            "  'detailed_analysis': 'umfassende begründung mit Normverweisen',\n"
+            "  'citation_sources': ['BGH-Standard Format mit Qdrant-IDs']\n"
             "}}"
         )
         
         self.model_name = AGENT_MODEL
         self.llm = ChatOpenAI(model=self.model_name, temperature=0.0, openai_api_key=OPENAI_API_KEY)
+        
+        # O3 Reasoning Prompt für detaillierte Art. 80 GG Begründungen
+        self.o3_reasoning_prompt = ChatPromptTemplate.from_messages([
+            ("system", """Du bist ein hochspezialisierter Verfassungsrechtsexperte für Art. 80 GG und EU-Delegationsrecht.
+
+Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegationsanalyse:
+
+**AUFGABE:**
+1. **Art. 80 GG Drei-Kriterien-Analyse**: Prüfe Inhalt, Zweck, Ausmaß systematisch
+2. **Zitiergebot-Korrektur**: Formuliere korrekte Zitierung falls fehlerhaft
+3. **Ermächtigungsadressat-Bestimmung**: Identifiziere verfassungsrechtlich korrekten Adressaten
+4. **EU-Delegations-Konflikt**: Analysiere Vorrang des EU-Rechts bei Delegationskonflikten
+5. **Handlungsempfehlungen**: Gib konkrete Änderungsvorschläge für Verfassungskonformität
+
+**FORMAT:**
+- **Art. 80 GG Inhalt**: [Textpassage] → [Bewertung] → [Verbesserungsvorschlag]
+- **Art. 80 GG Zweck**: [Textpassage] → [Bewertung] → [Verbesserungsvorschlag]  
+- **Art. 80 GG Ausmaß**: [Textpassage] → [Bewertung] → [Verbesserungsvorschlag]
+- **Zitiergebot**: [Aktuelle Zitierung] → [Korrekte Formulierung]
+- **Ermächtigungsadressat**: [Aktuell] → [Verfassungsrechtlich korrekt] → [Begründung]
+- **EU-Konflikt**: [Konfliktbeschreibung] → [Lösungsstrategie]
+- **Verfassungsrechtliche Begründung**: [Schritt-für-Schritt BVerfG-Prüfung]"""),
+            ("human", "Delegationsanalyse: {delegation_data}\nWeb-Research: {web_research}\nQdrant-Kontext: {qdrant_context}")
+        ])
+        
+        # Enhanced citation formatting for constitutional law
+        self.citation_formatter = {
+            "BVerfG": "BVerfG, Beschluss v. {date}, Az. {az}, Rn. {rn}",
+            "BGH": "BGH, Urteil v. {date}, Az. {az}, Rn. {rn}",
+            "VGH": "VGH {court}, Urteil v. {date}, Az. {az}, Rn. {rn}",
+            "Qdrant": "Qdrant-ID: {qdrant_id} | {law_name} {paragraph}"
+        }
         
         # Standard prompt
         self.prompt_standard = ChatPromptTemplate.from_messages([
@@ -181,8 +233,9 @@ class AdvancedDelegationChecker(BaseAgent):
     
     def _run_standard_mode(self, chunk: str, context: str, 
                           scratchpad: AgentScratchpad, collision_context: str) -> Finding:
-        """Standard delegation checking mode"""
+        """🆕 O3-Enhanced delegation checking mode"""
         
+        # 1. Initial delegation analysis
         chain = self.prompt_standard | self.llm | (lambda x: x.content)
         raw = chain.invoke({
             "chunk": chunk,
@@ -191,8 +244,280 @@ class AdvancedDelegationChecker(BaseAgent):
             "custom_prompt": scratchpad.custom_prompt
         })
         
-        return self._parse_delegation_response(raw, "standard")
+        # 2. Parse initial response
+        parsed_data = self._parse_delegation_json(raw)
+        
+        # 3. Enhanced processing if issues detected
+        if parsed_data.get("delegation_issues_detected", False):
+            logger.log_agent_progress("ADVANCED_DELEGATION_CHECKER", "issues_detected", 
+                                    f"Art. 80 GG Issues detected")
+            
+            # 4. BVerfG Web Research for constitutional issues
+            web_research_results = []
+            if parsed_data.get("requires_o3_reasoning", False) or any(
+                not check.get("compliant", True) for check in parsed_data.get("art_80_gg_detailed_check", {}).values()
+            ):
+                web_research_results = self._conduct_bverfg_research(parsed_data)
+            
+            # 5. O3-Enhanced constitutional reasoning
+            detailed_reasoning = ""
+            if parsed_data.get("requires_o3_reasoning", False):
+                detailed_reasoning = self._generate_o3_constitutional_reasoning(parsed_data, web_research_results, context)
+            
+            # 6. Enhanced citation formatting
+            enhanced_citations = self._format_constitutional_citations(parsed_data, web_research_results)
+            
+            # 7. Create enhanced finding
+            return self._create_enhanced_delegation_finding(parsed_data, web_research_results, detailed_reasoning, enhanced_citations)
+        
+        return self._create_basic_delegation_finding(parsed_data)
     
+    def _parse_delegation_json(self, raw_response: str) -> Dict[str, Any]:
+        """🔧 Parse JSON response from delegation analysis - Fixed for Markdown Code Blocks"""
+        try:
+            # 🔧 Remove markdown code blocks if present
+            cleaned_response = self._clean_json_response(raw_response)
+            return json.loads(cleaned_response)
+        except json.JSONDecodeError as e:
+            logger.log_error("ADVANCED_DELEGATION_CHECKER", e, {
+                "action": "json_parsing",
+                "raw_response_preview": raw_response[:200],
+                "cleaned_preview": self._clean_json_response(raw_response)[:200]
+            })
+            return {"delegation_issues_detected": False, "error": "JSON parsing failed"}
+    
+    def _clean_json_response(self, raw_response: str) -> str:
+        """🔧 Clean JSON response by removing markdown code blocks"""
+        # Remove ```json and ``` markers
+        cleaned = raw_response.strip()
+        
+        # Remove opening ```json
+        if cleaned.startswith("```json"):
+            cleaned = cleaned[7:].strip()
+        elif cleaned.startswith("```"):
+            cleaned = cleaned[3:].strip()
+        
+        # Remove closing ```
+        if cleaned.endswith("```"):
+            cleaned = cleaned[:-3].strip()
+        
+        return cleaned
+    
+    def _conduct_bverfg_research(self, delegation_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """🆕 Conduct BVerfG research for constitutional delegation issues"""
+        research_results = []
+        
+        try:
+            # Construct search query for Art. 80 GG issues
+            search_components = ["BVerfG Art. 80 GG Ermächtigung"]
+            
+            # Add specific issues to search
+            art_80_check = delegation_data.get("art_80_gg_detailed_check", {})
+            if not art_80_check.get("inhalt_bestimmt", {}).get("compliant", True):
+                search_components.append("Bestimmtheitsgrundsatz Inhalt")
+            if not art_80_check.get("zweck_bestimmt", {}).get("compliant", True):
+                search_components.append("Bestimmtheitsgrundsatz Zweck")
+            if not art_80_check.get("ausmass_bestimmt", {}).get("compliant", True):
+                search_components.append("Bestimmtheitsgrundsatz Ausmaß")
+                
+            if not delegation_data.get("zitiergebot_analysis", {}).get("compliant", True):
+                search_components.append("Zitiergebot")
+            
+            search_query = " ".join(search_components)
+            
+            logger.log_agent_progress("ADVANCED_DELEGATION_CHECKER", "bverfg_research", f"Searching: {search_query}")
+            
+            # Search for relevant constitutional decisions
+            web_results = search_legal_topic(search_query)
+            
+            # Limit results to 3 if more returned
+            if isinstance(web_results, dict) and "results" in web_results:
+                web_results["results"] = web_results["results"][:3]
+            
+            # Handle web_results structure
+            results_list = []
+            if isinstance(web_results, dict):
+                results_list = web_results.get("results", [])
+            elif isinstance(web_results, list):
+                results_list = web_results
+            
+            for result in results_list:
+                research_results.append({
+                    "title": result.get("title", ""),
+                    "url": result.get("url", ""),
+                    "content": result.get("content", "")[:500],
+                    "source_type": "BVerfG" if "BVerfG" in result.get("title", "") else "Constitutional",
+                    "verified_url": self._verify_url(result.get("url", ""))
+                })
+                
+        except Exception as e:
+            logger.log_error("ADVANCED_DELEGATION_CHECKER", e, {"action": "bverfg_research"})
+            
+        return research_results
+    
+    def _generate_o3_constitutional_reasoning(self, delegation_data: Dict[str, Any], web_research: List[Dict[str, Any]], context: str) -> str:
+        """🆕 Generate detailed constitutional reasoning using O3 model"""
+        try:
+            logger.log_agent_progress("ADVANCED_DELEGATION_CHECKER", "o3_constitutional_reasoning", "Generating Art. 80 GG reasoning")
+            
+            reasoning_chain = self.o3_reasoning_prompt | self.o3_model | (lambda x: x.content)
+            
+            reasoning = reasoning_chain.invoke({
+                "delegation_data": json.dumps(delegation_data, ensure_ascii=False, indent=2),
+                "web_research": json.dumps(web_research, ensure_ascii=False, indent=2),
+                "qdrant_context": context[:1000]
+            })
+            
+            # 🆕 Log O3 reasoning traces
+            self._log_o3_reasoning_trace("constitutional_reasoning", reasoning, {
+                "delegation_issues": delegation_data.get("delegation_issues_detected"),
+                "art_80_compliance": delegation_data.get("art_80_gg_detailed_check", {}),
+                "web_sources": len(web_research)
+            })
+            
+            return reasoning
+            
+        except Exception as e:
+            logger.log_error("ADVANCED_DELEGATION_CHECKER", e, {"action": "o3_constitutional_reasoning"})
+            return "O3-Constitutional-Reasoning nicht verfügbar - Fallback auf Standard-Analyse"
+    
+    def _format_constitutional_citations(self, delegation_data: Dict[str, Any], web_research: List[Dict[str, Any]]) -> List[str]:
+        """🆕 Format constitutional citations in BGH standard with Qdrant references"""
+        citations = []
+        
+        # Add constitutional law citations
+        for research in web_research:
+            if research.get("verified_url"):
+                citations.append(f"{research.get('title', 'Unbekannt')} | URL: {research.get('url')} (verified: {research.get('verified_url')})")
+        
+        return citations
+    
+    def _verify_url(self, url: str) -> bool:
+        """🆕 Verify if URL is accessible"""
+        try:
+            import requests
+            response = requests.head(url, timeout=5)
+            return response.status_code == 200
+        except:
+                        return False
+    
+    def _log_o3_reasoning_trace(self, operation: str, o3_response: str, context: Dict[str, Any]) -> None:
+        """🆕 Log O3 reasoning traces for delegation analysis"""
+        try:
+            # Extract reasoning traces from O3 response
+            reasoning_traces = self._extract_reasoning_traces(o3_response)
+            
+            logger.log_agent_progress("O3_DELEGATION_CHECKER", f"reasoning_trace_{operation}", {
+                "operation": operation,
+                "reasoning_steps": len(reasoning_traces),
+                "context": context,
+                "full_response_length": len(o3_response)
+            })
+            
+            # Log detailed reasoning traces
+            for i, trace in enumerate(reasoning_traces):
+                logger.log_agent_progress("O3_DELEGATION_CHECKER", f"reasoning_step_{i+1}", {
+                    "step": i+1,
+                    "reasoning": trace[:200] + "..." if len(trace) > 200 else trace,
+                    "full_reasoning": trace
+                })
+                
+        except Exception as e:
+            logger.log_error("O3_DELEGATION_CHECKER", e, {
+                "action": "reasoning_trace_logging",
+                "operation": operation
+            })
+    
+    def _extract_reasoning_traces(self, o3_response: str) -> List[str]:
+        """🆕 Extract reasoning traces from O3 response"""
+        traces = []
+        
+        try:
+            import re
+            
+            # 🔧 Fixed regex patterns - escape asterisks and dots properly
+            reasoning_patterns = [
+                r"\*\*Art\. 80 GG Inhalt:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Art\. 80 GG Zweck:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Art\. 80 GG Ausmaß:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Zitiergebot:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Ermächtigungsadressat:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*EU-Konflikt:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Verfassungsrechtliche Begründung:\*\*\s*(.*?)(?=\*\*|\n\n|$)"
+            ]
+            
+            for pattern in reasoning_patterns:
+                try:
+                    matches = re.findall(pattern, o3_response, re.DOTALL | re.IGNORECASE)
+                    for match in matches:
+                        if match.strip():
+                            traces.append(match.strip())
+                except re.error as regex_err:
+                    # Skip problematic patterns
+                    continue
+            
+            # If no structured reasoning found, extract by paragraphs
+            if not traces:
+                paragraphs = [p.strip() for p in o3_response.split('\n\n') if p.strip()]
+                traces = paragraphs[:5]  # Limit to first 5 reasoning paragraphs
+        
+        except Exception as e:
+            # Fallback: simple paragraph extraction
+            traces = [o3_response[:200] + "..." if len(o3_response) > 200 else o3_response]
+        
+        return traces
+
+    def _create_enhanced_delegation_finding(self, delegation_data: Dict[str, Any], web_research: List[Dict[str, Any]], 
+                                          detailed_reasoning: str, citations: List[str]) -> Finding:
+        """🆕 Create enhanced delegation finding with O3 reasoning"""
+        
+        # Enhanced issue description with Art. 80 GG details
+        issues = []
+        art_80_check = delegation_data.get("art_80_gg_detailed_check", {})
+        
+        if not art_80_check.get("inhalt_bestimmt", {}).get("compliant", True):
+            issues.append(f"Art. 80 GG Inhalt: {art_80_check.get('inhalt_bestimmt', {}).get('deficiency', 'Unbestimmt')}")
+        if not art_80_check.get("zweck_bestimmt", {}).get("compliant", True):
+            issues.append(f"Art. 80 GG Zweck: {art_80_check.get('zweck_bestimmt', {}).get('deficiency', 'Unbestimmt')}")
+        if not art_80_check.get("ausmass_bestimmt", {}).get("compliant", True):
+            issues.append(f"Art. 80 GG Ausmaß: {art_80_check.get('ausmass_bestimmt', {}).get('deficiency', 'Unbestimmt')}")
+        
+        if not delegation_data.get("zitiergebot_analysis", {}).get("compliant", True):
+            issues.append("Zitiergebot verletzt")
+            
+        issue_description = f"Art. 80 GG Delegationsprobleme erkannt: {'; '.join(issues)}"
+        
+        # Enhanced details with all analyses
+        details = {
+            "art_80_gg_detailed_check": art_80_check,
+            "zitiergebot_analysis": delegation_data.get("zitiergebot_analysis", {}),
+            "ermächtigungsadressat_analysis": delegation_data.get("ermächtigungsadressat_analysis", {}),
+            "eu_delegation_conflicts": delegation_data.get("eu_delegation_conflicts", []),
+            "resolution_recommendations": delegation_data.get("resolution_recommendations", []),
+            "web_research_results": web_research,
+            "enhanced_citations": citations
+        }
+        
+        if detailed_reasoning:
+            details["o3_constitutional_reasoning"] = detailed_reasoning
+        
+        return Finding(
+            issue=issue_description,
+            confidence=delegation_data.get("confidence", 0.0),
+            severity="critical" if any("critical" in str(issue) for issue in issues) else "high",
+            details=details,
+            web_research_results=web_research
+        )
+    
+    def _create_basic_delegation_finding(self, delegation_data: Dict[str, Any]) -> Finding:
+        """Create basic finding when no delegation issues detected"""
+        return Finding(
+            issue="Keine Art. 80 GG Delegationsprobleme erkannt",
+            confidence=delegation_data.get("confidence", 0.8),
+            severity="info",
+            details={"analysis": delegation_data.get("detailed_analysis", "Standard Art. 80 GG Analyse durchgeführt")}
+        )
+
     def _parse_delegation_response(self, raw_response: str, mode: str) -> Finding:
         """Parse delegation analysis response"""
         

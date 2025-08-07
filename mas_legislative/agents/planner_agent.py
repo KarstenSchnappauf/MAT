@@ -21,6 +21,13 @@ class AdvancedPlannerAgent(BaseAgent):
     def __init__(self):
         super().__init__()
         
+        # 🆕 O3 Model for intelligent planning with reasoning traces
+        self.o3_model = ChatOpenAI(
+            model="o3",
+            temperature=1,  # 🔧 O3 only supports temperature=1 (default)
+            max_tokens=4000
+        )
+        
         self.system_prompt = (
             "Du bist der ADVANCED ORCHESTRATOR eines Multi-Agenten-Systems zur kollisionsorientierten "
             "Gesetzesprüfung mit SCRATCHPAD-KOORDINATION. Du koordinierst:\n\n"
@@ -69,6 +76,42 @@ class AdvancedPlannerAgent(BaseAgent):
         )
         self.model_name = AGENT_MODEL  # Use same model as other agents
         self.llm = ChatOpenAI(model=self.model_name, openai_api_key=OPENAI_API_KEY)
+        
+        # 🆕 O3-Enhanced Planning Prompt with Reasoning Traces
+        self.o3_planning_prompt = ChatPromptTemplate.from_messages([
+            ("system", f"""Du bist ein hochspezialisierter KI-Orchestrator für kollisionsorientierte Gesetzesprüfung.
+
+**DEINE AUFGABE:**
+Analysiere die gegebene Aufgabe und erstelle einen optimalen Analyse-Plan mit detaillierter Begründung.
+
+**VERFÜGBARE AGENTEN:**
+- **AdvancedCollisionDetector**: Hauptkollisionserkennung (MUSS immer zuerst laufen)
+- **ConstitutionEUVerifier**: Verfassungs- und EU-Rechtsprüfung
+- **AdvancedDelegationChecker**: Art. 80 GG Ermächtigungsprüfung
+- **AdvancedTemporalLogicAgent**: Zeitliche Regelungen mit Lex posterior
+- **AdvancedStructureAgent**: Strukturprüfung mit Kollisions-Awareness
+- **AdvancedLanguageReviewer**: Terminologie-Kollisionen
+
+**COLLECTIONS:**
+- 'bundesgesetze': Deutsche Gesetze, Grundgesetz, nationale Rechtsnormen
+- 'eu_law': EU-Verordnungen, EU-Richtlinien, EU-Verträge
+
+**RESEARCH MODES:**
+- 'standard': Basis-Analyse
+- 'deep': Umfassende Analyse (Standard für rechtliche Komplexität)
+
+**REASONING PROCESS:**
+1. **Task Analysis**: Was ist die Kernaufgabe?
+2. **Complexity Assessment**: Wie komplex ist die rechtliche Materie?
+3. **Collection Selection**: Welche Datenquellen sind relevant?
+4. **Agent Sequencing**: Welche Agenten in welcher Reihenfolge?
+5. **Research Mode**: Standard oder Deep Research?
+
+{self.system_prompt}"""),
+            ("user", "{{task}}")
+        ])
+        
+        # Standard prompt for fallback
         self.prompt = ChatPromptTemplate.from_messages([
             ("system", self.system_prompt),
             ("user", "{task}")
@@ -127,14 +170,24 @@ class AdvancedPlannerAgent(BaseAgent):
             # Determine research mode based on complexity
             research_mode = "deep" if complexity in ["high", "critical"] else "standard"
             
-            # Enhanced planning with collision focus
+            # 🆕 O3-Enhanced planning with reasoning traces
             planning_input = self._create_enhanced_planning_input(task, collections, custom_prompt, complexity)
             
-            chain = self.prompt | self.llm | (lambda x: x.content)
-            planning_json = chain.invoke({"task": planning_input})
+            # Use O3 model for intelligent planning with reasoning traces
+            o3_chain = self.o3_planning_prompt | self.o3_model | (lambda x: x.content)
+            planning_json = o3_chain.invoke({"task": planning_input})
+            
+            # 🆕 Log O3 reasoning traces
+            self._log_o3_reasoning_trace("planning", planning_json, {
+                "task_preview": task[:150],
+                "complexity": complexity,
+                "collections": collections
+            })
             
             try:
-                planning_result = json.loads(planning_json)
+                # 🔧 Clean JSON response for markdown code blocks
+                cleaned_planning_json = self._clean_json_response(planning_json)
+                planning_result = json.loads(cleaned_planning_json)
                 
                 # Ensure CollisionDetector is always first
                 agent_sequence = planning_result.get("agent_sequence", [])
@@ -275,8 +328,9 @@ class AdvancedPlannerAgent(BaseAgent):
         return weights
 
     def _assess_complexity(self, task: str, document_preview: str, custom_prompt: str) -> str:
-        """Assess complexity of the analysis task"""
+        """🆕 Assess complexity of the analysis task - Deep Research as Standard"""
         
+        # 🆕 Enhanced complexity assessment with Deep Research preference
         complexity_indicators = {
             "critical": ["verfassungswidrig", "eu-vertragsverletzung", "grundrechte", "systemkollision"],
             "high": ["kollision", "widerspruch", "richtlinie", "verordnung", "delegation", "ermächtigung"],
@@ -290,11 +344,13 @@ class AdvancedPlannerAgent(BaseAgent):
             if any(indicator in full_text for indicator in indicators):
                 return level
         
-        # Default based on text length and custom prompt complexity
+        # 🆕 Default to Deep Research Mode - only use standard for very simple cases
         if len(custom_prompt) > 200 or len(task) > 500:
-            return "medium"
+            return "high"  # Prefer deep research
+        elif any(keyword in full_text for keyword in ["nis2", "eu-recht", "verfassung", "kollision"]):
+            return "high"  # Force deep research for legal complexity
         else:
-            return "low"
+            return "medium"  # Deep research as standard, even for "simple" cases
     
     def _create_enhanced_planning_input(self, task: str, collections: List[str], 
                                       custom_prompt: str, complexity: str) -> str:
@@ -316,15 +372,19 @@ class AdvancedPlannerAgent(BaseAgent):
     def _initialize_scratchpad(self, planning_result: Dict[str, Any], custom_prompt: str) -> AgentScratchpad:
         """Initialize scratchpad with planning results"""
         
+        # 🆕 Default to Deep Research Mode
+        research_mode = planning_result.get("research_mode", "deep")  # Changed default from "standard" to "deep"
+        
         scratchpad = AgentScratchpad(
-            research_mode=planning_result.get("research_mode", "standard"),
+            research_mode=research_mode,
             custom_prompt=custom_prompt,
             shared_context={
                 "collections": planning_result.get("collections", []),
                 "expected_complexity": planning_result.get("expected_complexity", "medium"),
                 "collision_focus_areas": planning_result.get("collision_focus_areas", []),
                 "dashboard_config": planning_result.get("dashboard_config", {}),
-                "planning_reasoning": planning_result.get("reasoning", "")
+                "planning_reasoning": planning_result.get("reasoning", ""),
+                "deep_research_default": True  # Flag for deep research as standard
             }
         )
         
@@ -338,13 +398,95 @@ class AdvancedPlannerAgent(BaseAgent):
         
         return scratchpad
     
+    def _clean_json_response(self, raw_response: str) -> str:
+        """🔧 Clean JSON response by removing markdown code blocks"""
+        # Remove ```json and ``` markers
+        cleaned = raw_response.strip()
+        
+        # Remove opening ```json
+        if cleaned.startswith("```json"):
+            cleaned = cleaned[7:].strip()
+        elif cleaned.startswith("```"):
+            cleaned = cleaned[3:].strip()
+        
+        # Remove closing ```
+        if cleaned.endswith("```"):
+            cleaned = cleaned[:-3].strip()
+        
+        return cleaned
+    
+    def _log_o3_reasoning_trace(self, operation: str, o3_response: str, context: Dict[str, Any]) -> None:
+        """🆕 Log O3 reasoning traces for analysis and debugging"""
+        try:
+            # Extract reasoning traces from O3 response
+            reasoning_traces = self._extract_reasoning_traces(o3_response)
+            
+            logger.log_agent_progress("O3_PLANNER", f"reasoning_trace_{operation}", {
+                "operation": operation,
+                "reasoning_steps": len(reasoning_traces),
+                "context": context,
+                "full_response_length": len(o3_response)
+            })
+            
+            # Log detailed reasoning traces
+            for i, trace in enumerate(reasoning_traces):
+                logger.log_agent_progress("O3_PLANNER", f"reasoning_step_{i+1}", {
+                    "step": i+1,
+                    "reasoning": trace[:200] + "..." if len(trace) > 200 else trace,
+                    "full_reasoning": trace
+                })
+                
+        except Exception as e:
+            logger.log_error("O3_PLANNER", e, {
+                "action": "reasoning_trace_logging",
+                "operation": operation
+            })
+    
+    def _extract_reasoning_traces(self, o3_response: str) -> List[str]:
+        """🆕 Extract reasoning traces from O3 response"""
+        traces = []
+        
+        try:
+            import re
+            
+            # 🔧 Fixed regex patterns - escape asterisks properly
+            reasoning_patterns = [
+                r"\*\*Task Analysis:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Complexity Assessment:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Collection Selection:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Agent Sequencing:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Research Mode:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Reasoning:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Begründung:\*\*\s*(.*?)(?=\*\*|\n\n|$)"
+            ]
+            
+            for pattern in reasoning_patterns:
+                try:
+                    matches = re.findall(pattern, o3_response, re.DOTALL | re.IGNORECASE)
+                    for match in matches:
+                        if match.strip():
+                            traces.append(match.strip())
+                except re.error as regex_err:
+                    # Skip problematic patterns
+                    continue
+            
+            # If no structured reasoning found, extract by paragraphs
+            if not traces:
+                paragraphs = [p.strip() for p in o3_response.split('\n\n') if p.strip() and not p.strip().startswith('{')]
+                traces = paragraphs[:5]  # Limit to first 5 reasoning paragraphs
+        
+        except Exception as e:
+            # Fallback: simple paragraph extraction
+            traces = [o3_response[:200] + "..." if len(o3_response) > 200 else o3_response]
+        
+        return traces
+    
     def _create_enhanced_fallback_plan(self, collections: List[str], task: str, 
                                      custom_prompt: str) -> Tuple[Dict[str, Any], AgentScratchpad]:
         """Create enhanced fallback plan when LLM planning fails"""
         
-        # Determine research mode based on task indicators
-        research_mode = "deep" if any(keyword in task.lower() for keyword in 
-                                    ["kollision", "widerspruch", "eu", "verfassung"]) else "standard"
+        # 🆕 Determine research mode based on task indicators - Default to Deep
+        research_mode = "deep"  # Always default to deep research in fallback
         
         fallback_result = {
             "collections": collections,

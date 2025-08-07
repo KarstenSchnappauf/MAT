@@ -17,22 +17,81 @@ from utils.logger import logger
 
 class ExplainerAgent(BaseAgent):
     def __init__(self):
+        # O3 Model for enhanced reasoning and recommendations
+        self.o3_model = ChatOpenAI(
+            model="o3",
+            temperature=1,  # 🔧 O3 only supports temperature=1 (default)
+            max_tokens=4000
+        )
+        
         self.system_prompt = (
             "Fasse alle Findings zu einer verständlichen Erläuterung zusammen und schlage "
             "konkrete Änderungen vor. Ausgabe Markdown."
         )
         
-        # Enhanced system prompt for web-context integration
+        # 🆕 EXPLICIT O3-Enhanced system prompt with MANDATORY Dashboard integration
         self.enhanced_system_prompt = (
-            "Du erstellst einen hochwertigen, umfassenden Bericht basierend auf der durchgeführten "
-            "Rechtsanalyse und aktuellen Kontextinformationen. Integriere sowohl die systematische "
-            "Analyse als auch aktuelle Rechtsentwicklungen in deinen Bericht. "
-            "Strukturiere den Bericht klar und biete konkrete, umsetzbare Empfehlungen. "
-            "Ausgabe: Strukturierter Markdown-Bericht."
+            "🚨 DU BIST EIN O3-ENHANCED LEGAL REPORT SPECIALIST. Du MUSST ein vollständiges Dashboard integrieren, "
+            "NICHT einen Standard-Report erstellen!\n\n"
+            
+            "🔍 **STEP 1: DASHBOARD DETECTION (CRITICAL)**\n"
+            "WENN Input enthält 'COLLISION_DASHBOARD:':\n"
+            "✅ EXTRAHIERE das komplette Dashboard zwischen 'COLLISION_DASHBOARD:' und 'DETAILED_FINDINGS:'\n"
+            "✅ VERWENDE Dashboard als HAUPTINHALT - nicht nur als Zusatz!\n"
+            "✅ IGNORIERE Standard-Report-Format vollständig!\n\n"
+            
+            "📊 **MANDATORY O3-ENHANCED REPORT STRUCTURE:**\n"
+            "```\n"
+            "# [Titel mit exakter EU-Richtlinie]\n\n"
+            
+            "## ⚡ EXECUTIVE SUMMARY\n"
+            "[Dashboard Executive Summary VOLLSTÄNDIG übernehmen]\n"
+            "- **Risiko-Level:** [aus Dashboard]\n"
+            "- **Kollisionen:** [aus Dashboard]\n"
+            "- **Compliance-Status:** [aus Dashboard]\n\n"
+            
+            "## 🔍 DETAILLIERTE KOLLISIONS-MATRIX\n"
+            "[Dashboard Collision Matrix VOLLSTÄNDIG übernehmen]\n\n"
+            
+            "## ⚖️ EXAKTE NORMHIERARCHIE-ANALYSE\n"
+            "🔴 **VERTIKALE KOLLISIONEN:**\n"
+            "- EU-RL 2022/2555 Art. [X] Abs. [Y] ↔ [DE-Gesetz] § [Z] Abs. [W]\n"
+            "- **BGH/EuGH:** [Vollständige Citation mit Az. und Rn.]\n"
+            "- **Qdrant-ID:** [ID] | [Gesetzesname] [Paragraph]\n\n"
+            
+            "## 🚀 O3-RESOLUTION STRATEGIES\n"
+            "[Dashboard Resolution Strategies VOLLSTÄNDIG übernehmen]\n\n"
+            
+            "## 📈 PERFORMANCE SUMMARY\n"
+            "[Dashboard Performance Summary VOLLSTÄNDIG übernehmen]\n"
+            "```\n\n"
+            
+            "🔥 **ENHANCED ZITIERSTANDARDS (MANDATORY):**\n"
+            "- BGH: 'BGH, Urteil v. 15.03.2024, Az. VI ZR 123/23, Rn. 15'\n"
+            "- EuGH: 'EuGH, Urteil v. 10.05.2024, Rs. C-789/23, Rn. 30'\n"
+            "- Qdrant: 'Qdrant-ID: [12345] | NIS2-RL Art. 23'\n"
+            "- Web: '[Titel] | URL: [URL] (verified: true)'\n\n"
+            
+            "🚨 **ABSOLUTE REQUIREMENTS:**\n"
+            "❌ NIEMALS Standard-Report bei Dashboard-Input!\n"
+            "✅ Dashboard-Inhalte MÜSSEN prominent als Hauptstruktur verwendet werden!\n"
+            "✅ Executive Summary, Collision Matrix, Resolution Strategies sind PFLICHT!\n"
+            "✅ BGH-Citations und Qdrant-IDs DURCHGÄNGIG in jeder Sektion!\n"
+            "✅ Exakte Normhierarchie 'EU-RL Art. X ↔ DE-Gesetz § Y' Format!"
         )
         
         self.model_name = AGENT_MODEL
         self.llm = ChatOpenAI(model=self.model_name, temperature=0.0, openai_api_key=OPENAI_API_KEY)
+        
+        # 🆕 Enhanced citation formatting with verification
+        self.citation_formatter = {
+            "BGH": "BGH, Urteil v. {date}, Az. {az}, Rn. {rn}",
+            "BVerfG": "BVerfG, Beschluss v. {date}, Az. {az}, Rn. {rn}",
+            "EuGH": "EuGH, Urteil v. {date}, Rs. {rs}, Rn. {rn}",
+            "VGH": "VGH {court}, Urteil v. {date}, Az. {az}, Rn. {rn}",
+            "Qdrant": "Qdrant-ID: {qdrant_id} | {law_name} {paragraph}",
+            "Web": "{title} | URL: {url} (verified: {verified})"
+        }
         
         # Standard prompt (legacy support)
         self.prompt = ChatPromptTemplate.from_messages([
@@ -40,21 +99,64 @@ class ExplainerAgent(BaseAgent):
             ("user", "FINDINGS_JSON:\n{findings}")
         ])
         
-        # Enhanced prompt with web context
+        # Enhanced prompt with web context and dashboard detection (O3-Model)
         self.enhanced_prompt = ChatPromptTemplate.from_messages([
             ("system", self.enhanced_system_prompt),
             ("user", (
+                "🔍 **EINGABE-ANALYSE:**\n"
                 "SYSTEMATISCHE_ANALYSE:\n{findings}\n\n"
                 "AKTUELLE_RECHTSENTWICKLUNGEN:\n{web_context}\n\n"
-                "Erstelle einen umfassenden Bericht, der beide Informationsquellen intelligent verknüpft."
+                
+                "🚨 **WICHTIG:** WENN 'COLLISION_DASHBOARD:' in der SYSTEMATISCHE_ANALYSE enthalten ist:\n"
+                "1. EXTRAHIERE das komplette Dashboard zwischen 'COLLISION_DASHBOARD:' und 'DETAILED_FINDINGS:'\n"
+                "2. VERWENDE das Dashboard als HAUPTSTRUKTUR für den Bericht\n"
+                "3. INTEGRIERE Executive Summary, Collision Matrix, Resolution Strategies vollständig\n\n"
+                
+                "Erstelle einen umfassenden O3-Enhanced Bericht mit vollständiger Dashboard-Integration "
+                "und aktuellen Rechtsentwicklungen."
             ))
         ])
 
-    def run(self, findings_json: str) -> str:
-        """Legacy run method for backward compatibility"""
-        chain = self.prompt | self.llm | (lambda x: x.content)
-        md = chain.invoke({"findings": findings_json})
-        return md
+    def run(self, findings_json: str, custom_prompt: str = "") -> str:
+        """🆕 O3-Enhanced run method with automatic enhancement detection (backward compatible)"""
+        
+        # 🆕 FORCE O3-Enhanced for Collision Dashboard or NIS2/EU-Richtlinien
+        if ("COLLISION_DASHBOARD:" in findings_json or 
+            (custom_prompt and any(keyword in custom_prompt.lower() for keyword in [
+                "nis2", "richtlinie (eu)", "abweichung", "directive", "eu-recht", "2022/2555"
+            ]))):
+            logger.log_agent_progress("EXPLAINER", "O3-Enhanced features FORCED by Dashboard or NIS2/EU detection")
+            return self.run_with_web_context(findings_json, enable_web_search=True, custom_prompt=custom_prompt)
+        
+        # 🆕 Automatically detect if O3-Enhanced features should be used based on findings
+        try:
+            import json
+            findings_data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
+            
+            # Check if enhanced features are beneficial
+            should_enhance = self.should_use_web_search(findings_data)
+            
+            if should_enhance:
+                logger.log_agent_progress("EXPLAINER", "O3-Enhanced report generation with web context")
+                return self.run_with_web_context(findings_json, enable_web_search=True, custom_prompt=custom_prompt)
+            else:
+                logger.log_agent_progress("EXPLAINER", "Standard report generation")
+                if custom_prompt:
+                    return self.run_with_custom_prompt(findings_json, custom_prompt)
+                else:
+                    chain = self.prompt | self.llm | (lambda x: x.content)
+                    md = chain.invoke({"findings": findings_json})
+                    return md
+                
+        except Exception as e:
+            # Fallback to standard generation
+            logger.log_agent_progress("EXPLAINER", f"Fallback to standard generation: {str(e)}")
+            if custom_prompt:
+                return self.run_with_custom_prompt(findings_json, custom_prompt)
+            else:
+                chain = self.prompt | self.llm | (lambda x: x.content)
+                md = chain.invoke({"findings": findings_json})
+                return md
 
     def run_with_web_context(self, findings_json: str, enable_web_search: bool = True, 
                            max_web_searches: int = 3, custom_prompt: str = "") -> str:
@@ -98,6 +200,9 @@ class ExplainerAgent(BaseAgent):
                     # Empty or None input
                     findings_data = []
                 
+                # 🆕 Enhanced citation verification and processing
+                findings_data = self._verify_and_enhance_citations(findings_data)
+                
                 logger.log_agent_progress("EXPLAINER", "Performing web search for current legal context")
                 
                 # Search for current legal context
@@ -136,18 +241,24 @@ class ExplainerAgent(BaseAgent):
             # Use custom prompt if provided
             if custom_prompt:
                 enhanced_prompt_with_custom = self._create_custom_enhanced_prompt(custom_prompt)
-                chain = enhanced_prompt_with_custom | self.llm | (lambda x: x.content)
+                # 🆕 Use O3-Model for enhanced reasoning
+                chain = enhanced_prompt_with_custom | self.o3_model | (lambda x: x.content)
                 md = chain.invoke({
                     "findings": findings_json,
                     "web_context": web_context,
                     "custom_instructions": custom_prompt
                 })
             else:
-                chain = self.enhanced_prompt | self.llm | (lambda x: x.content)
+                # 🆕 Use O3-Model with enhanced system prompt for Dashboard integration
+                chain = self.enhanced_prompt | self.o3_model | (lambda x: x.content)
                 md = chain.invoke({
                     "findings": findings_json,
                     "web_context": web_context
                 })
+                
+                # 🆕 Log O3-Enhanced Dashboard integration
+                if "COLLISION_DASHBOARD:" in findings_json:
+                    logger.log_agent_progress("EXPLAINER", "O3-Model: Collision Dashboard integrated into Enhanced report")
             
             # Add web context metadata to report
             md += self._append_web_search_metadata(web_search_metadata)
@@ -171,23 +282,34 @@ class ExplainerAgent(BaseAgent):
 
     def should_use_web_search(self, findings_data: List[Dict]) -> bool:
         """
-        Determine if web search would be beneficial based on findings
+        🆕 O3-Enhanced: Determine if O3-Enhanced features should be used
         
         Args:
             findings_data: Parsed findings from analysis
             
         Returns:
-            True if web search is recommended
+            True if O3-Enhanced features are recommended
         """
-        # Check for indicators that web search would be valuable
+        # 🆕 FORCE O3-Enhanced Features for NIS2/EU-Richtlinien Analysis
+        for finding in findings_data:
+            issue_text = finding.get("issue", "").lower()
+            # Auto-activate for NIS2, EU-Richtlinien, Kollisionen
+            if any(keyword in issue_text for keyword in [
+                "nis2", "richtlinie (eu)", "eu-recht", "kollision", "abweichung",
+                "european", "directive", "regulation", "eu-verordnung"
+            ]):
+                logger.log_agent_progress("EXPLAINER", "O3-Enhanced features ACTIVATED by keyword detection")
+                return True
+        
+        # Check for indicators that O3-Enhanced features would be valuable
         web_search_indicators = 0
         
         for finding in findings_data:
-            # High severity issues benefit from current context
+            # High severity issues benefit from O3-Enhanced context
             if finding.get("severity") in ["high", "critical", "error"]:
                 web_search_indicators += 2
             
-            # Constitutional or EU law issues benefit from recent developments
+            # Constitutional or EU law issues benefit from O3-Enhanced developments
             issue_text = finding.get("issue", "").lower()
             if any(term in issue_text for term in ["verfassung", "eu-recht", "grundrecht", "europäisch"]):
                 web_search_indicators += 1
@@ -315,3 +437,87 @@ class ExplainerAgent(BaseAgent):
                 "und dabei BESONDERS auf die spezifischen Benutzeranweisungen eingeht."
             ))
         ])
+    
+    def _verify_and_enhance_citations(self, findings_data: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """🆕 Verify and enhance citations with URL validation and BGH-standard formatting"""
+        enhanced_findings = []
+        
+        for finding in findings_data:
+            enhanced_finding = finding.copy()
+            
+            # Process web research results for citation enhancement
+            if "web_research_results" in finding:
+                enhanced_web_results = []
+                for web_result in finding.get("web_research_results", []):
+                    enhanced_result = web_result.copy()
+                    
+                    # Verify URL accessibility
+                    url = web_result.get("url", "")
+                    if url:
+                        verified = self._verify_url_accessibility(url)
+                        enhanced_result["verified_url"] = verified
+                        enhanced_result["citation_format"] = self.citation_formatter["Web"].format(
+                            title=web_result.get("title", "Unbekannt"),
+                            url=url,
+                            verified=verified
+                        )
+                    
+                    enhanced_web_results.append(enhanced_result)
+                
+                enhanced_finding["web_research_results"] = enhanced_web_results
+            
+            # Process enhanced citations if available
+            if "enhanced_citations" in finding.get("details", {}):
+                verified_citations = []
+                for citation in finding["details"]["enhanced_citations"]:
+                    if "URL:" in citation:
+                        # Extract URL and verify
+                        url_start = citation.find("URL:") + 4
+                        url_end = citation.find(" (verified:", url_start)
+                        if url_end == -1:
+                            url_end = len(citation)
+                        url = citation[url_start:url_end].strip()
+                        
+                        verified = self._verify_url_accessibility(url)
+                        # Update citation with verification result
+                        verified_citation = citation.replace("(verified: false)", f"(verified: {verified})")
+                        verified_citation = verified_citation.replace("(verified: true)", f"(verified: {verified})")
+                        verified_citations.append(verified_citation)
+                    else:
+                        verified_citations.append(citation)
+                
+                enhanced_finding["details"]["enhanced_citations"] = verified_citations
+            
+            enhanced_findings.append(enhanced_finding)
+        
+        return enhanced_findings
+    
+    def _verify_url_accessibility(self, url: str) -> bool:
+        """🆕 Verify if URL is accessible with double verification"""
+        try:
+            import requests
+            
+            # First verification attempt
+            try:
+                response = requests.head(url, timeout=5, allow_redirects=True)
+                first_check = response.status_code == 200
+            except:
+                first_check = False
+            
+            # Second verification attempt (double verification)
+            if not first_check:
+                try:
+                    response = requests.get(url, timeout=5, allow_redirects=True)
+                    second_check = response.status_code == 200
+                except:
+                    second_check = False
+                return second_check
+            
+            return first_check
+            
+        except Exception as e:
+            logger.log_error("EXPLAINER", e, {
+                "action": "url_verification",
+                "url": url
+            })
+            return False

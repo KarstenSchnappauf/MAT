@@ -160,17 +160,17 @@ def build_faiss_graph():
         # Use enhanced planner to get scratchpad
         planning_result = state.get("planning_result", {})
         if "research_mode" not in planning_result:
-            # Fallback: create basic planning result
+            # 🆕 Enhanced Fallback: Default to Deep Research Mode für O3-Enhanced Analysis
             planning_result = {
-                "research_mode": "standard",
+                "research_mode": "deep",  # 🔧 Changed from "standard" to "deep" 
                 "collections": collections,
                 "agent_sequence": state["sequence"],
-                "expected_complexity": "medium"
+                "expected_complexity": "high"  # 🔧 Enhanced complexity assessment
             }
         
         # Initialize scratchpad for collision-aware analysis
         scratchpad = AgentScratchpad(
-            research_mode=planning_result.get("research_mode", "standard"),
+            research_mode=planning_result.get("research_mode", "deep"),  # 🔧 Changed default to "deep"
             custom_prompt=custom_prompt,
             shared_context={
                 "collections": collections,
@@ -358,7 +358,8 @@ def build_faiss_graph():
                                             f"Incorporating user instructions: {custom_prompt[:100]}{'...' if len(custom_prompt) > 100 else ''}")
                     report_md = explainer.run_with_custom_prompt(combined_input, custom_prompt)
                 else:
-                    report_md = explainer.run(combined_input)
+                    # 🆕 Always pass custom_prompt to allow O3-Enhanced activation
+                    report_md = explainer.run(combined_input, custom_prompt=custom_prompt)
             
             # Add FAISS architecture note
             if state.get("faiss_available", False):

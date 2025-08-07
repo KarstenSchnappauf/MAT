@@ -116,14 +116,12 @@ class PDFVectorStore:
                 )
                 self.documents.append(doc)
             
-            # Create FAISS vector store
-            logger.log_agent_progress("FAISS_PDF", "Creating FAISS vector store")
+            # Create FAISS vector store with chunked processing for large PDFs
+            logger.log_agent_progress("FAISS_PDF", "Creating FAISS vector store with smart chunking")
             
             if self.documents:
-                self.vector_store = FAISS.from_documents(
-                    self.documents, 
-                    self.embeddings
-                )
+                # 🔧 Process documents in smaller batches to avoid token limits
+                self.vector_store = self._create_chunked_vector_store(self.documents)
                 
                 # Mark as successfully loaded and persistent
                 self._is_loaded = True
@@ -464,6 +462,70 @@ class PDFVectorStore:
         except Exception as e:
             logger.log_error("FAISS_PDF", e, {"action": "load_vector_store", "path": path})
             return False
+    
+    def _create_chunked_vector_store(self, documents: List[Document]) -> Optional[FAISS]:
+        """🔧 Create FAISS vector store with chunked processing to avoid token limits"""
+        try:
+            # Calculate optimal batch size based on token limits
+            # OpenAI embedding API has ~300k token limit per request
+            # Estimate ~4 chars per token, aim for ~200k tokens per batch for safety
+            
+            MAX_CHARS_PER_BATCH = 200000 * 4  # ~800k characters per batch
+            
+            batches = []
+            current_batch = []
+            current_chars = 0
+            
+            for doc in documents:
+                doc_chars = len(doc.page_content)
+                
+                # If adding this document would exceed batch limit, start new batch
+                if current_chars + doc_chars > MAX_CHARS_PER_BATCH and current_batch:
+                    batches.append(current_batch)
+                    current_batch = [doc]
+                    current_chars = doc_chars
+                else:
+                    current_batch.append(doc)
+                    current_chars += doc_chars
+            
+            # Add final batch
+            if current_batch:
+                batches.append(current_batch)
+            
+            logger.log_agent_progress("FAISS_PDF", "chunked_processing", 
+                                    f"Processing {len(documents)} documents in {len(batches)} batches")
+            
+            # Create vector store from first batch
+            if not batches:
+                return None
+            
+            vector_store = FAISS.from_documents(batches[0], self.embeddings)
+            
+            # Add remaining batches
+            for i, batch in enumerate(batches[1:], 1):
+                logger.log_agent_progress("FAISS_PDF", "processing_batch", f"Batch {i+1}/{len(batches)}")
+                
+                # Create temporary vector store for this batch
+                batch_store = FAISS.from_documents(batch, self.embeddings)
+                
+                # Merge with main vector store
+                vector_store.merge_from(batch_store)
+            
+            logger.log_agent_output("FAISS_PDF", "chunked_vector_store_created", {
+                "total_documents": len(documents),
+                "batches_processed": len(batches),
+                "success": True
+            })
+            
+            return vector_store
+            
+        except Exception as e:
+            logger.log_error("FAISS_PDF", e, {
+                "action": "chunked_vector_store_creation",
+                "documents_count": len(documents),
+                "fallback": "returning_none"
+            })
+            return None
 
 
 # Global instance for easy access

@@ -20,16 +20,27 @@ from utils.logger import logger
 
 class AdvancedCollisionDetector(BaseAgent):
     """
-    Advanced Collision Detector implementing comprehensive collision methodology:
-    - Vertikale Konflikte: EU-Recht ↔ Deutsches Recht
+    🆕 O3-Enhanced Advanced Collision Detector implementing comprehensive collision methodology:
+    - Vertikale Konflikte: EU-Recht ↔ Deutsches Recht (mit exakter Normhierarchie)
     - Horizontale Konflikte: Deutsche Gesetze gleicher Ebene  
     - Systemübergreifende Konflikte: Verschiedene Rechtssysteme
     
-    Mit detaillierter Norm-Referenzierung und Web-Research für ähnliche Fälle
+    🆕 Enhanced Features:
+    - O3-Model für logische Begründungen und Handlungsempfehlungen
+    - Detaillierte Normhierarchie-Darstellung
+    - EuGH-Entscheidungen via Web-Research
+    - BGH-Standard Zitierformat mit Qdrant-Referenzen
     """
     
     def __init__(self):
         super().__init__()
+        
+        # O3 Model for detailed reasoning
+        self.o3_model = ChatOpenAI(
+            model="o3",
+            temperature=1,  # 🔧 O3 only supports temperature=1 (default)
+            max_tokens=4000
+        )
         
         # Enhanced collision detection prompts
         self.system_prompt_standard = (
@@ -66,18 +77,50 @@ class AdvancedCollisionDetector(BaseAgent):
             "  'collision_detected': bool,\n"
             "  'collision_type': 'vertical|horizontal|cross_system|none',\n"
             "  'collision_severity': 'critical|high|medium|low',\n"
-            "  'affected_norms': ['detaillierte norm referenzen'],\n"
-            "  'conflicting_passages': [{{'source': '', 'paragraph': '', 'content': ''}}],\n"
+            "  'affected_norms': ['detaillierte norm referenzen mit exakter Hierarchie'],\n"
+            "  'norm_hierarchy': 'EU-Verordnung Art. X Abs. Y ↔ deutsches Gesetz § Z Abs. W',\n"
+            "  'conflicting_passages': [{{'source': '', 'paragraph': '', 'content': '', 'qdrant_id': ''}}],\n"
             "  'applicable_principles': ['lex_superior|lex_specialis|lex_posterior'],\n"
-            "  'resolution_strategy': 'detaillierte lösungsstrategie',\n"
+            "  'resolution_strategy': 'detaillierte lösungsstrategie mit konkreten Änderungsvorschlägen',\n"
             "  'confidence': 0.0-1.0,\n"
             "  'detailed_analysis': 'umfassende begründung mit normverweisen',\n"
-            "  'requires_web_research': bool\n"
+            "  'requires_web_research': bool,\n"
+            "  'requires_o3_reasoning': bool,\n"
+            "  'citation_sources': ['BGH-Standard Format mit Qdrant-IDs']\n"
             "}}"
         )
         
         self.model_name = AGENT_MODEL
         self.llm = ChatOpenAI(model=self.model_name, temperature=0.0, openai_api_key=OPENAI_API_KEY)
+        
+        # O3 Reasoning Prompt für detaillierte logische Begründungen
+        self.o3_reasoning_prompt = ChatPromptTemplate.from_messages([
+            ("system", """Du bist ein hochspezialisierter Rechtsexperte mit Fokus auf Normhierarchie und Kollisionsauflösung.
+            
+Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollision:
+
+**AUFGABE:**
+1. **Normhierarchie-Analyse**: Stelle die exakte hierarchische Beziehung zwischen den Normen dar
+2. **Lösungsprinzip-Anwendung**: Wende Lex superior/specialis/posterior systematisch an
+3. **Handlungsempfehlungen**: Gib konkrete, umsetzbare Änderungsvorschläge
+4. **Rechtsprechungskontext**: Integriere relevante Gerichtsentscheidungen falls vorhanden
+
+**FORMAT:**
+- **Normhierarchie**: [EU-Norm] → [Deutsche Norm] (mit exakter Bezeichnung)
+- **Anwendbares Prinzip**: [Lex superior/specialis/posterior] weil [Begründung]
+- **Logische Begründung**: [Schritt-für-Schritt Analyse]
+- **Handlungsempfehlung**: [Konkrete Änderungsvorschläge]
+- **Rechtsprechung**: [Relevante Entscheidungen falls vorhanden]"""),
+            ("human", "Kollisionsdaten: {collision_data}\nWeb-Research Ergebnisse: {web_research}\nQdrant-Kontext: {qdrant_context}")
+        ])
+        
+        # Enhanced citation formatting
+        self.citation_formatter = {
+            "BGH": "BGH, Urteil v. {date}, Az. {az}, Rn. {rn}",
+            "BVerfG": "BVerfG, Beschluss v. {date}, Az. {az}, Rn. {rn}",
+            "EuGH": "EuGH, Urteil v. {date}, Rs. {rs}, Rn. {rn}",
+            "Qdrant": "Qdrant-ID: {qdrant_id} | {law_name} {paragraph}"
+        }
         
         # Standard mode prompts
         self.prompt_standard = ChatPromptTemplate.from_messages([
@@ -146,8 +189,9 @@ class AdvancedCollisionDetector(BaseAgent):
     
     def _run_standard_mode(self, chunk: str, context: str, 
                           scratchpad: AgentScratchpad) -> Finding:
-        """Standard collision detection mode"""
+        """🆕 O3-Enhanced collision detection mode mit detaillierter Begründung"""
         
+        # 1. Initial collision detection
         chain = self.prompt_standard | self.llm | (lambda x: x.content)
         raw = chain.invoke({
             "chunk": chunk,
@@ -155,8 +199,272 @@ class AdvancedCollisionDetector(BaseAgent):
             "custom_prompt": scratchpad.custom_prompt
         })
         
-        return self._parse_collision_response(raw, "standard")
+        # 2. Parse initial response
+        parsed_data = self._parse_collision_json(raw)
+        
+        # 3. Enhanced processing if collision detected
+        if parsed_data.get("collision_detected", False):
+            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "collision_detected", 
+                                    f"Type: {parsed_data.get('collision_type')}, Severity: {parsed_data.get('collision_severity')}")
+            
+            # 4. EuGH/BGH Web Research if required
+            web_research_results = []
+            if parsed_data.get("requires_web_research", False) or parsed_data.get("collision_type") == "vertical":
+                web_research_results = self._conduct_eugh_research(parsed_data)
+            
+            # 5. O3-Enhanced reasoning if required
+            detailed_reasoning = ""
+            if parsed_data.get("requires_o3_reasoning", False) or parsed_data.get("collision_severity") in ["critical", "high"]:
+                detailed_reasoning = self._generate_o3_reasoning(parsed_data, web_research_results, context)
+            
+            # 6. Enhanced citation formatting
+            enhanced_citations = self._format_enhanced_citations(parsed_data, web_research_results)
+            
+            # 7. Create enhanced finding
+            return self._create_enhanced_finding(parsed_data, web_research_results, detailed_reasoning, enhanced_citations)
+        
+        return self._create_basic_finding(parsed_data)
     
+    def _parse_collision_json(self, raw_response: str) -> Dict[str, Any]:
+        """🔧 Parse JSON response from collision detection - Fixed for Markdown Code Blocks"""
+        try:
+            # 🔧 Remove markdown code blocks if present
+            cleaned_response = self._clean_json_response(raw_response)
+            return json.loads(cleaned_response)
+        except json.JSONDecodeError as e:
+            logger.log_error("ADVANCED_COLLISION_DETECTOR", e, {
+                "action": "json_parsing",
+                "raw_response_preview": raw_response[:200],
+                "cleaned_preview": self._clean_json_response(raw_response)[:200]
+            })
+            return {"collision_detected": False, "error": "JSON parsing failed"}
+    
+    def _clean_json_response(self, raw_response: str) -> str:
+        """🔧 Clean JSON response by removing markdown code blocks"""
+        # Remove ```json and ``` markers
+        cleaned = raw_response.strip()
+        
+        # Remove opening ```json
+        if cleaned.startswith("```json"):
+            cleaned = cleaned[7:].strip()
+        elif cleaned.startswith("```"):
+            cleaned = cleaned[3:].strip()
+        
+        # Remove closing ```
+        if cleaned.endswith("```"):
+            cleaned = cleaned[:-3].strip()
+        
+        return cleaned
+    
+    def _conduct_eugh_research(self, collision_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """🆕 Conduct EuGH/BGH research for collision cases"""
+        research_results = []
+        
+        try:
+            # Construct search query for vertical collisions
+            if collision_data.get("collision_type") == "vertical":
+                search_query = f"EuGH Vorrang EU-Recht {collision_data.get('norm_hierarchy', '')} Richtlinie Verordnung"
+            else:
+                search_query = f"BGH Rechtskollision {collision_data.get('collision_type')} {' '.join(collision_data.get('affected_norms', []))}"
+            
+            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "web_research", f"Searching: {search_query}")
+            
+            # Search for relevant court decisions
+            web_results = search_legal_topic(search_query)
+            
+            # Limit results to 3 if more returned
+            if isinstance(web_results, dict) and "results" in web_results:
+                web_results["results"] = web_results["results"][:3]
+            
+            # Handle web_results structure
+            results_list = []
+            if isinstance(web_results, dict):
+                results_list = web_results.get("results", [])
+            elif isinstance(web_results, list):
+                results_list = web_results
+            
+            for result in results_list:
+                research_results.append({
+                    "title": result.get("title", ""),
+                    "url": result.get("url", ""),
+                    "content": result.get("content", "")[:500],  # Limit content
+                    "source_type": "EuGH" if "EuGH" in result.get("title", "") else "BGH" if "BGH" in result.get("title", "") else "Legal",
+                    "verified_url": self._verify_url(result.get("url", ""))
+                })
+                
+        except Exception as e:
+            logger.log_error("ADVANCED_COLLISION_DETECTOR", e, {"action": "web_research"})
+            
+        return research_results
+    
+    def _generate_o3_reasoning(self, collision_data: Dict[str, Any], web_research: List[Dict[str, Any]], context: str) -> str:
+        """🆕 Generate detailed reasoning using O3 model"""
+        try:
+            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "o3_reasoning", "Generating detailed logical reasoning")
+            
+            reasoning_chain = self.o3_reasoning_prompt | self.o3_model | (lambda x: x.content)
+            
+            reasoning = reasoning_chain.invoke({
+                "collision_data": json.dumps(collision_data, ensure_ascii=False, indent=2),
+                "web_research": json.dumps(web_research, ensure_ascii=False, indent=2),
+                "qdrant_context": context[:1000]  # Limit context
+            })
+            
+            # 🆕 Log O3 reasoning traces
+            self._log_o3_reasoning_trace("collision_reasoning", reasoning, {
+                "collision_type": collision_data.get("collision_type"),
+                "severity": collision_data.get("collision_severity"),
+                "web_sources": len(web_research)
+            })
+            
+            return reasoning
+            
+        except Exception as e:
+            logger.log_error("ADVANCED_COLLISION_DETECTOR", e, {"action": "o3_reasoning"})
+            return "O3-Reasoning nicht verfügbar - Fallback auf Standard-Analyse"
+    
+    def _format_enhanced_citations(self, collision_data: Dict[str, Any], web_research: List[Dict[str, Any]]) -> List[str]:
+        """🆕 Format citations in BGH standard with Qdrant references"""
+        citations = []
+        
+        # Add Qdrant citations
+        for passage in collision_data.get("conflicting_passages", []):
+            if passage.get("qdrant_id"):
+                citations.append(self.citation_formatter["Qdrant"].format(
+                    qdrant_id=passage.get("qdrant_id"),
+                    law_name=passage.get("source", ""),
+                    paragraph=passage.get("paragraph", "")
+                ))
+        
+        # Add web research citations with URL verification
+        for research in web_research:
+            if research.get("verified_url"):
+                citations.append(f"{research.get('title', 'Unbekannt')} | URL: {research.get('url')} (verified: {research.get('verified_url')})")
+        
+        return citations
+    
+    def _verify_url(self, url: str) -> bool:
+        """🆕 Verify if URL is accessible (simple check)"""
+        try:
+            import requests
+            response = requests.head(url, timeout=5)
+            return response.status_code == 200
+        except:
+                        return False
+    
+    def _log_o3_reasoning_trace(self, operation: str, o3_response: str, context: Dict[str, Any]) -> None:
+        """🆕 Log O3 reasoning traces for collision analysis"""
+        try:
+            # Extract reasoning traces from O3 response
+            reasoning_traces = self._extract_reasoning_traces(o3_response)
+            
+            logger.log_agent_progress("O3_COLLISION_DETECTOR", f"reasoning_trace_{operation}", {
+                "operation": operation,
+                "reasoning_steps": len(reasoning_traces),
+                "context": context,
+                "full_response_length": len(o3_response)
+            })
+            
+            # Log detailed reasoning traces
+            for i, trace in enumerate(reasoning_traces):
+                logger.log_agent_progress("O3_COLLISION_DETECTOR", f"reasoning_step_{i+1}", {
+                    "step": i+1,
+                    "reasoning": trace[:200] + "..." if len(trace) > 200 else trace,
+                    "full_reasoning": trace
+                })
+                
+        except Exception as e:
+            logger.log_error("O3_COLLISION_DETECTOR", e, {
+                "action": "reasoning_trace_logging",
+                "operation": operation
+            })
+    
+    def _extract_reasoning_traces(self, o3_response: str) -> List[str]:
+        """🆕 Extract reasoning traces from O3 response"""
+        traces = []
+        
+        try:
+            import re
+            
+            # 🔧 Fixed regex patterns - escape asterisks properly
+            reasoning_patterns = [
+                r"\*\*Normhierarchie:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Anwendbares Prinzip:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Logische Begründung:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Handlungsempfehlung:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
+                r"\*\*Rechtsprechung:\*\*\s*(.*?)(?=\*\*|\n\n|$)"
+            ]
+            
+            for pattern in reasoning_patterns:
+                try:
+                    matches = re.findall(pattern, o3_response, re.DOTALL | re.IGNORECASE)
+                    for match in matches:
+                        if match.strip():
+                            traces.append(match.strip())
+                except re.error as regex_err:
+                    # Skip problematic patterns
+                    continue
+            
+            # If no structured reasoning found, extract by paragraphs
+            if not traces:
+                paragraphs = [p.strip() for p in o3_response.split('\n\n') if p.strip()]
+                traces = paragraphs[:5]  # Limit to first 5 reasoning paragraphs
+        
+        except Exception as e:
+            # Fallback: simple paragraph extraction
+            traces = [o3_response[:200] + "..." if len(o3_response) > 200 else o3_response]
+        
+        return traces
+
+    def _create_enhanced_finding(self, collision_data: Dict[str, Any], web_research: List[Dict[str, Any]], 
+                                detailed_reasoning: str, citations: List[str]) -> Finding:
+        """🆕 Create enhanced finding with O3 reasoning and detailed citations"""
+        
+        # Create CollisionData object
+        collision_obj = CollisionData(
+            collision_type=collision_data.get("collision_type", "none"),
+            collision_severity=collision_data.get("collision_severity", "low"),
+            affected_norms=collision_data.get("affected_norms", []),
+            conflicting_passages=collision_data.get("conflicting_passages", []),
+            applicable_principles=collision_data.get("applicable_principles", []),
+            resolution_strategy=collision_data.get("resolution_strategy", ""),
+            confidence=collision_data.get("confidence", 0.0)
+        )
+        
+        # Enhanced issue description with norm hierarchy
+        issue_description = f"Rechtskollision erkannt: {collision_data.get('collision_type', 'unbekannt')}"
+        if collision_data.get("norm_hierarchy"):
+            issue_description += f"\nNormhierarchie: {collision_data.get('norm_hierarchy')}"
+        
+        # Add detailed reasoning if available
+        details = {
+            "collision_analysis": collision_data.get("detailed_analysis", ""),
+            "norm_hierarchy": collision_data.get("norm_hierarchy", ""),
+            "web_research_results": web_research,
+            "enhanced_citations": citations
+        }
+        
+        if detailed_reasoning:
+            details["o3_detailed_reasoning"] = detailed_reasoning
+        
+        return Finding(
+            issue=issue_description,
+            confidence=collision_data.get("confidence", 0.0),
+            severity=collision_data.get("collision_severity", "info"),
+            details=details,
+            collision_data=collision_obj,
+            web_research_results=web_research
+        )
+    
+    def _create_basic_finding(self, collision_data: Dict[str, Any]) -> Finding:
+        """Create basic finding when no collision detected"""
+        return Finding(
+            issue="Keine Rechtskollision erkannt",
+            confidence=collision_data.get("confidence", 0.8),
+            severity="info",
+            details={"analysis": collision_data.get("detailed_analysis", "Standard-Analyse durchgeführt")}
+        )
+
     def _parse_collision_response(self, raw_response: str, mode: str) -> Finding:
         """Parse collision detection response and create Finding object"""
         
