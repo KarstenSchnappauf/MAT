@@ -516,6 +516,12 @@ QDRANT_PORT=6333
 
 # Optional - Tavily for web enhancement (recommended)
 TAVILY_API_KEY=tvly-...
+
+# Optional - LangSmith tracing (recommended)
+LANGCHAIN_TRACING_V2=true
+LANGCHAIN_ENDPOINT=https://api.smith.langchain.com
+LANGCHAIN_API_KEY=ls-...
+LANGCHAIN_PROJECT=mas_legislative
 ```
 
 #### **3. Qdrant Collections Setup**
@@ -545,6 +551,7 @@ python main.py test_document.pdf --prompt "Basic system test"
 - `tavily-python` - Web search capabilities
 - `requests` - HTTP requests for URL verification
 - `python-dotenv` - Environment variable management
+- `langsmith` - Observability & tracing for LangChain/OpenAI pipelines (enable via env vars)
 
 ### **Configuration Options**
 
@@ -568,6 +575,18 @@ CHUNK_OVERLAP = 50             # Overlap between chunks
 QDRANT_COLLECTION = "bundesgesetze"
 EU_LAW_COLLECTION = "eu_law"
 ```
+
+## 🔎 **Observability & Tracing (LangSmith)**
+
+- **What it does**: Records hierarchical traces for all `langchain` components (e.g., `ChatOpenAI`, `OpenAIEmbeddings`) used in the workflow, including prompts, outputs, timings, and token usage. Helps with debugging, explainability, and evaluation.
+- **Enable it**: Set the following in `.env` (already supported by the app):
+  - `LANGCHAIN_TRACING_V2=true`
+  - `LANGCHAIN_ENDPOINT=https://api.smith.langchain.com`
+  - `LANGCHAIN_API_KEY=ls-...`
+  - `LANGCHAIN_PROJECT=mas_legislative` (optional, defaults to your default project)
+- **How it’s integrated**: The app loads `.env` at startup so tracing activates automatically. No CLI flags required.
+- **Scope**: All `langchain_openai`-based LLM calls (e.g., O3 planning, agent runs, FAISS embeddings via `OpenAIEmbeddings`) are auto-traced when enabled.
+- **Privacy**: Ensure your LangSmith project settings align with your data policies before enabling in production.
 
 ## 📊 **System Performance & Technical Benefits**
 

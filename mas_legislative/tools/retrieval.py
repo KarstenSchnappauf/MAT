@@ -9,6 +9,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config import *
 from utils.logger import logger
+from dotenv import load_dotenv
+load_dotenv("/Users/karsten/MAT/.env")
 import openai
 import tiktoken
 from collections import Counter

@@ -18,6 +18,9 @@ from utils.logger import logger
 try:
     import faiss
     from langchain_openai import OpenAIEmbeddings
+    # Ensure LangSmith env vars are loaded if needed
+    from dotenv import load_dotenv
+    load_dotenv("/Users/karsten/MAT/.env")
     from langchain_community.vectorstores import FAISS
     from langchain_community.docstore.in_memory import InMemoryDocstore
     from langchain.schema import Document

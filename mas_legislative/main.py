@@ -1,4 +1,8 @@
 import argparse, os, sys
+from dotenv import load_dotenv
+
+# Ensure environment variables (including LangSmith tracing) are loaded before any other imports
+load_dotenv("/Users/karsten/MAT/.env")
 
 # Remove problematic paths and add current directory to Python path
 sys.path = [p for p in sys.path if 'deer-flow' not in p]
