@@ -5,14 +5,16 @@ sys.path = [p for p in sys.path if 'deer-flow' not in p]
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from graph.mas_graph_faiss import build_faiss_graph
-from config import OUTPUT_REPORT
+from config import OUTPUT_REPORT, OUTPUT_DIR
 from utils.logger import logger
+from tools import md_to_pdf as mdpdf
 
 def main():
     parser = argparse.ArgumentParser(description="Run Legislative MAS (PDF or prompt-only)")
     parser.add_argument("pdf_path", nargs="?", default=None, help="Path to draft bill PDF (optional if --prompt is provided)")
-    parser.add_argument("-o", "--output", default=OUTPUT_REPORT, help="Output Markdown file")
+    parser.add_argument("-o", "--output", default=OUTPUT_REPORT, help="Output Markdown file (default: reports/report.md)")
     parser.add_argument("--prompt", type=str, default="", help="Custom analysis instructions for the AI system")
+    parser.add_argument("--pdf", action="store_true", help="Also export a nicely formatted PDF next to the Markdown report")
     args = parser.parse_args()
 
     # Initialize workflow logging
@@ -69,11 +71,27 @@ def main():
         
         final_state = workflow.invoke(initial_state)
 
+        # Ensure output directory exists
+        out_dir = os.path.dirname(args.output) or OUTPUT_DIR
+        if not os.path.isabs(args.output):
+            # Place relative outputs into reports dir by default
+            args.output = os.path.join(OUTPUT_DIR, args.output)
+            out_dir = OUTPUT_DIR
+        os.makedirs(out_dir, exist_ok=True)
+
         # Save report
         report_md = final_state.get("report_md", "# Kein Bericht erzeugt")
         with open(args.output, "w", encoding="utf-8") as f:
             f.write(report_md)
         
+        # Optionally export PDF
+        if args.pdf:
+            try:
+                pdf_path = mdpdf.md_to_pdf(args.output)
+                logger.log_agent_progress("SYSTEM", "PDF export", f"Generated: {pdf_path}")
+            except Exception as pdf_err:
+                logger.log_error("SYSTEM", pdf_err, {"action": "md_to_pdf"})
+
         # Log successful completion
         total_findings = len(final_state.get("findings", []))
         logger.log_workflow_complete(total_findings, args.output)

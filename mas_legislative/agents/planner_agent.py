@@ -24,8 +24,7 @@ class AdvancedPlannerAgent(BaseAgent):
         # 🆕 O3 Model for intelligent planning with reasoning traces
         self.o3_model = ChatOpenAI(
             model="o3",
-            temperature=1,  # 🔧 O3 only supports temperature=1 (default)
-            max_tokens=4000
+            temperature=1  # 🔧 O3 uses default completion token limits
         )
         
         self.system_prompt = (

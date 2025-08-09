@@ -40,8 +40,7 @@ class CollisionDashboard:
         # 🆕 O3 Model for enhanced dashboard recommendations
         self.o3_model = ChatOpenAI(
             model="o3",
-            temperature=1,  # 🔧 O3 only supports temperature=1 (default)
-            max_tokens=4000,
+            temperature=1,
             openai_api_key=OPENAI_API_KEY
         )
         

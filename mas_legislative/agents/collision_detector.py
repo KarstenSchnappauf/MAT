@@ -38,8 +38,7 @@ class AdvancedCollisionDetector(BaseAgent):
         # O3 Model for detailed reasoning
         self.o3_model = ChatOpenAI(
             model="o3",
-            temperature=1,  # 🔧 O3 only supports temperature=1 (default)
-            max_tokens=4000
+            temperature=1
         )
         
         # Enhanced collision detection prompts

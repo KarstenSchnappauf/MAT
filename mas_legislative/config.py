@@ -34,4 +34,6 @@ CONFIDENCE_WARN = 0.75
 MAX_CHUNK_TOKENS = 800
 CHUNK_OVERLAP = 50
 
-OUTPUT_REPORT = "report.md"
+# Output paths
+OUTPUT_DIR = "/Users/karsten/MAT/reports"
+OUTPUT_REPORT = os.path.join(OUTPUT_DIR, "report.md")

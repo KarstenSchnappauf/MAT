@@ -20,8 +20,7 @@ class ExplainerAgent(BaseAgent):
         # O3 Model for enhanced reasoning and recommendations
         self.o3_model = ChatOpenAI(
             model="o3",
-            temperature=1,  # 🔧 O3 only supports temperature=1 (default)
-            max_tokens=4000
+            temperature=1
         )
         
         self.system_prompt = (
@@ -146,7 +145,7 @@ class ExplainerAgent(BaseAgent):
                 else:
                     chain = self.prompt | self.llm | (lambda x: x.content)
                     md = chain.invoke({"findings": findings_json})
-                    return md
+                    return self._normalize_report_dates(md)
                 
         except Exception as e:
             # Fallback to standard generation
@@ -156,7 +155,7 @@ class ExplainerAgent(BaseAgent):
             else:
                 chain = self.prompt | self.llm | (lambda x: x.content)
                 md = chain.invoke({"findings": findings_json})
-                return md
+                return self._normalize_report_dates(md)
 
     def run_with_web_context(self, findings_json: str, enable_web_search: bool = True, 
                            max_web_searches: int = 3, custom_prompt: str = "") -> str:
@@ -278,7 +277,7 @@ class ExplainerAgent(BaseAgent):
             "enhancement_successful": web_search_metadata.get("available", False)
         }, web_search_metadata)
         
-        return md
+        return self._normalize_report_dates(md)
 
     def should_use_web_search(self, findings_data: List[Dict]) -> bool:
         """
@@ -396,7 +395,7 @@ class ExplainerAgent(BaseAgent):
             "report_preview": md[:300] + "..." if len(md) > 300 else md
         })
         
-        return md
+        return self._normalize_report_dates(md)
 
     def _create_custom_prompt_template(self, custom_prompt: str) -> ChatPromptTemplate:
         """Create a prompt template that incorporates custom user instructions"""
@@ -521,3 +520,27 @@ class ExplainerAgent(BaseAgent):
                 "url": url
             })
             return False
+
+    def _normalize_report_dates(self, md: str) -> str:
+        """Normalize 'Stand:' and 'Erstellt am:' dates to current month/year."""
+        try:
+            import re
+            from datetime import datetime
+            month_names = [
+                "Januar", "Februar", "März", "April", "Mai", "Juni",
+                "Juli", "August", "September", "Oktober", "November", "Dezember"
+            ]
+            now = datetime.now()
+            current_m_y = f"{month_names[now.month-1]} {now.year}"
+            # Replace (Stand: <Mon YYYY>) patterns
+            md = re.sub(r"\(Stand:\s*[A-Za-zÄÖÜäöü]+\s+\d{4}\s*\)", f"(Stand: {current_m_y})", md)
+            # Replace '*Erstellt am: dd. mm. yyyy' patterns
+            md = re.sub(r"\*Erstellt am:\s*\d{1,2}\.\s*\d{1,2}\.\s*\d{4}", f"*Erstellt am: {now.day:02d}. {now.month:02d}. {now.year}", md)
+            # If second line contains 'Stand:', enforce current
+            lines = md.splitlines()
+            if len(lines) >= 2 and "Stand:" in lines[1]:
+                lines[1] = re.sub(r"Stand:\s*[A-Za-zÄÖÜäöü]+\s+\d{4}", f"Stand: {current_m_y}", lines[1])
+                md = "\n".join(lines)
+            return md
+        except Exception:
+            return md
