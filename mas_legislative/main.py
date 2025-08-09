@@ -19,6 +19,11 @@ def main():
     parser.add_argument("-o", "--output", default=OUTPUT_REPORT, help="Output Markdown file (default: reports/report.md)")
     parser.add_argument("--prompt", type=str, default="", help="Custom analysis instructions for the AI system")
     parser.add_argument("--pdf", action="store_true", help="Also export a nicely formatted PDF next to the Markdown report")
+    # Evaluation flags
+    parser.add_argument("--eval", action="store_true", help="Run LCGS evaluation after analysis")
+    parser.add_argument("--eval-gold", type=str, default="", help="Path to gold JSON file for LCGS evaluation")
+    parser.add_argument("--eval-pdf", type=str, default="", help="Path to a reference PDF to evaluate against (runs a second analysis and compares findings)")
+    parser.add_argument("--eval-csv", type=str, default="/Users/karsten/MAT/reports/eval_results.csv", help="CSV path to append LCGS results")
     args = parser.parse_args()
 
     # Initialize workflow logging
@@ -99,6 +104,60 @@ def main():
         # Log successful completion
         total_findings = len(final_state.get("findings", []))
         logger.log_workflow_complete(total_findings, args.output)
+
+        # Optional LCGS evaluation
+        if args.eval:
+            try:
+                from agents.eval_agent import EvalAgent
+                eval_agent = EvalAgent()
+
+                if args.eval_pdf:
+                    # Run a second analysis to produce findings for the reference PDF
+                    logger.log_agent_start("EVAL", "reference_analysis", {
+                        "reference_pdf": args.eval_pdf
+                    })
+                    # Globally disable web search during eval runs
+                    try:
+                        from tools.tavily_search import set_web_search_enabled
+                        set_web_search_enabled(False)
+                    except Exception:
+                        pass
+                    ref_workflow = build_faiss_graph()
+                    ref_state = ref_workflow.invoke({
+                        "pdf_path": args.eval_pdf,
+                        "custom_prompt": args.prompt or "",
+                        "skip_report": True  # do not generate a report
+                    })
+                    ref_findings = ref_state.get("findings", [])
+
+                    lcgs_result = eval_agent.run_from_two_sets(
+                        preds_findings=final_state.get("findings", []),
+                        gold_findings=ref_findings,
+                        csv_path=args.eval_csv,
+                        pdf_path=args.pdf_path or "",
+                        report_path=args.output,
+                        gold_pdf_path=args.eval_pdf,
+                    )
+                else:
+                    if not args.eval_gold:
+                        raise ValueError("--eval requires --eval-gold or --eval-pdf")
+                    lcgs_result = eval_agent.run(
+                        final_findings=final_state.get("findings", []),
+                        gold_path=args.eval_gold,
+                        csv_path=args.eval_csv,
+                        pdf_path=args.pdf_path or "",
+                        report_path=args.output,
+                    )
+
+                logger.log_agent_output("EVAL", "lcgs", {"LCGS": lcgs_result.get("LCGS")})
+                print(f"LCGS: {lcgs_result.get('LCGS')} (raw: {lcgs_result.get('LCGS_raw')})")
+            except Exception as eval_err:
+                logger.log_error("EVAL", eval_err, {
+                    "action": "lcgs_evaluation",
+                    "gold_path": args.eval_gold,
+                    "eval_pdf": args.eval_pdf,
+                    "csv_path": args.eval_csv
+                })
         
     except Exception as e:
         logger.log_error("SYSTEM", e, {

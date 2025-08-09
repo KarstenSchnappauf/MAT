@@ -296,6 +296,12 @@ def build_faiss_graph():
         return state
 
     def generate_enhanced_report(state):
+        # Allow skipping report stage for evaluation/reference runs
+        if state.get("skip_report"):
+            logger.log_step_progress(3, 4, "Report generation skipped (evaluation mode)")
+            state.setdefault("report_md", "")
+            return state
+
         logger.log_step_progress(3, 4, "Enhanced report generation with collision dashboard")
         
         # Import dashboard here to avoid circular imports

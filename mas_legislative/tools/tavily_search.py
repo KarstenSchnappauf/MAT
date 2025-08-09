@@ -24,6 +24,21 @@ except ImportError:
         "suggestion": "Install langchain-community for web search capabilities"
     })
 
+DISABLE_WEB_SEARCH = False
+
+
+def set_web_search_enabled(enabled: bool) -> None:
+    """Enable or disable web search. Passing False disables web search."""
+    global DISABLE_WEB_SEARCH
+    DISABLE_WEB_SEARCH = not bool(enabled)
+
+
+def set_web_search_disabled(disabled: bool) -> None:
+    """Explicitly disable (True) or enable (False) web search."""
+    global DISABLE_WEB_SEARCH
+    DISABLE_WEB_SEARCH = bool(disabled)
+
+
 class TavilyLegalSearch:
     """Enhanced Tavily search specifically tailored for legislative analysis"""
     
@@ -57,6 +72,8 @@ class TavilyLegalSearch:
         Returns:
             Dictionary with search results and metadata
         """
+        if DISABLE_WEB_SEARCH:
+            return {"available": False, "results": [], "error": "Web search disabled by configuration"}
         if not self.available:
             return {"available": False, "results": [], "error": "Tavily search not available"}
         
@@ -136,6 +153,8 @@ class TavilyLegalSearch:
         Returns:
             Dictionary with search results
         """
+        if DISABLE_WEB_SEARCH:
+            return {"available": False, "results": [], "error": "Web search disabled by configuration"}
         if not self.available:
             return {"available": False, "results": [], "error": "Tavily search not available"}
         
@@ -333,3 +352,8 @@ def search_current_legal_context(findings: List[Dict], max_searches: int = 3) ->
 def search_legal_topic(topic: str, context: str = "") -> Dict[str, Any]:
     """Convenience function for searching specific legal topics"""
     return tavily_search.search_specific_legal_topic(topic, context)
+
+
+def disable_web_search_temporarily():
+    """Context helper for temporarily disabling web search (not used as context manager to avoid overhead)."""
+    set_web_search_enabled(False)

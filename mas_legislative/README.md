@@ -484,6 +484,120 @@ Note: Provide at least one of `pdf_path` or `--prompt`. Prompt-only mode runs th
 - **FAISS Vector Search**: Direct PDF semantic search eliminates chunk iteration issues
 - **Real-Time Dashboard**: Collision findings presented in executive dashboard format
 
+## 🧪 **Evaluation & Metrics (LCGS)**
+
+### **Ziel**
+Der Evaluationsprozess misst die Qualität der Agentenbefunde anhand des Legal Collision & Gap Score (LCGS). Er ist reproduzierbar, datengetrieben und eignet sich zur Dokumentation in wissenschaftlichen Arbeiten (z. B. Master Thesis).
+
+### **Metriküberblick (LCGS)**
+- **Detection (60%)**: Schwerpunkt auf Erkennung von Kollisionen und Gaps
+  - sF1_collision: F1 aus schwere-gewichteter Präzision/Recall für Kollisionen
+  - sF1_gap: F1 aus schwere-gewichteter Präzision/Recall für Gaps/Vagueness
+- **Doctrine (20%)**:
+  - HC (Hierarchy Consistency): Übereinstimmung der Normenhierarchie
+  - DA (Doctrine Agreement): Übereinstimmung der rechtlichen Doktrin + Remedy-Kompatibilität
+- **Evidence (20%)**:
+  - TR (Traceability): Zitations-/Belegnachweis vorhanden
+  - TV (Temporal Validity): Zeitliche Übereinstimmung (oder explizite Validierung)
+  - CAL (Calibration): Kalibriertheit der Model-Confidence (Brier-basiert)
+- **Penalties**:
+  - SCOPE_penalty (Umfangs-/Scope-Strafe)
+  - HERR_penalty (Hierarchy Errors)
+  - RERR_penalty (Remedy Errors)
+
+Die Metrik ist in `Eval/lcgs.py` implementiert und nutzt einen `Finding`-Datentyp mit Feldern wie `type`, `refs`, `doctrine`, `severity`, `confidence`, `remedy`, `timeframe`, `citations`, `hierarchy` u. a.
+
+### **Workflow der Evaluation**
+1. Die Hauptanalyse erzeugt Befunde (`final_state["findings"]`) und schreibt den Report (Markdown, optional PDF) in `reports/`.
+2. Bei aktivierter Evaluation wird LCGS berechnet und in einer CSV geloggt.
+3. Zwei Modi werden unterstützt:
+   - **Gold-JSON**: Vergleich gegen eine kuratierte Gold-JSON.
+   - **PDF-vs-PDF**: Vergleich der Befunde zweier Analyseläufe (zweites PDF dient als Referenz). Der Referenzlauf wird ohne Report und ohne Websuche ausgeführt.
+
+### **CLI-Nutzung**
+- Report + Evaluation gegen Gold-JSON:
+```bash
+python -m mas_legislative.main \
+  "/PATH/TO/document.pdf" \
+  --prompt "Analyse-Schwerpunkt …" \
+  -o my_report.md \
+  --eval \
+  --eval-gold "/PATH/TO/gold.json" \
+  --eval-csv "/Users/karsten/MAT/reports/eval_results.csv" \
+  --pdf
+```
+
+- Report + PDF-vs-PDF Evaluation (ohne Websuche im Referenzlauf, kein zweiter Report):
+```bash
+python -m mas_legislative.main \
+  "/PATH/TO/document.pdf" \
+  --prompt "Vergleich mit Referenzdokument …" \
+  -o my_report.md \
+  --eval \
+  --eval-pdf "/PATH/TO/reference.pdf" \
+  --eval-csv "/Users/karsten/MAT/reports/eval_results.csv"
+```
+
+Hinweise:
+- Standard-Output-Ordner ist `reports/`. Ein relativer `-o`-Pfad wird dorthin geschrieben.
+- Der zweite (Referenz-)Lauf setzt intern `skip_report=true` und deaktiviert die Websuche vollständig; es werden nur Befunde ermittelt.
+
+### **CSV-Ausgabe (Standard: `reports/eval_results.csv`)**
+Jeder Lauf hängt genau eine Zeile an (Header wird bei Bedarf erzeugt):
+- timestamp, pdf_path, report_path, gold_path
+- LCGS, LCGS_raw, SCOPE_penalty, HERR_penalty, RERR_penalty
+- sub_sP_collision, sub_sR_collision, sub_sF1_collision
+- sub_sP_gap, sub_sR_gap, sub_sF1_gap
+- sub_HC, sub_DA, sub_TR, sub_TV, sub_CAL
+
+Beispiel:
+```csv
+timestamp,pdf_path,report_path,gold_path,LCGS,LCGS_raw,SCOPE_penalty,HERR_penalty,RERR_penalty,sub_sP_collision,sub_sR_collision,sub_sF1_collision,sub_sP_gap,sub_sR_gap,sub_sF1_gap,sub_HC,sub_DA,sub_TR,sub_TV,sub_CAL
+2025-08-09T17:12:35,/…/document.pdf,/…/my_report.md,/…/reference.pdf,79.06,82.06,0,0,3,1.0,1.0,1.0,0.8,1.0,0.889,1.0,0.8,0.0,0.0,0.739
+```
+
+### **Gold-JSON Format (kurzer Überblick)**
+Einträge entsprechen `Eval/lcgs.py::Finding` (alle Felder optional mit sinnvollen Defaults):
+```json
+{
+  "id": "G1",
+  "type": "collision|gap|vagueness",
+  "refs": ["GG Art. 10", "BKAG §20"],
+  "doctrine": ["lex superior", "lex specialis"],
+  "severity": "critical|major|minor",
+  "confidence": 0.9,
+  "remedy": "amend|narrow-interpret|…",
+  "timeframe": "2020-2025",
+  "citations": ["BVerfG 1 BvR …"],
+  "hierarchy": "gg_supremacy|eu_primacy|",
+  "temporal_valid": true,
+  "scope_penalty": 0,
+  "meta": {"notes": "…"}
+}
+```
+Nutze `Eval/example_gold.json` als Vorlage.
+
+### **Abbildung MAS → LCGS (Mapping)**
+- type: `collision` falls `collision_data` vorhanden, sonst `gap`
+- severity: Map von MAS (`critical|high|medium|low|info|error`) → LCGS (`critical|major|minor`)
+- refs: aus `norm_refs[].full_citation|law_name`
+- doctrine: aus `collision_data.applicable_principles`
+- remedy: aus `collision_data.resolution_strategy` oder `details.remedy`
+- hierarchy: heuristisch aus Referenzen/Collision-Typ (`gg_supremacy`, `eu_primacy`, …)
+- citations: aus `details.citations`, `web_research_results[].citation` (falls vorhanden); ansonsten Fallback auf `refs`
+- timeframe, scope_penalty: aus `details.*` (falls vorhanden)
+
+### **Methodische Qualität & Reproduzierbarkeit**
+- Keine Websuche im Referenzlauf (PDF-vs-PDF): Der Vergleich basiert ausschließlich auf Agentenbefunden beider Dokumente.
+- Reproduzierbarkeit: CSV-Logs enthalten Zeitstempel, Eingabepfade und Kennzahlen.
+- Nachvollziehbarkeit: Submetriken (Detection/Doctrine/Evidence) getrennt ausgewiesen; Penalties transparent.
+- Versionierung: Empfohlen, zusätzlich Modellversionen/Commit-Hash im CSV zu ergänzen (kann projektseitig erweitert werden).
+
+### **Grenzen & Hinweise**
+- Gold-JSON-Qualität bestimmt Evaluationsaussagekraft; kuratiere sorgfältig (z. B. aus Urteilstexten).
+- Mapping-Heuristiken (z. B. Hierarchie) können je nach Korpus variieren; bei Bedarf anpassen.
+- LCGS gewichtet Schweregrade; stelle konsistente Severity-Labels sicher.
+
 ## 🔧 **Installation & Configuration**
 
 ### **Prerequisites**
