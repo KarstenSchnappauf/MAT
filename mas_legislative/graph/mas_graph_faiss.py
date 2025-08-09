@@ -53,23 +53,32 @@ def build_faiss_graph():
     explainer = ExplainerAgent()
 
     def preprocess_and_load_faiss(state):
-        logger.log_step_progress(1, 4, "Enhanced document preprocessing - PDF to FAISS vector store")
-        
-        logger.log_agent_start("SYSTEM", "faiss_preprocessing", {
-            "pdf_path": state["pdf_path"],
-            "task": "Load PDF into FAISS vector store for direct semantic search",
-            "architecture": "FAISS-based (eliminates chunk iteration)"
-        })
-        
-        pdf_path = state["pdf_path"]
-        
-        # Load PDF content
-        logger.log_agent_progress("SYSTEM", "Loading PDF document")
-        text = load_pdf(pdf_path)
-        
-        # Load PDF into FAISS vector store with persistence
-        logger.log_agent_progress("SYSTEM", "Creating persistent FAISS vector store for semantic search")
-        faiss_success = load_pdf_to_faiss(text, pdf_path)
+        logger.log_step_progress(1, 4, "Enhanced document preprocessing - PDF to FAISS vector store or prompt-only init")
+
+        pdf_path = state.get("pdf_path")
+
+        if pdf_path:
+            logger.log_agent_start("SYSTEM", "faiss_preprocessing", {
+                "pdf_path": pdf_path,
+                "task": "Load PDF into FAISS vector store for direct semantic search",
+                "architecture": "FAISS-based (eliminates chunk iteration)"
+            })
+
+            # Load PDF content
+            logger.log_agent_progress("SYSTEM", "Loading PDF document")
+            text = load_pdf(pdf_path)
+
+            # Load PDF into FAISS vector store with persistence
+            logger.log_agent_progress("SYSTEM", "Creating persistent FAISS vector store for semantic search")
+            faiss_success = load_pdf_to_faiss(text, pdf_path)
+        else:
+            # Prompt-only mode: no PDF, no FAISS loading
+            logger.log_agent_start("SYSTEM", "prompt_only_init", {
+                "task": "Initialize prompt-only analysis without PDF",
+                "architecture": "Qdrant retrieval + agents + dashboard"
+            })
+            text = ""  # no PDF text
+            faiss_success = False
         
         # Verify FAISS is actually loaded and persistent
         if faiss_success:
@@ -80,7 +89,7 @@ def build_faiss_graph():
             # Double-check with is_faiss_loaded for reliability
             faiss_success = is_faiss_loaded()
         
-        if not faiss_success:
+        if pdf_path and not faiss_success:
             faiss_status = get_faiss_status()
             logger.log_error("SYSTEM", Exception("FAISS loading failed"), {
                 "fallback": "proceeding_without_faiss",
@@ -94,7 +103,9 @@ def build_faiss_graph():
         
         # Enhanced planning with document preview and custom prompt
         custom_prompt = state.get("custom_prompt", "")
-        base_task = "Analyse Gesetzesentwurf auf Verfassungs- und EU-Rechtskonformität mit direkter PDF-Suche"
+        base_task = "Analyse Gesetzesentwurf auf Verfassungs- und EU-Rechtskonformität"
+        if pdf_path:
+            base_task += " mit direkter PDF-Suche"
         
         if custom_prompt:
             enhanced_task = f"{base_task}\n\nSpezifische Benutzeranweisungen: {custom_prompt}"

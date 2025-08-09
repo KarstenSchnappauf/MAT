@@ -9,16 +9,24 @@ from config import OUTPUT_REPORT
 from utils.logger import logger
 
 def main():
-    parser = argparse.ArgumentParser(description="Run Legislative MAS")
-    parser.add_argument("pdf_path", help="Path to draft bill PDF")
+    parser = argparse.ArgumentParser(description="Run Legislative MAS (PDF or prompt-only)")
+    parser.add_argument("pdf_path", nargs="?", default=None, help="Path to draft bill PDF (optional if --prompt is provided)")
     parser.add_argument("-o", "--output", default=OUTPUT_REPORT, help="Output Markdown file")
     parser.add_argument("--prompt", type=str, default="", help="Custom analysis instructions for the AI system")
     args = parser.parse_args()
 
     # Initialize workflow logging
-    logger.log_workflow_start(args.pdf_path, args.output)
+    logger.log_workflow_start(args.pdf_path or "(prompt-only)", args.output)
 
-    if not os.path.exists(args.pdf_path):
+    # Require at least a PDF or a prompt
+    if not args.pdf_path and not args.prompt:
+        logger.log_error("SYSTEM", ValueError("Either a PDF path or --prompt must be provided"), {
+            "working_directory": os.getcwd()
+        })
+        print("Usage error: provide a PDF path or --prompt for prompt-only analysis")
+        sys.exit(2)
+
+    if args.pdf_path and not os.path.exists(args.pdf_path):
         logger.log_error("SYSTEM", FileNotFoundError(f"PDF not found: {args.pdf_path}"), {
             "pdf_path": args.pdf_path,
             "working_directory": os.getcwd()
@@ -50,8 +58,10 @@ def main():
             "custom_prompt_preview": args.prompt[:100] + "..." if len(args.prompt) > 100 else args.prompt
         })
         
-        # Prepare initial state with custom prompt
-        initial_state = {"pdf_path": args.pdf_path}
+        # Prepare initial state supporting prompt-only
+        initial_state = {}
+        if args.pdf_path:
+            initial_state["pdf_path"] = args.pdf_path
         if args.prompt:
             initial_state["custom_prompt"] = args.prompt
             logger.log_agent_progress("SYSTEM", "Custom prompt integration", 

@@ -287,20 +287,45 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
             return {"delegation_issues_detected": False, "error": "JSON parsing failed"}
     
     def _clean_json_response(self, raw_response: str) -> str:
-        """🔧 Clean JSON response by removing markdown code blocks"""
-        # Remove ```json and ``` markers
+        """🔧 Clean/normalize JSON-like response to valid JSON.
+
+        Handles common LLM outputs:
+        - Removes markdown fences
+        - Converts single-quoted keys/strings to double quotes
+        - Normalizes booleans/None
+        - Removes trailing commas
+        """
         cleaned = raw_response.strip()
-        
-        # Remove opening ```json
+
+        # Remove markdown code fences
         if cleaned.startswith("```json"):
             cleaned = cleaned[7:].strip()
         elif cleaned.startswith("```"):
             cleaned = cleaned[3:].strip()
-        
-        # Remove closing ```
         if cleaned.endswith("```"):
             cleaned = cleaned[:-3].strip()
-        
+
+        # Attempt light normalization only if it still looks non-JSON
+        # Import locally to avoid global dependency
+        import re
+
+        # Replace Windows-style newlines and weird spacing
+        cleaned = cleaned.replace('\r\n', '\n')
+
+        # Remove trailing commas before closing braces/brackets
+        cleaned = re.sub(r",\s*([}\]])", r"\1", cleaned)
+
+        # Normalize Python booleans/None to JSON
+        cleaned = re.sub(r"\bTrue\b", "true", cleaned)
+        cleaned = re.sub(r"\bFalse\b", "false", cleaned)
+        cleaned = re.sub(r"\bNone\b", "null", cleaned)
+
+        # Heuristic: convert single-quoted keys to double-quoted keys
+        cleaned = re.sub(r"([\{,\[]\s*)'([^'\n\r]+?)'\s*:", r'\1"\2":', cleaned)
+
+        # Heuristic: convert single-quoted string values to double-quoted values
+        cleaned = re.sub(r":\s*'([^'\n\r]*?)'", r': "\1"', cleaned)
+
         return cleaned
     
     def _conduct_bverfg_research(self, delegation_data: Dict[str, Any]) -> List[Dict[str, Any]]:

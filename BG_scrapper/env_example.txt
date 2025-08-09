@@ -1,7 +1,0 @@
-# OpenAI API Configuration
-# Get your API key from: https://platform.openai.com/api-keys
-OPENAI_API_KEY=your-openai-api-key-here
-
-# Qdrant Configuration (optional - defaults to localhost:6333)
-# QDRANT_HOST=localhost
-# QDRANT_PORT=6333 

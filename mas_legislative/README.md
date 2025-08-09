@@ -19,13 +19,22 @@ A state-of-the-art AI-powered system for comprehensive legal draft analysis feat
 conda activate mat
 pip install -r requirements_mat.txt
 
-# 2. Basic Legislative Analysis
+# 2. Basic Legislative Analysis (PDF)
 python main.py legislation.pdf
+
+# 2b. Prompt-only Analysis (no PDF required)
+python main.py --prompt "Analyze constitutional compliance and EU deviations" \
+  -o prompt_only_report.md
 
 # 3. NIS2 Directive Compliance Analysis (Example)
 python main.py "/path/to/nis2-regierungsentwurf_2025.pdf" \
   --prompt "What are the deviations of the NIS2 government draft 2025 from Directive (EU) 2022/2555?" \
   -o "nis2_analysis.md"
+
+# 3b. NIS2 Prompt-only (no PDF)
+python main.py \
+  --prompt "What are the deviations of the NIS2 government draft 2025 from Directive (EU) 2022/2555?" \
+  -o "nis2_prompt_only.md"
 
 # 4. Constitutional Review with Collision Detection
 python main.py constitutional_law.pdf \
@@ -421,6 +430,10 @@ python main.py document.pdf -o custom_analysis.md
 
 # Focused analysis with custom instructions
 python main.py document.pdf --prompt "Focus on constitutional compliance and fundamental rights"
+
+# Prompt-only analysis (no PDF)
+python main.py --prompt "Focus on constitutional compliance and fundamental rights" \
+  -o prompt_only.md
 ```
 
 ### **Analysis Examples**
@@ -457,9 +470,11 @@ python main.py digital_markets_act.pdf \
 
 | Parameter | Description | Example |
 |-----------|-------------|---------|
-| `pdf_path` | Path to the PDF document to analyze | `./legislation.pdf` |
+| `pdf_path` | Path to the PDF document to analyze (optional if `--prompt` is provided) | `./legislation.pdf` |
 | `-o`, `--output` | Custom output file path | `-o report.md` |
 | `--prompt` | Specific analysis instructions | `--prompt "Focus on EU law compliance"` |
+
+Note: Provide at least one of `pdf_path` or `--prompt`. Prompt-only mode runs the full multi-agent analysis using Qdrant collections and web enhancement without loading a PDF.
 
 ### **Features Integration**
 
