@@ -154,32 +154,7 @@ def convert_mas_findings_to_lcgs(preds: List[Any]) -> List[Any]:
     return out
 
 
-def load_gold_findings(path: str) -> List[Any]:
-    """Load gold findings JSON and convert to lcgs.Finding dataclasses."""
-    lcgs = _load_lcgs_module()
-    with open(path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    if not isinstance(data, list):
-        raise ValueError("Gold file must be a JSON array of findings")
-    results: List[Any] = []
-    for i, g in enumerate(data):
-        if not isinstance(g, dict):
-            continue
-        # Filter to lcgs.Finding fields
-        allowed = {
-            "id", "type", "refs", "doctrine", "severity", "confidence", "remedy",
-            "timeframe", "citations", "hierarchy", "temporal_valid", "scope_penalty", "meta"
-        }
-        g_filtered = {k: v for k, v in g.items() if k in allowed}
-        # Defaults
-        g_filtered.setdefault("id", f"G{i+1}")
-        g_filtered.setdefault("refs", [])
-        g_filtered.setdefault("doctrine", [])
-        g_filtered.setdefault("citations", [])
-        g_filtered.setdefault("confidence", 0.9)
-        g_filtered.setdefault("meta", {})
-        results.append(lcgs.Finding(**g_filtered))
-    return results
+
 
 
 def compute_lcgs_from_findings(preds: List[Any], golds: List[Any]) -> Dict[str, Any]:
@@ -221,20 +196,7 @@ def append_result_to_csv(csv_path: str, result: Dict[str, Any], meta: Dict[str, 
         writer.writerow(flat)
 
 
-def run_lcgs_evaluation(final_findings: List[Any], gold_path: str, csv_path: str, pdf_path: str, report_path: str) -> Dict[str, Any]:
-    preds = convert_mas_findings_to_lcgs(final_findings)
-    golds = load_gold_findings(gold_path)
-    result = compute_lcgs_from_findings(preds, golds)
 
-    from datetime import datetime
-    meta = {
-        "timestamp": datetime.now().isoformat(timespec="seconds"),
-        "pdf_path": pdf_path,
-        "report_path": report_path,
-        "gold_path": gold_path,
-    }
-    append_result_to_csv(csv_path, result, meta)
-    return result
 
 
 def run_lcgs_evaluation_from_two_sets(preds_findings: List[Any], gold_findings: List[Any], csv_path: str,

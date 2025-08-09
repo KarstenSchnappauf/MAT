@@ -487,47 +487,84 @@ Note: Provide at least one of `pdf_path` or `--prompt`. Prompt-only mode runs th
 ## 🧪 **Evaluation & Metrics (LCGS)**
 
 ### **Ziel**
-Der Evaluationsprozess misst die Qualität der Agentenbefunde anhand des Legal Collision & Gap Score (LCGS). Er ist reproduzierbar, datengetrieben und eignet sich zur Dokumentation in wissenschaftlichen Arbeiten (z. B. Master Thesis).
+Der Evaluationsprozess misst die Qualität der Agentenbefunde anhand des Legal Collision & Gap Score (LCGS) durch PDF-vs-PDF Vergleich. Er ist reproduzierbar, datengetrieben und eignet sich zur Dokumentation in wissenschaftlichen Arbeiten (z. B. Master Thesis).
 
-### **Metriküberblick (LCGS)**
-- **Detection (60%)**: Schwerpunkt auf Erkennung von Kollisionen und Gaps
-  - sF1_collision: F1 aus schwere-gewichteter Präzision/Recall für Kollisionen
-  - sF1_gap: F1 aus schwere-gewichteter Präzision/Recall für Gaps/Vagueness
-- **Doctrine (20%)**:
-  - HC (Hierarchy Consistency): Übereinstimmung der Normenhierarchie
-  - DA (Doctrine Agreement): Übereinstimmung der rechtlichen Doktrin + Remedy-Kompatibilität
-- **Evidence (20%)**:
-  - TR (Traceability): Zitations-/Belegnachweis vorhanden
-  - TV (Temporal Validity): Zeitliche Übereinstimmung (oder explizite Validierung)
-  - CAL (Calibration): Kalibriertheit der Model-Confidence (Brier-basiert)
-- **Penalties**:
-  - SCOPE_penalty (Umfangs-/Scope-Strafe)
-  - HERR_penalty (Hierarchy Errors)
-  - RERR_penalty (Remedy Errors)
+### **Metriküberblick (LCGS) - Detaillierte Begründung**
 
-Die Metrik ist in `Eval/lcgs.py` implementiert und nutzt einen `Finding`-Datentyp mit Feldern wie `type`, `refs`, `doctrine`, `severity`, `confidence`, `remedy`, `timeframe`, `citations`, `hierarchy` u. a.
+Die LCGS-Metrik wurde speziell für die Evaluation rechtlicher Multi-Agenten-Systeme entwickelt und gewichtet drei Kernbereiche rechtlicher Analyse:
+
+#### **Detection (60% Gewichtung) - Hauptfokus auf Problemerkennung**
+**Begründung**: Die primäre Aufgabe eines legislativen Analysesystems ist die zuverlässige Erkennung von Rechtskollisionen und normativen Lücken. Diese Komponente erhält das höchste Gewicht, da unentdeckte Konflikte schwerwiegende rechtliche Konsequenzen haben können.
+
+- **sF1_collision (30%)**: F1-Score aus schwere-gewichteter Präzision/Recall für Kollisionen
+  - *Begründung*: Kritische und schwere Kollisionen werden höher gewichtet als geringfügige
+  - *Messung*: Jaccard-Ähnlichkeit zwischen Normverweisen (≥0.7) + Doktrinübereinstimmung (≥0.5)
+  - *Beispiel*: EU-Richtlinie vs. deutsches Gesetz = vertikale Kollision (critical → Gewicht 3.0)
+
+- **sF1_gap (30%)**: F1-Score aus schwere-gewichteter Präzision/Recall für Gaps/Vagueness
+  - *Begründung*: Normative Lücken und unklare Formulierungen sind gleichwertig problematisch
+  - *Messung*: Ähnliche Gewichtung wie Kollisionen, aber für Typ "gap"/"vagueness"
+  - *Beispiel*: Fehlende Implementierungsbestimmung einer EU-Richtlinie = Gap (major → Gewicht 2.0)
+
+#### **Doctrine (20% Gewichtung) - Rechtsdogmatische Korrektheit**
+**Begründung**: Korrekte rechtliche Einordnung und Lösungsansätze sind entscheidend für die praktische Anwendbarkeit der Analyse.
+
+- **HC - Hierarchy Consistency (10%)**: Übereinstimmung der Normenhierarchie
+  - *Begründung*: Fehleinschätzung der Normenrangfolge führt zu falschen Lösungsstrategien
+  - *Messung*: Binär (0/1) - stimmt die erkannte Hierarchie (gg_supremacy, eu_primacy) überein?
+  - *Beispiel*: Grundgesetz > Bundesgesetz korrekt erkannt = HC = 1.0
+
+- **DA - Doctrine Agreement (10%)**: Rechtliche Doktrin + Remedy-Kompatibilität
+  - *Begründung*: Korrekte Anwendung rechtlicher Prinzipien (lex superior, lex specialis, lex posterior)
+  - *Messung*: Doktrinübereinstimmung (≥0.5) + kompatible Lösungsstrategien
+  - *Beispiel*: "lex superior" korrekt angewandt + "amend" als Remedy = DA = 1.0
+
+#### **Evidence (20% Gewichtung) - Wissenschaftliche Nachvollziehbarkeit**
+**Begründung**: Rechtliche Analyse muss durch Quellen belegt und nachvollziehbar sein für professionelle Anwendung.
+
+- **TR - Traceability (5%)**: Zitations-/Belegnachweis vorhanden
+  - *Begründung*: Ohne Quellenangaben ist rechtliche Analyse wertlos
+  - *Messung*: Binär - sind Zitate/Belege vorhanden? (len(citations) > 0)
+  - *Beispiel*: "BVerfG 1 BvR 966/09" als Zitat = TR = 1.0
+
+- **TV - Temporal Validity (5%)**: Zeitliche Übereinstimmung
+  - *Begründung*: Zeitliche Gültigkeit von Normen ist entscheidend (lex posterior)
+  - *Messung*: Explizite Validierung oder Zeitrahmen-Übereinstimmung
+  - *Beispiel*: Implementierungsfrist "bis 2025" korrekt erkannt = TV = 1.0
+
+- **CAL - Calibration (10%)**: Kalibriertheit der Model-Confidence (Brier-basiert)
+  - *Begründung*: Selbsteinschätzung des Systems muss mit tatsächlicher Performance korrelieren
+  - *Messung*: 1.0 - Brier Score (niedrigere Brier = bessere Kalibrierung)
+  - *Beispiel*: Confidence 0.8 bei korrekt erkannter Kollision = gute Kalibrierung
+
+#### **Penalties - Qualitätsabzüge**
+**Begründung**: Systematische Fehler müssen stärker bestraft werden als zufällige Abweichungen.
+
+- **SCOPE_penalty**: Übermäßig breite oder irrelevante Analyse (max. 15 Punkte)
+- **HERR_penalty**: Hierarchiefehler (5 Punkte pro Fehler) - besonders kritisch
+- **RERR_penalty**: Remedy-Inkompatibilität (3 Punkte pro Fehler)
+
+### **Scoring-Formel**
+```
+LCGS_raw = 100 × (0.6 × Detection + 0.2 × Doctrine + 0.2 × Evidence)
+LCGS = max(0, min(100, LCGS_raw - SCOPE - HERR - RERR))
+```
+
+**Interpretation**: 
+- 90-100: Exzellente rechtliche Analyse, professionell verwendbar
+- 75-89: Gute Analyse mit geringfügigen Mängeln  
+- 60-74: Akzeptable Basis, erfordert Nachbearbeitung
+- <60: Unzureichende Qualität, erhebliche Überarbeitung nötig
 
 ### **Workflow der Evaluation**
 1. Die Hauptanalyse erzeugt Befunde (`final_state["findings"]`) und schreibt den Report (Markdown, optional PDF) in `reports/`.
-2. Bei aktivierter Evaluation wird LCGS berechnet und in einer CSV geloggt.
-3. Zwei Modi werden unterstützt:
-   - **Gold-JSON**: Vergleich gegen eine kuratierte Gold-JSON.
-   - **PDF-vs-PDF**: Vergleich der Befunde zweier Analyseläufe (zweites PDF dient als Referenz). Der Referenzlauf wird ohne Report und ohne Websuche ausgeführt.
+2. Bei aktivierter Evaluation (`--eval --eval-pdf`) wird eine Referenzanalyse des zweiten PDFs durchgeführt.
+3. **PDF-vs-PDF Evaluation**: Vergleich der Befunde beider Analyseläufe. Der Referenzlauf wird ohne Report und ohne Websuche ausgeführt (nur Findings-Extraktion).
+4. LCGS-Berechnung und Logging in CSV.
 
 ### **CLI-Nutzung**
-- Report + Evaluation gegen Gold-JSON:
-```bash
-python -m mas_legislative.main \
-  "/PATH/TO/document.pdf" \
-  --prompt "Analyse-Schwerpunkt …" \
-  -o my_report.md \
-  --eval \
-  --eval-gold "/PATH/TO/gold.json" \
-  --eval-csv "/Users/karsten/MAT/reports/eval_results.csv" \
-  --pdf
-```
 
-- Report + PDF-vs-PDF Evaluation (ohne Websuche im Referenzlauf, kein zweiter Report):
+**Report + PDF-vs-PDF Evaluation** (ohne Websuche im Referenzlauf, kein zweiter Report):
 ```bash
 python -m mas_legislative.main \
   "/PATH/TO/document.pdf" \
@@ -535,16 +572,29 @@ python -m mas_legislative.main \
   -o my_report.md \
   --eval \
   --eval-pdf "/PATH/TO/reference.pdf" \
+  --eval-csv "/Users/karsten/MAT/reports/eval_results.csv" \
+  --pdf
+```
+
+**Praxisbeispiel** (BKAG-Gesetz vs. BVerfG-Urteil):
+```bash
+python -m mas_legislative.main \
+  "/Users/karsten/MAT_Testing/BKAG_Gesetz_2018.pdf" \
+  --prompt "Vergleiche BKAG 2018 mit BVerfG-Urteil 2016 auf Kollisionen" \
+  -o bka_analyse.md \
+  --eval \
+  --eval-pdf "/Users/karsten/MAT_Testing/BVerfG_BKAG_2016_Urteil.pdf" \
   --eval-csv "/Users/karsten/MAT/reports/eval_results.csv"
 ```
 
 Hinweise:
 - Standard-Output-Ordner ist `reports/`. Ein relativer `-o`-Pfad wird dorthin geschrieben.
 - Der zweite (Referenz-)Lauf setzt intern `skip_report=true` und deaktiviert die Websuche vollständig; es werden nur Befunde ermittelt.
+- Evaluation erfordert sowohl `--eval` als auch `--eval-pdf`.
 
 ### **CSV-Ausgabe (Standard: `reports/eval_results.csv`)**
 Jeder Lauf hängt genau eine Zeile an (Header wird bei Bedarf erzeugt):
-- timestamp, pdf_path, report_path, gold_path
+- timestamp, pdf_path, report_path, gold_path (hier: Referenz-PDF-Pfad)
 - LCGS, LCGS_raw, SCOPE_penalty, HERR_penalty, RERR_penalty
 - sub_sP_collision, sub_sR_collision, sub_sF1_collision
 - sub_sP_gap, sub_sR_gap, sub_sF1_gap
@@ -556,26 +606,7 @@ timestamp,pdf_path,report_path,gold_path,LCGS,LCGS_raw,SCOPE_penalty,HERR_penalt
 2025-08-09T17:12:35,/…/document.pdf,/…/my_report.md,/…/reference.pdf,79.06,82.06,0,0,3,1.0,1.0,1.0,0.8,1.0,0.889,1.0,0.8,0.0,0.0,0.739
 ```
 
-### **Gold-JSON Format (kurzer Überblick)**
-Einträge entsprechen `Eval/lcgs.py::Finding` (alle Felder optional mit sinnvollen Defaults):
-```json
-{
-  "id": "G1",
-  "type": "collision|gap|vagueness",
-  "refs": ["GG Art. 10", "BKAG §20"],
-  "doctrine": ["lex superior", "lex specialis"],
-  "severity": "critical|major|minor",
-  "confidence": 0.9,
-  "remedy": "amend|narrow-interpret|…",
-  "timeframe": "2020-2025",
-  "citations": ["BVerfG 1 BvR …"],
-  "hierarchy": "gg_supremacy|eu_primacy|",
-  "temporal_valid": true,
-  "scope_penalty": 0,
-  "meta": {"notes": "…"}
-}
-```
-Nutze `Eval/example_gold.json` als Vorlage.
+
 
 ### **Abbildung MAS → LCGS (Mapping)**
 - type: `collision` falls `collision_data` vorhanden, sonst `gap`
@@ -588,15 +619,15 @@ Nutze `Eval/example_gold.json` als Vorlage.
 - timeframe, scope_penalty: aus `details.*` (falls vorhanden)
 
 ### **Methodische Qualität & Reproduzierbarkeit**
-- Keine Websuche im Referenzlauf (PDF-vs-PDF): Der Vergleich basiert ausschließlich auf Agentenbefunden beider Dokumente.
+- **Kontrollierte Vergleichsbedingungen**: Keine Websuche im Referenzlauf; der Vergleich basiert ausschließlich auf Agentenbefunden beider Dokumente.
 - Reproduzierbarkeit: CSV-Logs enthalten Zeitstempel, Eingabepfade und Kennzahlen.
 - Nachvollziehbarkeit: Submetriken (Detection/Doctrine/Evidence) getrennt ausgewiesen; Penalties transparent.
-- Versionierung: Empfohlen, zusätzlich Modellversionen/Commit-Hash im CSV zu ergänzen (kann projektseitig erweitert werden).
 
 ### **Grenzen & Hinweise**
-- Gold-JSON-Qualität bestimmt Evaluationsaussagekraft; kuratiere sorgfältig (z. B. aus Urteilstexten).
+- **Referenz-PDF-Qualität**: Die Aussagekraft der Evaluation hängt von der Qualität des Referenzdokuments ab (z. B. höchstrichterliche Urteile als Goldstandard).
 - Mapping-Heuristiken (z. B. Hierarchie) können je nach Korpus variieren; bei Bedarf anpassen.
 - LCGS gewichtet Schweregrade; stelle konsistente Severity-Labels sicher.
+- **Master Thesis Empfehlung**: Dokumentiere Referenzdokument-Auswahl und führe multiple Evaluationen mit verschiedenen Referenzen durch für robuste Ergebnisse.
 
 ## 🔧 **Installation & Configuration**
 

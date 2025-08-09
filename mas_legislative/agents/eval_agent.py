@@ -12,15 +12,7 @@ class EvalAgent(BaseAgent):
         self.system_prompt = "LCGS Evaluation Agent"
         self.model_name = "eval-local"
 
-    def run(self, final_findings: List[Any], gold_path: str, csv_path: str, pdf_path: str, report_path: str) -> Dict[str, Any]:
-        result = eval_lcgs.run_lcgs_evaluation(
-            final_findings=final_findings,
-            gold_path=gold_path,
-            csv_path=csv_path,
-            pdf_path=pdf_path,
-            report_path=report_path,
-        )
-        return result
+
 
     def run_from_two_sets(self, preds_findings: List[Any], gold_findings: List[Any], csv_path: str,
                            pdf_path: str, report_path: str, gold_pdf_path: str) -> Dict[str, Any]:
