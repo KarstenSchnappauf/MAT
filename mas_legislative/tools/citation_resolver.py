@@ -1,20 +1,24 @@
 import re
 from typing import List, Dict, Any
+import itertools
 
 
 PINPOINT_PATTERNS = [
     # Articles / Grundgesetz
-    r"Art\.\s*\d+[a-zA-Z]*\s*(GG|Grundgesetz)",
+    r"Art\.?\s*\d+[a-zA-Z]*\s*(GG|Grundgesetz)",
     r"Artikel\s*\d+[a-zA-Z]*\s*(GG|Grundgesetz)",
-    # Paragraphs
-    r"§{1,2}\s*\d+[a-zA-Z]*[k|l|a-z]?\s*[a-zA-Z]*",
+    r"(GG|Grundgesetz)\s*Art\.?\s*\d+[a-zA-Z]*",
+    # Paragraphs (incl. letters, hyphens, and optional Abs./Satz)
+    r"§{1,2}\s*\d+[a-zA-Z\-]*\s*(Abs\.?\s*\d+)?(\s*Satz\s*\d+)?",
+    r"[A-ZÄÖÜ]{2,}[A-Z0-9\-]{0,}\s*§\s*\d+[a-zA-Z\-]*",  # e.g., BGB § 823, BKAG § 20k
     # Absätze / Sätze / Randnummern
     r"Abs\.?\s*\d+",
     r"S\.\s*\d+|Satz\s*\d+",
     r"Rn\.?\s*\d+",
     # EU norms
-    r"Art\.\s*\d+[a-zA-Z]*\s*(AEUV|TFEU|CFR)",
+    r"Art\.?\s*\d+[a-zA-Z]*\s*(AEUV|TFEU|CFR)",
     r"(VO|Verordnung|RL|Richtlinie)\s*\(EU\)[^)\s]*\s*\d{4}/\d+",
+    r"(Directive|Regulation)\s*\(EU\)\s*\d{4}/\d+\s*Art\.?\s*\d+[a-zA-Z]*",
     # Court identifiers (simple heuristics)
     r"ECLI:[A-Z]{2,}:[A-Z]{2,}:\d{4}:\w+",
     r"(BVerfG|BGH|BVerwG|EuGH)\,?\s*(Urt\.|Urteil|Beschl\.|Beschluss).*?Az\.?\s*[A-Za-z0-9\s./-]+",

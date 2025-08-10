@@ -127,6 +127,9 @@ def convert_mas_findings_to_lcgs(preds: List[Any]) -> List[Any]:
     out: List[Any] = []
     for idx, f in enumerate(preds):
         f_dict = _to_dict(f)
+        # Exclude policy notes from LCGS scoring
+        if (f_dict.get("type") or "").lower() == "note" or f_dict.get("details", {}).get("policy_note"):
+            continue
         refs = _extract_refs(f_dict)
         doctrine = _extract_doctrine(f_dict)
         severity = _map_severity(f_dict)
@@ -196,6 +199,10 @@ def append_result_to_csv(csv_path: str, result: Dict[str, Any], meta: Dict[str, 
     sub = result.get("submetrics", {}) or {}
     for k, v in sub.items():
         flat[f"sub_{k}"] = v
+    # diagnostics (optional): counts from meta
+    if "diagnostics" in meta:
+        for k, v in (meta.get("diagnostics") or {}).items():
+            flat[f"diag_{k}"] = v
     # Log ablation flags and config/version hash if available
     conf = meta.get("config", {}) or {}
     ablation = meta.get("ablation", {}) or {}
@@ -224,6 +231,21 @@ def run_lcgs_evaluation_from_two_sets(preds_findings: List[Any], gold_findings: 
     # Freeze & Seeds: basic determinism
     random.seed(42)
     np.random.seed(42)
+    # Collect diagnostics: validated vs. notes
+    def _counts(lst):
+        total = len(lst)
+        notes = sum(1 for x in lst if ((getattr(x, "type", "") or _to_dict(x).get("type", "")).lower()=="note" or _to_dict(x).get("details", {}).get("policy_note")))
+        return {"total": total, "notes": notes, "notes_ratio": (notes/total if total else 0.0)}
+
+    diag = {
+        "pred_total": _counts(preds_findings)["total"],
+        "pred_notes": _counts(preds_findings)["notes"],
+        "pred_notes_ratio": _counts(preds_findings)["notes_ratio"],
+        "gold_total": _counts(gold_findings)["total"],
+        "gold_notes": _counts(gold_findings)["notes"],
+        "gold_notes_ratio": _counts(gold_findings)["notes_ratio"],
+    }
+
     result = compute_lcgs_from_pred_and_gold_findings(preds_findings, gold_findings)
     from datetime import datetime
     meta = {
@@ -246,6 +268,7 @@ def run_lcgs_evaluation_from_two_sets(preds_findings: List[Any], gold_findings: 
             "disable_web": os.getenv("ABLATE_WEB", "false"),
             "disable_faiss": os.getenv("ABLATE_FAISS", "false"),
         },
+        "diagnostics": diag,
     }
     append_result_to_csv(csv_path, result, meta)
     return result
