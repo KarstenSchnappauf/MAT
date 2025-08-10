@@ -698,6 +698,189 @@ python main.py test_document.pdf --prompt "Basic system test"
 - `python-dotenv` - Environment variable management
 - `langsmith` - Observability & tracing for LangChain/OpenAI pipelines (enable via env vars)
 
+### 🇩🇪 German Federal Laws Vector Collection: `bundesgesetze`
+
+This system ships with and expects a local Qdrant collection that indexes German federal statutes from “Gesetze im Internet”. The collection powers hybrid retrieval across dense and lexical representations and is used by all agents when German law is relevant.
+
+#### Purpose
+- Provide a legally structured, citation-ready corpus of German laws for semantic and lexical retrieval.
+- Preserve legal hierarchy and context via multi-level chunking to support reliable agent reasoning and collision detection.
+
+#### Current Local Snapshot (from `http://localhost:6333`)
+- **Points**: 298,102
+- **Indexed vectors**: 595,550
+- **Segments**: 8
+- **Shards/Replication**: 1 shard, replication 1
+- **Status**: grey (optimizer status ok)
+
+These values reflect the current local instance and will change as you ingest more data.
+
+#### Vector Configuration
+- **Dense vector (unnamed `""`)**: 3,072 dimensions, OpenAI `text-embedding-3-large`, distance = Cosine
+- **Sparse vector (`"lexical"`)**: TF‑IDF style lexical vector, distance = Dot
+- Collection parameters (Qdrant): `m=16`, `ef_construct=100`, `memmap_threshold=10000`, on-disk payload enabled
+
+#### Data Source and Coverage
+- Source: `Gesetze im Internet` dataset (snapshot 2025‑07‑29)
+- Local path: `/Users/karsten/MAT/gesetze-im-internet-data/data/items`
+- The accompanying data pipeline extracts document text and structure from XML and creates multi-level chunks.
+
+#### Methodology (Ingestion & Chunking)
+- Multi-level, legally informed chunking:
+  - **Document overview**: first ~2k chars for global context
+  - **Paragraph-level**: per §/Art. with immediate neighbor context (±1) and legal references/terms
+  - **Semantic segments**: sentence-based segments for long paragraphs
+- Dual embeddings per chunk:
+  - Dense: OpenAI `text-embedding-3-large` with token-aware sub-chunking and mean pooling for long texts
+  - Sparse: TF‑IDF over the corpus, stored as Qdrant sparse vector under `using="lexical"`
+- Stored as multi-vector points in Qdrant with persistent write (`?wait=true`).
+
+#### Payload Structure (high level)
+- Top-level fields include: `folder_name`, `file_name`, `chunk_type`, `content`, `metadata`, `parent_law`, `processed_at`, `original_chunk_id`.
+- `metadata` contains: `chunk_type`, `paragraph_index`/`semantic_index` (when applicable), `law_names` (e.g., `jurabk`, `amtabk`, `lange_bezeichnung`, `haupttitel`, `alternative_namen`), plus optional features like `references`, `legal_terms`, `length`.
+- `parent_law` links the chunk back to the law file and core identifiers including `ausfertigung_datum` and `law_abbreviation`.
+
+Example point (abridged) as returned by `scroll`:
+
+```json
+{
+  "id": 50327779203487,
+  "payload": {
+    "folder_name": "zappro",
+    "file_name": "BJNR093310019.xml",
+    "chunk_type": "semantic",
+    "content": "[ZApprO] …",
+    "metadata": {
+      "chunk_type": "semantic",
+      "paragraph_index": 16,
+      "semantic_index": 2,
+      "law_names": {
+        "jurabk": "ZApprO",
+        "amtabk": "ZApprO",
+        "lange_bezeichnung": "Approbationsordnung für Zahnärzte und Zahnärztinnen",
+        "haupttitel": "…",
+        "alternative_namen": ["…"]
+      },
+      "length": 475
+    },
+    "parent_law": {
+      "folder_name": "zappro",
+      "file_name": "BJNR093310019.xml",
+      "law_title": "…",
+      "law_abbreviation": "ZApprO",
+      "lange_bezeichnung": "…",
+      "ausfertigung_datum": "2019-07-08",
+      "fundstelle": ""
+    },
+    "processed_at": "2025-07-31T11:58:00.974361",
+    "original_chunk_id": "zappro_BJNR093310019.xml_semantic_segment_…"
+  }
+}
+```
+
+Note: Qdrant’s `payload_schema` is intentionally empty to allow evolution of legal metadata without migrations.
+
+#### Retrieval Method (Hybrid Search)
+- The MAS retrieval layer performs hybrid search per collection by combining:
+  - A dense query vector against the unnamed dense space (`using=""`)
+  - A sparse query vector against the lexical space (`using="lexical"`)
+- Results are fused and re-ranked with light weighting. See `mas_legislative/tools/retrieval.py` for details.
+
+#### Inspecting the Collection
+- Collection state:
+  - `curl -s "http://localhost:6333/collections/bundesgesetze" | python -m json.tool`
+- Shards and points:
+  - `curl -s "http://localhost:6333/collections/bundesgesetze/cluster" | python -m json.tool`
+- Sample points:
+  - `curl -s "http://localhost:6333/collections/bundesgesetze/points/scroll" -H "Content-Type: application/json" -d '{"limit":1}' | python -m json.tool`
+
+#### Rebuilding or Updating
+- Use the optimized scraper documented in `Data readme/README_bundesgesetze.md` to (re)ingest laws and regenerate vectors. The scraper will:
+  - Detect and validate an existing collection
+  - Preserve the dual-vector configuration (`size=3072`, `distance=Cosine`, `sparse using="lexical"`)
+  - Persist points with `?wait=true` to ensure durability
+
+This section can be cited in the thesis to describe the corpus, representation (dense + sparse), and retrieval methodology enabling legally grounded multi-agent analysis.
+
+### 🇪🇺 EU Legislation Vector Collection: `eu_law`
+
+Complementing `bundesgesetze`, the system also uses a Qdrant collection indexing EU legislation. It enables vertical conflict analysis (EU ↔ German law) and EU compliance reviews.
+
+#### Purpose
+- Provide an EU corpus (regulations, directives, decisions) with structure-aware chunking for retrieval and comparison against German drafts/laws.
+
+#### Current Local Snapshot (from `http://localhost:6333`)
+- **Points**: 68,122
+- **Indexed vectors**: 134,956
+- **Segments**: 8
+- **Shards/Replication**: 1 shard, replication 1
+- **Status**: green (optimizer status ok)
+
+#### Vector Configuration
+- **Dense vector (unnamed `""`)**: 3,072 dimensions, OpenAI `text-embedding-3-large`, distance = Cosine
+- **Sparse vector (`"lexical"`)**: TF‑IDF style lexical vector, distance = Dot
+- Collection parameters (Qdrant): `m=16`, `ef_construct=100`, `max_segment_size≈200k`, `memmap_threshold=20000`, on-disk payload enabled
+
+#### Data Source and Coverage
+- EU Official Journal HTML dataset snapshot (English). See `Data readme/README_eu_law.md` for the ingestion pipeline and evaluation notes.
+
+#### Methodology (EU‑specific Ingestion & Chunking)
+- Structure-aware chunking reflecting EU document anatomy:
+  - **Comprehensive overview**: regulation/decision metadata + content synopsis
+  - **Operative content**: article groups with cross-reference context
+  - **Supporting content**: recital groups capturing legislative intent
+- Dual embeddings per chunk (dense + sparse) with persistent multi-vector storage.
+
+#### Payload Structure (high level)
+- Top-level fields: `file_path`, `chunk_type`, `content`, `metadata`, `parent_law`, `processed_at`, `original_chunk_id`.
+- `metadata.law_names` typically includes: `regulation_number`, `document_type`, `subject_title`, `oj_reference`, `adoption_date`, `publication_date`, `eli_identifier`, `alternative_names`.
+- `parent_law` mirrors core identifiers for the source document for traceability.
+
+Example point (abridged) as returned by `scroll`:
+
+```json
+{
+  "id": 119603394926037,
+  "payload": {
+    "file_path": "/…/L_2019051EN.01001501.doc.html",
+    "chunk_type": "comprehensive_overview",
+    "content": "Subject: authorising Austria, Luxembourg and Romania … | OJ: L 51/15 | … | Structure: 3 articles, 16 recitals",
+    "metadata": {
+      "chunk_type": "comprehensive_overview",
+      "law_names": {
+        "subject_title": "…",
+        "oj_reference": "L 51/15",
+        "adoption_date": "18 February 2019",
+        "publication_date": "22.2.2019",
+        "alternative_names": []
+      },
+      "total_sections": 25,
+      "quality_score": "high"
+    },
+    "parent_law": {
+      "law_title": "…",
+      "oj_reference": "L 51/15",
+      "adoption_date": "18 February 2019",
+      "publication_date": "22.2.2019"
+    },
+    "processed_at": "2025-08-03T22:41:04.401800"
+  }
+}
+```
+
+#### Retrieval Method (Hybrid Search)
+- Same hybrid approach as `bundesgesetze`: dense query on `using=""` fused with lexical query on `using="lexical"`; results re-ranked in the retrieval layer.
+
+#### Inspecting the Collection
+- Collection state:
+  - `curl -s "http://localhost:6333/collections/eu_law" | python -m json.tool`
+- Shards and points:
+  - `curl -s "http://localhost:6333/collections/eu_law/cluster" | python -m json.tool`
+- Sample points:
+  - `curl -s "http://localhost:6333/collections/eu_law/points/scroll" -H "Content-Type: application/json" -d '{"limit":1}' | python -m json.tool`
+
+For ingestion and research-specific details (benchmarks, chunking strategy, quality metrics), see `Data readme/README_eu_law.md`.
+
 ### **Configuration Options**
 
 The system can be configured via `config.py`:
