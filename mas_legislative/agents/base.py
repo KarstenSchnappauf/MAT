@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import Dict, Any, Optional, List, Tuple
+from typing import Dict, Any, Optional, List, Tuple, Union
 from pydantic import BaseModel, Field
 import json
 from datetime import datetime
@@ -49,13 +49,21 @@ class AgentScratchpad(BaseModel):
 class Finding(BaseModel):
     issue: str
     confidence: float = Field(..., ge=0, le=1)
-    norm_refs: List[NormReference] = []
+    # Accept multiple shapes for backward compatibility: detailed objects, dicts, or strings
+    norm_refs: List[Union[NormReference, Dict[str, Any], str]] = []
     severity: str = "info"
     details: Dict[str, Any] = {}
     confidence_metrics: Optional[ConfidenceMetrics] = None
     collision_data: Optional[CollisionData] = None
     web_research_results: List[Dict[str, Any]] = []
     performance_metrics: Dict[str, Any] = {}
+    # Phase-1 schema contract extensions (kept backward compatible with sensible defaults)
+    type: str = "collision"  # "collision" | "gap"
+    doctrine: List[str] = []  # legal principles/doctrines applied
+    remedy: str = ""         # e.g., "amend" | "narrow-interpret" | "disapply"
+    timeframe: str = ""      # e.g., "as of 2024-07-01" or law version tag
+    citations: List[str] = [] # normalized pinpoint citations (Art./§ + Abs./Rn./ECLI/Aktenzeichen)
+    hierarchy: str = ""      # e.g., "gg_supremacy" | "eu_primacy" | "lex_specialis" | "lex_posterior"
 
 class BaseAgent(ABC):
     system_prompt: str

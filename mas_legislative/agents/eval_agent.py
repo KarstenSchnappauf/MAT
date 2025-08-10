@@ -12,6 +12,13 @@ class EvalAgent(BaseAgent):
         self.system_prompt = "LCGS Evaluation Agent"
         self.model_name = "eval-local"
 
+    def run(self, *args, **kwargs) -> Dict[str, Any]:
+        """
+        No-op run to satisfy BaseAgent abstract interface.
+        Evaluation is performed via run_from_two_sets.
+        """
+        return {"status": "noop"}
+
 
 
     def run_from_two_sets(self, preds_findings: List[Any], gold_findings: List[Any], csv_path: str,

@@ -181,6 +181,7 @@ class ExplainerAgent(BaseAgent):
         web_context = ""
         web_search_metadata = {"available": False, "results_count": 0}
         
+        # Ablation via environment or upstream state (handled in graph by not adding web context):
         if enable_web_search:
             try:
                 # Handle both JSON strings and formatted strings with dashboard

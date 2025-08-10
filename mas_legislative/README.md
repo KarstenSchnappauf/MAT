@@ -1123,3 +1123,63 @@ Each analysis provides:
 *🏛️ **MAS Legislative Analysis System** - Production-Ready O3-Enhanced Multi-Agent Legal Analysis*  
 *Developed for MAT - Master of Advanced Technology Program*  
 *Ready for Professional Legal Practice & Academic Research* ✨
+
+---
+
+## 📈 Improvements — Phase 1: Evidence and Hierarchy Quality Gates
+
+### Motivation and research questions
+- Why: Increase scientific reliability of findings by making (a) pinpoint citations mandatory (Traceability, TR) and (b) norm hierarchy explicit (Hierarchy Consistency, HC). This aligns directly with the LCGS submetrics and prevents “soft” quality lapses.
+- Research Questions:
+  - RQ1: Do mandatory pinpoint citations (Art./§ + Abs./Rn./ECLI/Aktenzeichen) drive TR→1.0 without harming other submetrics?
+  - RQ2: Does explicit hierarchy tagging stabilize HC at 1.0 and reduce hierarchy penalties (HERR) to 0 on realistic pairs (e.g., BKAG 2018 vs. BVerfG 2016)?
+
+### What changed (conceptual)
+- Findings carry an explicit contract (backward compatible): type, doctrine, remedy, timeframe, citations, hierarchy.
+- Evidence Gate (EvidenceTagger): Findings must contain at least one normalized pinpoint citation before they are eligible for reporting.
+- Hierarchy Gate (HierarchyTagger): If not already set by agents, the system infers and writes an explicit hierarchy label (e.g., `gg_supremacy`, `eu_primacy`) using transparent heuristics.
+- Validation-before-report: Only validated findings reach the reporter; blocked findings are summarized in the report under “Validation Notes (Phase 1)” for full auditability.
+
+### How it works in the workflow
+1. Multi-agent analysis produces raw findings.
+2. Phase‑1 gates run on the full finding set: Evidence (citations) and Hierarchy (norm rank labeling).
+3. Only validated findings proceed to reporting. Blocked findings are counted and disclosed in the report for transparency.
+4. Evaluation (LCGS) reads citations/hierarchy/timeframe/remedy from both top-level fields and details to ensure robust mapping.
+
+### Expected effects on LCGS submetrics
+- **TR (Traceability)**: ↑ to 1.0, as citations are a hard precondition.
+- **HC (Hierarchy Consistency)**: stays at 1.0 via explicit labels.
+- **HERR_penalty (Hierarchy Errors)**: ↓ to 0 by making hierarchy explicit and machine-readable.
+- Other submetrics (DA/RERR/TV/F1_gap) are intentionally unaffected in Phase 1 and targeted in later phases.
+
+### Threats to validity and mitigations
+- Regex coverage for citations: mitigated through normalization (e.g., “Artikel”→“Art.”, “Grundgesetz”→“GG”) and iterative pattern extension.
+- False negatives (blocking valid findings with unusual citations): mitigated by audit notes and iterative refinement.
+- Edge cases in hierarchy (e.g., lex specialis/posterior nuances): agents may still override; gates only fill in when missing.
+- Runtime overhead: minimal; gates are single-pass, lightweight.
+
+### Reproducibility and experiment logging
+- Determinism: Seeds are set during evaluation (random, NumPy) for stable scoring.
+- Config traceability: Each CSV row includes a compact config hash derived from key parameters (models, TOP_K, thresholds).
+- Ablations: The pipeline supports toggling gates (Evidence/Hierarchy), Web, and FAISS to establish causal impact; flags are logged alongside evaluation results.
+
+### How to reproduce (BKAG ↔ BVerfG example)
+Run analysis + evaluation (report + CSV append):
+
+```
+python -m mas_legislative.main \
+  "/Users/karsten/MAT_Testing/BKAG_Gesetz_2018.pdf" \
+  --prompt "Vergleiche BKAG 2018 mit BVerfG-Urteil 2016 auf Kollisionen" \
+  -o /Users/karsten/MAT/reports/bka_analyse_phase1.md \
+  --eval \
+  --eval-pdf "/Users/karsten/MAT_Testing/BVerfG_BKAG_2016_Urteil.pdf" \
+  --eval-csv "/Users/karsten/MAT/reports/eval_results.csv" \
+  --pdf
+```
+
+Inspect:
+- Markdown report for “Validation Notes (Phase 1)” (counts of blocked findings).
+- CSV for updated submetrics (TR/HC/HERR) with config hash and ablations.
+
+### Phase‑1 conclusion
+Phase 1 enforces citation completeness and explicit hierarchy, turning quality from “best effort” into “by contract”. It is transparent (blocked counts in the report), reproducible (seeds, config hash), and minimally invasive (no change to agent reasoning), thereby strengthening scientific validity of the system’s outputs.

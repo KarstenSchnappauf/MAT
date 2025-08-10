@@ -27,6 +27,7 @@ from agents.language_reviewer import AdvancedLanguageReviewer
 from agents.explainer import ExplainerAgent
 from utils.logger import logger
 import json
+from tools.quality_gates import validate_phase1_gates
 
 # Enhanced Agent Map with new collision-aware agents
 AGENT_MAP = {
@@ -57,7 +58,7 @@ def build_faiss_graph():
 
         pdf_path = state.get("pdf_path")
 
-        if pdf_path:
+        if pdf_path and not state.get("ablation_disable_faiss", False):
             logger.log_agent_start("SYSTEM", "faiss_preprocessing", {
                 "pdf_path": pdf_path,
                 "task": "Load PDF into FAISS vector store for direct semantic search",
@@ -89,7 +90,7 @@ def build_faiss_graph():
             # Double-check with is_faiss_loaded for reliability
             faiss_success = is_faiss_loaded()
         
-        if pdf_path and not faiss_success:
+        if pdf_path and not faiss_success and not state.get("ablation_disable_faiss", False):
             faiss_status = get_faiss_status()
             logger.log_error("SYSTEM", Exception("FAISS loading failed"), {
                 "fallback": "proceeding_without_faiss",
@@ -330,6 +331,33 @@ def build_faiss_graph():
         findings_json = json.dumps(findings_list, ensure_ascii=False, indent=2)
         custom_prompt = state.get("custom_prompt", "")
         
+        # Phase-1 Validation Gates (Evidence + Hierarchy) before reporting
+        try:
+            # Ablations via state flags (set by CLI or experiments):
+            # state["ablation_disable_evidence"], state["ablation_disable_hierarchy"]
+            validated_result = validate_phase1_gates(
+                state.get("findings", []),
+                options={
+                    "disable_evidence_gate": bool(state.get("ablation_disable_evidence", False)),
+                    "disable_hierarchy_gate": bool(state.get("ablation_disable_hierarchy", False)),
+                },
+            )
+            state["validated_findings"] = validated_result.get("validated", [])
+            state["blocked_findings"] = validated_result.get("blocked", [])
+        except Exception as e:
+            logger.log_error("VALIDATION", e, {"action": "phase1_gates"})
+            state["validated_findings"] = state.get("findings", [])
+            state["blocked_findings"] = []
+
+        # Use only validated findings for reporting
+        vf_json_list = []
+        for vf in state["validated_findings"]:
+            if hasattr(vf, 'dict'):
+                vf_json_list.append(vf.dict())
+            elif isinstance(vf, dict):
+                vf_json_list.append(vf)
+        findings_json = json.dumps(vf_json_list, ensure_ascii=False, indent=2)
+
         # Generate collision dashboard if scratchpad available
         dashboard_report = ""
         scratchpad = state.get("scratchpad")
@@ -384,6 +412,11 @@ def build_faiss_graph():
                 report_md += "*Diese Analyse verwendete FAISS-basierte semantische Suche für direkten PDF-Inhalt Zugriff, "
                 report_md += "wodurch eine präzisere Dokumentenanalyse ohne Chunk-Iteration ermöglicht wurde.*"
             
+            # Append blocked findings summary (transparency)
+            blocked = state.get("blocked_findings", [])
+            if blocked:
+                report_md += "\n\n---\n### Validierungs-Notizen (Phase 1)\n"
+                report_md += f"Es wurden {len(blocked)} Findings aufgrund fehlender Pinpoint-Zitate zurückgehalten.\n"
             state["report_md"] = report_md
             
             logger.log_agent_output("EXPLAINER", "faiss_enhanced_report", {

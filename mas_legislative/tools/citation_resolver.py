@@ -1,0 +1,60 @@
+import re
+from typing import List, Dict, Any
+
+
+PINPOINT_PATTERNS = [
+    # Articles / Grundgesetz
+    r"Art\.\s*\d+[a-zA-Z]*\s*(GG|Grundgesetz)",
+    r"Artikel\s*\d+[a-zA-Z]*\s*(GG|Grundgesetz)",
+    # Paragraphs
+    r"§{1,2}\s*\d+[a-zA-Z]*[k|l|a-z]?\s*[a-zA-Z]*",
+    # Absätze / Sätze / Randnummern
+    r"Abs\.?\s*\d+",
+    r"S\.\s*\d+|Satz\s*\d+",
+    r"Rn\.?\s*\d+",
+    # EU norms
+    r"Art\.\s*\d+[a-zA-Z]*\s*(AEUV|TFEU|CFR)",
+    r"(VO|Verordnung|RL|Richtlinie)\s*\(EU\)[^)\s]*\s*\d{4}/\d+",
+    # Court identifiers (simple heuristics)
+    r"ECLI:[A-Z]{2,}:[A-Z]{2,}:\d{4}:\w+",
+    r"(BVerfG|BGH|BVerwG|EuGH)\,?\s*(Urt\.|Urteil|Beschl\.|Beschluss).*?Az\.?\s*[A-Za-z0-9\s./-]+",
+]
+
+
+def extract_citations(text: str) -> List[str]:
+    citations: List[str] = []
+    for pattern in PINPOINT_PATTERNS:
+        for m in re.finditer(pattern, text, flags=re.IGNORECASE):
+            c = m.group(0).strip()
+            if c not in citations:
+                citations.append(c)
+    return citations
+
+
+def normalize_citation(c: str) -> str:
+    """Lightweight normalization of common variants."""
+    c_norm = c
+    # unify whitespace and punctuation spacing
+    c_norm = re.sub(r"\s+", " ", c_norm).strip()
+    c_norm = c_norm.replace("Artikel", "Art.")
+    c_norm = c_norm.replace("Grundgesetz", "GG")
+    c_norm = c_norm.replace("Urteil", "Urt.").replace("Beschluss", "Beschl.")
+    return c_norm
+
+
+def resolve_and_normalize_citations(texts: List[str]) -> List[str]:
+    """
+    Given a list of textual inputs (issue, details, context), extract and normalize
+    pinpoint citations, returning a unique list.
+    """
+    found: List[str] = []
+    for t in texts:
+        if not t:
+            continue
+        for c in extract_citations(t):
+            n = normalize_citation(c)
+            if n not in found:
+                found.append(n)
+    return found
+
+

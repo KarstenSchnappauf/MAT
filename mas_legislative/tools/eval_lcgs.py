@@ -3,6 +3,9 @@ import csv
 import json
 import importlib.util
 from typing import List, Dict, Any
+import hashlib
+import random
+import numpy as np
 
 
 PROJECT_ROOT = "/Users/karsten/MAT"
@@ -101,6 +104,9 @@ def _extract_citations(mas_finding: Dict[str, Any], refs: List[str]) -> List[str
     # Prefer explicit citations from details or web research results
     details = mas_finding.get("details", {}) or {}
     cits = []
+    # Read top-level citations as well (mapping-robustness)
+    if isinstance(mas_finding.get("citations"), list):
+        cits.extend([str(c) for c in mas_finding["citations"]])
     if isinstance(details.get("citations"), list):
         cits.extend([str(c) for c in details["citations"]])
     for wr in mas_finding.get("web_research_results", []) or []:
@@ -131,7 +137,11 @@ def convert_mas_findings_to_lcgs(preds: List[Any]) -> List[Any]:
         confidence = float(f_dict.get("confidence", 0.0))
 
         # Optional fields
-        timeframe = str(f_dict.get("details", {}).get("timeframe", ""))
+        # Mapping-robustness: read top-level timeframe/remedy/hierarchy if present
+        timeframe = str(f_dict.get("timeframe") or f_dict.get("details", {}).get("timeframe", ""))
+        remedy = remedy or str(f_dict.get("remedy", ""))
+        if not hierarchy:
+            hierarchy = str(f_dict.get("hierarchy", ""))
         scope_penalty = int(f_dict.get("details", {}).get("scope_penalty", 0) or 0)
 
         out.append(
@@ -186,6 +196,15 @@ def append_result_to_csv(csv_path: str, result: Dict[str, Any], meta: Dict[str, 
     sub = result.get("submetrics", {}) or {}
     for k, v in sub.items():
         flat[f"sub_{k}"] = v
+    # Log ablation flags and config/version hash if available
+    conf = meta.get("config", {}) or {}
+    ablation = meta.get("ablation", {}) or {}
+    for k, v in ablation.items():
+        flat[f"ablation_{k}"] = v
+    if conf:
+        # simple hash of key params for traceability
+        s = json.dumps(conf, sort_keys=True)
+        flat["config_hash"] = hashlib.sha256(s.encode("utf-8")).hexdigest()[:12]
 
     write_header = not os.path.exists(csv_path) or os.path.getsize(csv_path) == 0
     fieldnames = list(flat.keys())
@@ -202,6 +221,9 @@ def append_result_to_csv(csv_path: str, result: Dict[str, Any], meta: Dict[str, 
 def run_lcgs_evaluation_from_two_sets(preds_findings: List[Any], gold_findings: List[Any], csv_path: str,
                                       pdf_path: str, report_path: str, gold_pdf_path: str) -> Dict[str, Any]:
     """Compute LCGS using two MAS finding sets (pred vs. gold/reference) and append to CSV."""
+    # Freeze & Seeds: basic determinism
+    random.seed(42)
+    np.random.seed(42)
     result = compute_lcgs_from_pred_and_gold_findings(preds_findings, gold_findings)
     from datetime import datetime
     meta = {
@@ -209,6 +231,21 @@ def run_lcgs_evaluation_from_two_sets(preds_findings: List[Any], gold_findings: 
         "pdf_path": pdf_path,
         "report_path": report_path,
         "gold_path": gold_pdf_path,
+        # capture minimal config for versioning/traceability
+        "config": {
+            "PLANNER_MODEL": os.getenv("PLANNER_MODEL", "o3"),
+            "AGENT_MODEL": os.getenv("AGENT_MODEL", "gpt-4o"),
+            "TOP_K": os.getenv("TOP_K", "8"),
+            "CONFIDENCE_LOW": os.getenv("CONFIDENCE_LOW", "0.6"),
+            "CONFIDENCE_WARN": os.getenv("CONFIDENCE_WARN", "0.75"),
+        },
+        # ablation placeholders if caller provides
+        "ablation": {
+            "disable_evidence": os.getenv("ABLATE_EVIDENCE", "false"),
+            "disable_hierarchy": os.getenv("ABLATE_HIERARCHY", "false"),
+            "disable_web": os.getenv("ABLATE_WEB", "false"),
+            "disable_faiss": os.getenv("ABLATE_FAISS", "false"),
+        },
     }
     append_result_to_csv(csv_path, result, meta)
     return result
