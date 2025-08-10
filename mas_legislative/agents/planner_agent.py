@@ -210,6 +210,11 @@ Analysiere die gegebene Aufgabe und erstelle einen optimalen Analyse-Plan mit de
                         document_preview or task
                     )
                 }
+                # DelegationChecker tightening: only include if explicit triggers present
+                triggers = ["art. 80 gg", "ermächtigung", "zitiergebot", "delegation"]
+                trigger_text = (document_preview or task or "").lower()
+                if not any(t in trigger_text for t in triggers):
+                    result["agent_sequence"] = [a for a in result["agent_sequence"] if a != "AdvancedDelegationChecker"]
                 
                 # Initialize scratchpad
                 scratchpad = self._initialize_scratchpad(result, custom_prompt)

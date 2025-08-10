@@ -1,6 +1,7 @@
 from typing import List, Dict, Any, Optional
 from mas_legislative.agents.base import Finding
 from .citation_resolver import resolve_and_normalize_citations
+from .norm_normalizer import normalize_citations_list, normalize_norm_refs, looks_like_counter_norm
 
 
 REQUIRED_HIERARCHY_KEYS = {
@@ -30,7 +31,8 @@ def evidence_tagger(finding: Finding) -> Finding:
             candidate_texts.append(wr.get("title", ""))
             candidate_texts.append(wr.get("content", ""))
     citations = resolve_and_normalize_citations(candidate_texts)
-    finding.citations = citations
+    # Normalize citations (synonyms + §§ splitting)
+    finding.citations = normalize_citations_list(citations)
     # Mirror citations into details["citations"] for downstream consumers (e.g., LCGS mapper)
     if finding.details is None:
         finding.details = {}
@@ -73,8 +75,19 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
             f = evidence_tagger(f)
         if not disable_hierarchy:
             f = hierarchy_tagger(f)
+        # ScopeGate (Phase 2): relabel out-of-scope theses as Policy Note unless a counter-norm is present
+        normalized_refs = normalize_norm_refs(getattr(f, "norm_refs", []))
+        has_counter_norm = looks_like_counter_norm(f.citations, normalized_refs)
+
         # If evidence gate is disabled, do not block on missing citations
         if disable_evidence or f.citations:
+            # Relabel if no concrete counter-norm
+            if not has_counter_norm:
+                f.type = "note"
+                f.severity = "info"
+                f.details = dict(f.details or {})
+                f.details["policy_note"] = True
+                f.details["scope_note"] = "Relabeled to Policy Note due to missing concrete counter-norm"
             processed.append(f)
         else:
             blocked.append({
