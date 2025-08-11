@@ -11,8 +11,8 @@ import json
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from config import TAVILY_API_KEY
-from utils.logger import logger
+from mas_legislative.config import TAVILY_API_KEY
+from mas_legislative.utils.logger import logger
 
 # Import Tavily only if available
 try:

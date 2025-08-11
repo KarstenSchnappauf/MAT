@@ -1,8 +1,9 @@
 import os
 from dotenv import load_dotenv
 
-# Load environment variables from .env file
-load_dotenv("/Users/karsten/MAT/.env")
+# Load environment variables (container-friendly)
+# Use ENV_FILE if provided, else default to project .env
+load_dotenv(os.getenv("ENV_FILE", ".env"))
 
 # OpenAI API Key
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
@@ -26,7 +27,7 @@ PLANNER_MODEL = "o3"
 AGENT_MODEL = "gpt-4o"
 
 # Retrieval
-TOP_K = 8
+TOP_K = 12
 CONFIDENCE_LOW = 0.6
 CONFIDENCE_WARN = 0.75
 
@@ -34,6 +35,9 @@ CONFIDENCE_WARN = 0.75
 MAX_CHUNK_TOKENS = 800
 CHUNK_OVERLAP = 50
 
-# Output paths
-OUTPUT_DIR = "/Users/karsten/MAT/reports"
+# Output paths (container-friendly default; override via OUTPUT_DIR)
+OUTPUT_DIR = os.getenv(
+    "OUTPUT_DIR",
+    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "reports")),
+)
 OUTPUT_REPORT = os.path.join(OUTPUT_DIR, "report.md")

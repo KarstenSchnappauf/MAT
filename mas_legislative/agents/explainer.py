@@ -1,19 +1,16 @@
 import sys
 import os
 
-# Add parent directory to path for imports
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from agents.base import BaseAgent
-from config import *
+from mas_legislative.agents.base import BaseAgent
+from mas_legislative.config import *
 from typing import List, Dict, Optional, Any
 from langchain_openai import ChatOpenAI
 from langchain.prompts import ChatPromptTemplate
 import json
 
 # Import Tavily search functionality
-from tools.tavily_search import search_current_legal_context
-from utils.logger import logger
+from mas_legislative.tools.tavily_search import search_current_legal_context
+from mas_legislative.utils.logger import logger
 
 class ExplainerAgent(BaseAgent):
     def __init__(self):

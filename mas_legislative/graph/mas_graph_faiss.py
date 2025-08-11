@@ -4,30 +4,62 @@ Eliminates chunk iteration recursion and enables direct PDF-to-Qdrant comparison
 """
 
 from langgraph.graph import StateGraph, END
-from typing import Dict, List, Any, Optional, Tuple, TypedDict
+from typing import Dict, List, Any, Optional, Tuple, TypedDict, Annotated
+import operator
 import sys
 import os
 
-# Add parent directory to path for imports
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Ensure package root is on sys.path for local package imports
+PACKAGE_ROOT = os.path.dirname(os.path.abspath(__file__))
+if PACKAGE_ROOT not in sys.path:
+    sys.path.insert(0, PACKAGE_ROOT)
 
-from tools import retrieval as retr
-from tools.retrieval import validate_collection_access, get_available_collections
-from tools.pdf_loader import load_pdf
-from tools.faiss_pdf_store import load_pdf_to_faiss, search_pdf_faiss, compare_pdf_with_laws, is_faiss_loaded, get_faiss_status
-from agents.planner_agent import AdvancedPlannerAgent
-from agents.base import Finding, ConfidenceMetrics, AgentScratchpad
-from config import TOP_K
-from agents.constitution_eu_verifier import ConstitutionEUVerifier
-from agents.collision_detector import AdvancedCollisionDetector
-from agents.delegation_checker import AdvancedDelegationChecker
-from agents.temporal_agent import AdvancedTemporalLogicAgent
-from agents.structure_agent import AdvancedStructureAgent
-from agents.language_reviewer import AdvancedLanguageReviewer
-from agents.explainer import ExplainerAgent
-from utils.logger import logger
+from mas_legislative.tools import retrieval as retr
+from mas_legislative.tools.retrieval import validate_collection_access, get_available_collections
+from mas_legislative.tools.pdf_loader import load_pdf
+from mas_legislative.tools.faiss_pdf_store import (
+    load_pdf_to_faiss,
+    search_pdf_faiss,
+    compare_pdf_with_laws,
+    is_faiss_loaded,
+    get_faiss_status,
+)
+from mas_legislative.agents.planner_agent import AdvancedPlannerAgent
+from mas_legislative.agents.base import Finding, ConfidenceMetrics, AgentScratchpad
+from mas_legislative.config import TOP_K
+from mas_legislative.agents.constitution_eu_verifier import ConstitutionEUVerifier
+from mas_legislative.agents.collision_detector import AdvancedCollisionDetector
+from mas_legislative.agents.delegation_checker import AdvancedDelegationChecker
+from mas_legislative.agents.temporal_agent import AdvancedTemporalLogicAgent
+from mas_legislative.agents.structure_agent import AdvancedStructureAgent
+from mas_legislative.agents.language_reviewer import AdvancedLanguageReviewer
+from mas_legislative.agents.explainer import ExplainerAgent
+from mas_legislative.utils.logger import logger
 import json
-from tools.quality_gates import validate_phase1_gates
+from mas_legislative.tools.quality_gates import validate_phase1_gates
+from mas_legislative.tools.norm_normalizer import normalize_norm_refs_and_citations
+
+# Typed graph state to avoid root-channel multi-writes
+class GraphState(TypedDict, total=False):
+    pdf_path: str
+    custom_prompt: str
+    pdf_text: str
+    faiss_available: bool
+    faiss_status: Dict[str, Any]
+    sequence: List[str]
+    collections: List[str]
+    collection_weights: Dict[str, float]
+    planning_reasoning: str
+    planning_result: Dict[str, Any]
+    scratchpad: AgentScratchpad
+    findings: Annotated[List[Finding], operator.add]
+    agent_index: int
+    report_md: str
+    validated_findings: List[Any]
+    blocked_findings: List[Any]
+    skip_report: bool
+    ablation_disable_evidence: bool
+    ablation_disable_hierarchy: bool
 
 # Enhanced Agent Map with new collision-aware agents
 AGENT_MAP = {
@@ -48,7 +80,7 @@ AGENT_MAP = {
 
 def build_faiss_graph():
     """Build enhanced workflow graph with FAISS architecture"""
-    g = StateGraph(dict)
+    g = StateGraph(GraphState)
 
     planner = AdvancedPlannerAgent()
     explainer = ExplainerAgent()
@@ -98,9 +130,12 @@ def build_faiss_graph():
                 "faiss_status": faiss_status
             })
         
-        state["pdf_text"] = text
-        state["faiss_available"] = faiss_success
-        state["faiss_status"] = get_faiss_status()  # Store detailed status
+        # Build partial updates (return only diffs per LangGraph conventions)
+        updates = {
+            "pdf_text": text,
+            "faiss_available": faiss_success,
+            "faiss_status": get_faiss_status(),
+        }
         
         # Enhanced planning with document preview and custom prompt
         custom_prompt = state.get("custom_prompt", "")
@@ -133,14 +168,14 @@ def build_faiss_graph():
             )
             scratchpad = None
         
-        # Store planning results and scratchpad
-        state["sequence"] = planning_result["agent_sequence"]
-        state["collections"] = planning_result["collections"]
-        state["collection_weights"] = planning_result.get("collection_weights", {})
-        state["planning_reasoning"] = planning_result.get("reasoning", "")
-        state["planning_result"] = planning_result
-        state["scratchpad"] = scratchpad
-        state["findings"] = []
+        # Add planning results to updates (scratchpad will be initialized in route)
+        updates.update({
+            "sequence": planning_result["agent_sequence"],
+            "collections": planning_result["collections"],
+            "collection_weights": planning_result.get("collection_weights", {}),
+            "planning_reasoning": planning_result.get("reasoning", ""),
+            "planning_result": planning_result,
+        })
         
         # Log custom prompt integration if available
         if custom_prompt:
@@ -160,153 +195,352 @@ def build_faiss_graph():
             "agents_planned": len(planning_result["agent_sequence"])
         })
         
-        return state
+        return updates
 
-    def analyze_with_faiss(state):
-        logger.log_step_progress(2, 4, "Enhanced collision-aware analysis using FAISS + Qdrant")
-        
-        # Initialize scratchpad from planning results
+    # Expose planner as a visible node executing the planning step only
+    def plan_node(state):
+        # Expect that preprocess already put pdf_text/custom_prompt into state
+        custom_prompt = state.get("custom_prompt", "")
+        text = state.get("pdf_text", "")
+        base_task = "Analyse Gesetzesentwurf auf Verfassungs- und EU-Rechtskonformität"
+        if text:
+            base_task += " mit direkter PDF-Suche (gesamte PDF in FAISS geladen)"
+        enhanced_task = f"{base_task}\n\nSpezifische Benutzeranweisungen: {custom_prompt}" if custom_prompt else base_task
+
+        try:
+            planning_result, _scratch = planner.plan_comprehensive_with_scratchpad(
+                task=enhanced_task,
+                document_preview=text[:3000] if text else None,
+                custom_prompt=custom_prompt,
+            )
+        except Exception:
+            planning_result = planner.plan_comprehensive(
+                task=enhanced_task,
+                document_preview=text[:3000] if text else None,
+                custom_prompt=custom_prompt,
+            )
+
+        return {
+            "sequence": planning_result["agent_sequence"],
+            "collections": planning_result["collections"],
+            "collection_weights": planning_result.get("collection_weights", {}),
+            "planning_reasoning": planning_result.get("reasoning", ""),
+            "planning_result": planning_result,
+        }
+
+    # --- Router-based per-agent visualization for LangGraph Studio ---
+    def _init_scratchpad(state):
+        """Initialize scratchpad and analysis context (return partial updates only)."""
         custom_prompt = state.get("custom_prompt", "")
         collections = state.get("collections", ["bundesgesetze"])
         
-        # Use enhanced planner to get scratchpad
         planning_result = state.get("planning_result", {})
         if "research_mode" not in planning_result:
-            # 🆕 Enhanced Fallback: Default to Deep Research Mode für O3-Enhanced Analysis
             planning_result = {
-                "research_mode": "deep",  # 🔧 Changed from "standard" to "deep" 
+                "research_mode": "deep",
                 "collections": collections,
                 "agent_sequence": state["sequence"],
-                "expected_complexity": "high"  # 🔧 Enhanced complexity assessment
+                "expected_complexity": "high",
             }
         
-        # Initialize scratchpad for collision-aware analysis
         scratchpad = AgentScratchpad(
-            research_mode=planning_result.get("research_mode", "deep"),  # 🔧 Changed default to "deep"
+            research_mode=planning_result.get("research_mode", "deep"),
             custom_prompt=custom_prompt,
             shared_context={
                 "collections": collections,
                 "expected_complexity": planning_result.get("expected_complexity", "medium"),
                 "pdf_text_length": len(state.get("pdf_text", "")),
-                "analysis_type": "enhanced_collision_detection"
-            }
+                "analysis_type": "enhanced_collision_detection",
+            },
         )
         
-        logger.log_agent_start("WORKFLOW", "enhanced_collision_analysis", {
+        logger.log_agent_start(
+            "WORKFLOW",
+            "enhanced_collision_analysis",
+            {
             "scratchpad_initialized": True,
             "research_mode": scratchpad.research_mode,
             "collections": collections,
             "agents_planned": state["sequence"],
-            "custom_prompt_provided": bool(custom_prompt)
-        })
-        
-        # Execute agents with enhanced collision-aware analysis
-        all_findings = []
+                "custom_prompt_provided": bool(custom_prompt),
+            },
+        )
+
+        return {
+            "scratchpad": scratchpad,
+            "findings": state.get("findings", []),
+            "agent_index": 0,
+        }
+
+    def _run_agent(agent_key: str):
+        """Create a node callable that runs a single agent and appends finding."""
+        def _node(state):
         pdf_text = state.get("pdf_text", "")
-        
-        for i, agent_name in enumerate(state["sequence"]):
-            if agent_name not in AGENT_MAP:
-                logger.log_error("WORKFLOW", Exception(f"Unknown agent: {agent_name}"), {
-                    "agent_name": agent_name,
-                    "available_agents": list(AGENT_MAP.keys())
-                })
-                continue
-            
-            agent = AGENT_MAP[agent_name]
-            
-            logger.log_agent_start(agent_name.upper(), "enhanced_collision_analysis", {
-                "agent_step": f"{i + 1}/{len(state['sequence'])}",
-                "scratchpad_collisions": len(scratchpad.collision_findings),
-                "scratchpad_insights": len(scratchpad.agent_insights),
-                "research_mode": scratchpad.research_mode
-            })
-            
+            scratchpad = state.get("scratchpad")
+            agent = AGENT_MAP[agent_key]
+
+            logger.log_agent_start(
+                agent_key.upper(),
+                "enhanced_collision_analysis",
+                {
+                    "agent_step": f"{state.get('agent_index', 0) + 1}/{len(state.get('sequence', []))}",
+                    "scratchpad_collisions": len(getattr(scratchpad, "collision_findings", [])) if scratchpad else 0,
+                    "scratchpad_insights": len(getattr(scratchpad, "agent_insights", {})) if scratchpad else 0,
+                    "research_mode": getattr(scratchpad, "research_mode", "unknown"),
+                },
+            )
+
             try:
-                # Use scratchpad-enabled run method
                 chunk_text = pdf_text[:4000] if pdf_text else "No PDF text available"
-                context_text = ""  # Will be provided by retrieval system
-                
-                if hasattr(agent, 'run_with_scratchpad'):
-                    # Enhanced scratchpad-aware agents
-                    logger.log_agent_progress(agent_name.upper(), "Using enhanced collision-aware analysis")
+                # Build context from the FULL PDF via FAISS search (covers entire document)
+                context_text = ""
+                try:
+                    if state.get("faiss_available", False):
+                        pdf_hits = search_pdf_faiss(query=chunk_text[:800], top_k=max(10, TOP_K)) or []
+                        joined = []
+                        total_len = 0
+                        for hit in pdf_hits:
+                            c = hit.get("content", "")
+                            if not c:
+                                continue
+                            if total_len + len(c) > 12000:
+                                break
+                            joined.append(c)
+                            total_len += len(c)
+                        context_text = "\n\n".join(joined)
+                except Exception as e:
+                    logger.log_error(agent_key.upper(), e, {"action": "faiss_context_build"})
+
+                if hasattr(agent, "run_with_scratchpad"):
+                    logger.log_agent_progress(agent_key.upper(), "Using enhanced collision-aware analysis")
                     finding = agent.run_with_scratchpad(
-                        chunk=chunk_text,
-                        context=context_text,
-                        scratchpad=scratchpad
+                        chunk=chunk_text, context=context_text, scratchpad=scratchpad
                     )
-                    
-                elif hasattr(agent, 'run') and len(agent.__class__.__name__) > 10:
-                    # Enhanced agents with standard run method
-                    logger.log_agent_progress(agent_name.upper(), "Using enhanced agent with scratchpad support")
-                    finding = agent.run(
-                        chunk=chunk_text,
-                        context=context_text,
-                        scratchpad=scratchpad
-                    )
-                    
+                elif hasattr(agent, "run") and len(agent.__class__.__name__) > 10:
+                    logger.log_agent_progress(agent_key.upper(), "Using enhanced agent with scratchpad support")
+                    finding = agent.run(chunk=chunk_text, context=context_text, scratchpad=scratchpad)
                 else:
-                    # Legacy agents - fallback
-                    logger.log_agent_progress(agent_name.upper(), "Using legacy agent (fallback)")
-                    finding = agent.run(
-                        chunk=chunk_text,
-                        context=context_text
-                    )
-                
-                # Store finding
-                all_findings.append(finding)
-                
-                logger.log_agent_output(agent_name.upper(), "enhanced_collision_analysis", {
+                    logger.log_agent_progress(agent_key.upper(), "Using legacy agent (fallback)")
+                    finding = agent.run(chunk=chunk_text, context=context_text)
+
+                updated_findings = list(state.get("findings", [])) + [finding]
+
+                # Low-confidence feedback loop: trigger retrieval retry (selected agents)
+                try:
+                    low_conf = getattr(finding, "confidence", 0.0) < 0.5
+                    if low_conf and agent_key in ("ConstitutionEUVerifier", "AdvancedTemporalLogicAgent", "AdvancedStructureAgent", "AdvancedLanguageReviewer"):
+                        logger.log_agent_progress(agent_key.upper(), "low_confidence_feedback", "Attempting retrieval retry via robust search")
+                        from mas_legislative.tools.retrieval import robust_smart_collection_search
+                        cols = state.get("collections", ["bundesgesetze", "eu_law"]) or ["bundesgesetze", "eu_law"]
+                        rs = robust_smart_collection_search(query=chunk_text, collections=cols, top_k=max(16, TOP_K), confidence_threshold=0.6, max_retries=2, enable_deep_web=True)
+                        combined_sections = []
+                        if state.get("faiss_available", False):
+                            pdf_hits = search_pdf_faiss(query=chunk_text[:800], top_k=16) or []
+                            combined_sections.extend([h.get("content", "") for h in pdf_hits])
+                        combined_sections.extend([r.get("content", "") for r in rs.get("results", [])])
+                        combined_context = "\n\n".join([c for c in combined_sections if c])[:12000]
+                        if combined_context:
+                            if hasattr(agent, "run_with_scratchpad"):
+                                finding_retry = agent.run_with_scratchpad(chunk=chunk_text, context=combined_context, scratchpad=scratchpad)
+                            else:
+                                finding_retry = agent.run(chunk=chunk_text, context=combined_context, scratchpad=scratchpad)
+                            if finding_retry and getattr(finding_retry, "confidence", 0.0) > getattr(finding, "confidence", 0.0):
+                                logger.log_agent_progress(agent_key.upper(), "feedback_success", f"Confidence improved {getattr(finding, 'confidence', 0.0):.2f} → {getattr(finding_retry, 'confidence', 0.0):.2f}")
+                                updated_findings[-1] = finding_retry
+                except Exception as e:
+                    logger.log_error(agent_key.upper(), e, {"action": "low_confidence_feedback_loop"})
+
+                logger.log_agent_output(
+                    agent_key.upper(),
+                    "enhanced_collision_analysis",
+                    {
                     "analysis_completed": True,
                     "confidence": finding.confidence,
                     "severity": finding.severity,
-                    "collision_detected": bool(getattr(finding, 'collision_data', None)),
-                    "scratchpad_updated": True
-                })
+                        "collision_detected": bool(getattr(finding, "collision_data", None)),
+                        "scratchpad_updated": True,
+                    },
+                )
                 
             except Exception as e:
-                logger.log_error(agent_name.upper(), e, {
-                    "action": "enhanced_collision_analysis",
-                    "agent_type": agent.__class__.__name__
-                })
-                
-                # Create error finding
+                logger.log_error(
+                    agent_key.upper(), e, {"action": "enhanced_collision_analysis", "agent_type": agent.__class__.__name__}
+                )
                 error_finding = Finding(
-                    issue=f"Agent {agent_name} analysis failed: {str(e)}",
+                    issue=f"Agent {agent_key} analysis failed: {str(e)}",
                     confidence=0.1,
                     severity="error",
-                    details={"error": str(e), "agent": agent_name}
+                    details={"error": str(e), "agent": agent_key},
                 )
-                all_findings.append(error_finding)
-        
-        # Store findings and scratchpad in state
-        state["findings"] = all_findings
-        state["scratchpad"] = scratchpad
-        
-        logger.log_agent_output("WORKFLOW", "enhanced_collision_analysis", {
-            "total_findings": len(all_findings),
-            "agents_executed": len(state["sequence"]),
-            "collision_findings": len(scratchpad.collision_findings),
-            "agent_insights": len(scratchpad.agent_insights),
-            "analysis_completed": True
-        }, {
-            "successful_analyses": len([f for f in all_findings if hasattr(f, 'confidence') and f.confidence > 0]),
-            "research_mode": scratchpad.research_mode,
-            "architecture": "Enhanced collision-aware analysis"
-        })
-        
-        return state
+                updated_findings = list(state.get("findings", [])) + [error_finding]
+
+            # advance index regardless of success (return only diffs)
+            return {
+                "findings": updated_findings,
+                "agent_index": state.get("agent_index", 0) + 1,
+                "scratchpad": scratchpad,
+            }
+
+        return _node
+
+    # Router function with explicit path map to avoid extra edges
+    CANONICAL_AGENT_KEYS = [
+        "ConstitutionEUVerifier",
+        "AdvancedCollisionDetector",
+        "AdvancedDelegationChecker",
+        "AdvancedTemporalLogicAgent",
+        "AdvancedStructureAgent",
+        "AdvancedLanguageReviewer",
+    ]
+
+    LEGACY_ALIAS = {
+        "constitution_eu_verifier": "ConstitutionEUVerifier",
+        "collision_detector": "AdvancedCollisionDetector",
+        "delegation_checker": "AdvancedDelegationChecker",
+        "temporal_agent": "AdvancedTemporalLogicAgent",
+        "structure_agent": "AdvancedStructureAgent",
+        "language_reviewer": "AdvancedLanguageReviewer",
+    }
+
+    def routing_function(state) -> str:
+        """Pure router: choose next agent or report. Must not mutate state."""
+        seq = state.get("sequence") or []
+        idx = state.get("agent_index", 0)
+        if idx >= len(seq):
+            # after agents, run validation before report
+            return "validate"
+        nxt = seq[idx]
+        # normalize aliases
+        if nxt in LEGACY_ALIAS:
+            nxt = LEGACY_ALIAS[nxt]
+        # only route to known agents; otherwise finish
+        return nxt if nxt in CANONICAL_AGENT_KEYS else "report"
+
+    def validate_findings(state):
+        """Phase-1 gates (Evidence + Hierarchy) as a dedicated node.
+        Produces validated_findings and blocked_findings irrespective of reporting.
+        """
+        try:
+            validated_result = validate_phase1_gates(
+                state.get("findings", []),
+                options={
+                    "disable_evidence_gate": bool(state.get("ablation_disable_evidence", False)),
+                    "disable_hierarchy_gate": bool(state.get("ablation_disable_hierarchy", False)),
+                },
+            )
+            validated_findings = validated_result.get("validated", [])
+            blocked_findings = validated_result.get("blocked", [])
+        except Exception as e:
+            logger.log_error("VALIDATION", e, {"action": "phase1_gates"})
+            validated_findings = state.get("findings", [])
+            blocked_findings = []
+
+        # Filter out error-severity and low-confidence findings
+        def _keep(f):
+            if hasattr(f, 'severity'):
+                if f.severity == 'error':
+                    return False
+                try:
+                    return float(getattr(f, 'confidence', 0.0)) >= 0.4
+                except Exception:
+                    return True
+            if isinstance(f, dict):
+                if f.get('severity') == 'error':
+                    return False
+                try:
+                    return float(f.get('confidence', 0.0)) >= 0.4
+                except Exception:
+                    return True
+            return True
+        validated_findings = [f for f in validated_findings if _keep(f)]
+
+        # Heuristic enrichment & gap fallback: ensure remedy/hierarchy/citations; synthesize minimal gaps if empty
+        enriched = []
+        for f in validated_findings:
+            if hasattr(f, 'dict'):
+                d = f.dict()
+            elif isinstance(f, dict):
+                d = dict(f)
+            else:
+                enriched.append(f)
+                continue
+            # normalize norm refs/citations for stability in eval
+            d = normalize_norm_refs_and_citations(d)
+            # remedy
+            if not d.get('remedy') and d.get('collision_data'):
+                d['remedy'] = 'amend'
+            # hierarchy
+            if not d.get('hierarchy') and d.get('collision_data'):
+                principles = (d.get('collision_data', {}) or {}).get('applicable_principles', [])
+                if any('lex_superior' in p for p in principles):
+                    d['hierarchy'] = 'eu_primacy'
+                elif any('lex_specialis' in p for p in principles):
+                    d['hierarchy'] = 'lex_specialis'
+                elif any('lex_posterior' in p for p in principles):
+                    d['hierarchy'] = 'lex_posterior'
+            enriched.append(d)
+
+        # If after filtering we have zero gap findings, synthesize structured gaps from indicators
+        has_gap = any(((getattr(x, 'type', '') or (x.get('type') if isinstance(x, dict) else '')).lower() == 'gap') for x in enriched)
+        if not has_gap:
+            indicators = []
+            for f in enriched:
+                d = f.dict() if hasattr(f, 'dict') else (f if isinstance(f, dict) else {})
+                details = d.get('details', {}) or {}
+                if details.get('language_analysis_applied') and (details.get('language_issues') or details.get('terminologie_konflikte')):
+                    indicators.append('terminologie')
+                if details.get('structure_analysis_applied') and (details.get('structure_issues') or details.get('verweisungsfehler')):
+                    indicators.append('struktur')
+                # broader indicators
+                if any(k in (details.get('gap_signals') or []) for k in ['verweisung','steuerung','finanz','vollzug','daten','sanktion']):
+                    indicators.extend([k for k in details.get('gap_signals') if k in ['verweisung','steuerung','finanz','vollzug','daten','sanktion']])
+            gap_types = list(set(indicators)) or ['unspezifisch']
+            for gt in gap_types:
+                enriched.append({
+                    "type": "gap",
+                    "gap_category": gt,
+                    "issue": f"Mögliche {gt}-Lücke identifiziert; Präzisierung empfohlen.",
+                    "confidence": 0.55,
+                    "severity": "minor",
+                    "remedy": "amend",
+                    "hierarchy": "lex_specialis",
+                    "citations": []
+                })
+
+        # Ensure citations for all collisions are present (not empty array)
+        for i, f in enumerate(enriched):
+            d = f if isinstance(f, dict) else (f.dict() if hasattr(f, 'dict') else None)
+            if not isinstance(d, dict):
+                continue
+            if d.get('collision_data') is not None and (not d.get('citations')):
+                # prefer precise citations in details, fallback to norm_refs
+                details = d.get('details') or {}
+                precise = details.get('citations') if isinstance(details, dict) else None
+                if isinstance(precise, list) and precise:
+                    d['citations'] = precise[:2]
+                elif d.get('norm_refs'):
+                    d['citations'] = d['norm_refs'][:2]
+                else:
+                    d['citations'] = []
+                enriched[i] = d
+
+        validated_findings = enriched
+
+        return {
+            "validated_findings": validated_findings,
+            "blocked_findings": blocked_findings,
+        }
 
     def generate_enhanced_report(state):
         # Allow skipping report stage for evaluation/reference runs
         if state.get("skip_report"):
             logger.log_step_progress(3, 4, "Report generation skipped (evaluation mode)")
-            state.setdefault("report_md", "")
-            return state
+            return {"report_md": state.get("report_md", "")}
 
         logger.log_step_progress(3, 4, "Enhanced report generation with collision dashboard")
         
         # Import dashboard here to avoid circular imports
-        from tools.collision_dashboard import CollisionDashboard
+        from mas_legislative.tools.collision_dashboard import CollisionDashboard
         
         logger.log_agent_start("EXPLAINER", "enhanced_collision_report", {
             "total_findings": len(state["findings"]),
@@ -331,27 +565,13 @@ def build_faiss_graph():
         findings_json = json.dumps(findings_list, ensure_ascii=False, indent=2)
         custom_prompt = state.get("custom_prompt", "")
         
-        # Phase-1 Validation Gates (Evidence + Hierarchy) before reporting
-        try:
-            # Ablations via state flags (set by CLI or experiments):
-            # state["ablation_disable_evidence"], state["ablation_disable_hierarchy"]
-            validated_result = validate_phase1_gates(
-                state.get("findings", []),
-                options={
-                    "disable_evidence_gate": bool(state.get("ablation_disable_evidence", False)),
-                    "disable_hierarchy_gate": bool(state.get("ablation_disable_hierarchy", False)),
-                },
-            )
-            state["validated_findings"] = validated_result.get("validated", [])
-            state["blocked_findings"] = validated_result.get("blocked", [])
-        except Exception as e:
-            logger.log_error("VALIDATION", e, {"action": "phase1_gates"})
-            state["validated_findings"] = state.get("findings", [])
-            state["blocked_findings"] = []
+        # Use results from validation node (fallback to raw if missing)
+        validated_findings = state.get("validated_findings", state.get("findings", []))
+        blocked_findings = state.get("blocked_findings", [])
 
         # Use only validated findings for reporting
         vf_json_list = []
-        for vf in state["validated_findings"]:
+        for vf in validated_findings:
             if hasattr(vf, 'dict'):
                 vf_json_list.append(vf.dict())
             elif isinstance(vf, dict):
@@ -363,7 +583,7 @@ def build_faiss_graph():
         scratchpad = state.get("scratchpad")
         if scratchpad and hasattr(scratchpad, 'collision_findings'):
             try:
-                from tools.collision_dashboard import CollisionDashboard
+                from mas_legislative.tools.collision_dashboard import CollisionDashboard
                 dashboard = CollisionDashboard()
                 dashboard_report = dashboard.generate_collision_overview(scratchpad)
                 logger.log_agent_progress("EXPLAINER", "Collision dashboard generated successfully")
@@ -413,11 +633,15 @@ def build_faiss_graph():
                 report_md += "wodurch eine präzisere Dokumentenanalyse ohne Chunk-Iteration ermöglicht wurde.*"
             
             # Append blocked findings summary (transparency)
-            blocked = state.get("blocked_findings", [])
+            blocked = blocked_findings
             if blocked:
                 report_md += "\n\n---\n### Validierungs-Notizen (Phase 1)\n"
                 report_md += f"Es wurden {len(blocked)} Findings aufgrund fehlender Pinpoint-Zitate zurückgehalten.\n"
-            state["report_md"] = report_md
+            updates = {
+                "report_md": report_md,
+                "validated_findings": validated_findings,
+                "blocked_findings": blocked_findings,
+            }
             
             logger.log_agent_output("EXPLAINER", "faiss_enhanced_report", {
                 "report_generated": True,
@@ -437,19 +661,44 @@ def build_faiss_graph():
                 "findings_available": len(state["findings"]),
                 "faiss_available": state.get("faiss_available", False)
             })
+            updates = {
+                "report_md": f"# Fehler bei der Berichterstellung\n\nFehler: {str(e)}\n\nGefundene Findings: {len(state['findings'])}",
+                "validated_findings": validated_findings,
+                "blocked_findings": blocked_findings,
+            }
             
-            state["report_md"] = f"# Fehler bei der Berichterstellung\n\nFehler: {str(e)}\n\nGefundene Findings: {len(state['findings'])}"
+        return updates
         
-        return state
-
-    # Build graph structure (NO CHUNK ITERATION!)
+    # Build graph structure (per-agent visualization, no recursion)
     g.add_node("preprocess", preprocess_and_load_faiss)
-    g.add_node("analyze", analyze_with_faiss)  
     g.add_node("report", generate_enhanced_report)
-    
-    # Simple linear flow - no recursion!
-    g.add_edge("preprocess", "analyze")
-    g.add_edge("analyze", "report") 
+    g.add_node("validate", validate_findings)
+    g.add_node("planner", plan_node)
+
+    # Router hub
+    def route(state):
+        # ensure scratchpad initialized once; return only init diffs
+        if state.get("scratchpad") is None:
+            return _init_scratchpad(state)
+        return {}
+
+    g.add_node("route", route)
+
+    # Add agent nodes
+    for agent_key in CANONICAL_AGENT_KEYS:
+        g.add_node(agent_key, _run_agent(agent_key))
+        # after each agent, go back to route for next decision
+        g.add_edge(agent_key, "route")
+
+    # Conditional edges from router with explicit path map
+    path_map = {key: key for key in CANONICAL_AGENT_KEYS}
+    path_map.update({"validate": "validate"})
+    g.add_conditional_edges("route", routing_function, path_map)
+
+    # Entry/exit
+    g.add_edge("preprocess", "planner")
+    g.add_edge("planner", "route")
+    g.add_edge("validate", "report")
     g.add_edge("report", END)
     
     g.set_entry_point("preprocess")

@@ -12,15 +12,15 @@ import shutil
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from config import EMBEDDING_MODEL, OPENAI_API_KEY
-from utils.logger import logger
+from mas_legislative.config import EMBEDDING_MODEL, OPENAI_API_KEY
+from mas_legislative.utils.logger import logger
 
 try:
     import faiss
     from langchain_openai import OpenAIEmbeddings
     # Ensure LangSmith env vars are loaded if needed
     from dotenv import load_dotenv
-    load_dotenv("/Users/karsten/MAT/.env")
+    load_dotenv(os.getenv("ENV_FILE", ".env"))
     from langchain_community.vectorstores import FAISS
     from langchain_community.docstore.in_memory import InMemoryDocstore
     from langchain.schema import Document

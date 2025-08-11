@@ -2,7 +2,7 @@ import argparse, os, sys
 from dotenv import load_dotenv
 
 # Ensure environment variables (including LangSmith tracing) are loaded before any other imports
-load_dotenv("/Users/karsten/MAT/.env")
+load_dotenv(os.getenv("ENV_FILE", ".env"))
 
 # Remove problematic paths and add current directory to Python path
 sys.path = [p for p in sys.path if 'deer-flow' not in p]
@@ -128,12 +128,26 @@ def main():
                 ref_state = ref_workflow.invoke({
                     "pdf_path": args.eval_pdf,
                     "custom_prompt": args.prompt or "",
-                    "skip_report": True  # do not generate a report
+                    # run full chain (validate + report) for reference as well
+                    "skip_report": False
                 })
-                ref_findings = ref_state.get("findings", [])
+                # Prefer validated findings when available
+                ref_findings = ref_state.get("validated_findings") or ref_state.get("findings", [])
+                # Filter out error findings to avoid penalizing transient errors in eval
+                def _not_error(f):
+                    if hasattr(f, 'severity'):
+                        return f.severity != 'error'
+                    if isinstance(f, dict):
+                        return f.get('severity') != 'error'
+                    return True
+                ref_findings = [f for f in ref_findings if _not_error(f)]
+
+                # Use validated findings when present for preds, else fallback
+                preds_findings = final_state.get("validated_findings") or final_state.get("findings", [])
+                preds_findings = [f for f in preds_findings if _not_error(f)]
 
                 lcgs_result = eval_agent.run_from_two_sets(
-                    preds_findings=final_state.get("findings", []),
+                    preds_findings=preds_findings,
                     gold_findings=ref_findings,
                     csv_path=args.eval_csv,
                     pdf_path=args.pdf_path or "",

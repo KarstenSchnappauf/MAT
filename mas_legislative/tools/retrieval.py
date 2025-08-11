@@ -7,10 +7,10 @@ import os
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from config import *
-from utils.logger import logger
+from mas_legislative.config import *
+from mas_legislative.utils.logger import logger
 from dotenv import load_dotenv
-load_dotenv("/Users/karsten/MAT/.env")
+load_dotenv(os.getenv("ENV_FILE", ".env"))
 import openai
 import tiktoken
 from collections import Counter
@@ -278,8 +278,14 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
         "confidence_threshold": confidence_threshold
     })
     
+    # Bias eu_law weight for EU/Verfassung keywords
+    weights = None
+    ql = query.lower()
+    if any(k in ql for k in ["eu", "european", "richtlinie", "verordnung", "grundrecht", "verfassung", "aeuv", "grch"]):
+        weights = {c: (0.7 if c == EU_LAW_COLLECTION else 0.3) for c in collections}
+
     # Search all collections
-    all_results = dual_collection_search(query, collections, top_k)
+    all_results = dual_collection_search(query, collections, top_k, collection_weights=weights)
     
     # Assess confidence based on score distribution and collection diversity
     confidence_metrics = _assess_search_confidence(all_results, collections)
@@ -384,6 +390,130 @@ def _recommend_additional_collections(query: str, confidence_metrics: Dict, curr
         recommendations.extend([c for c in all_collections if c not in current_collections])
     
     return list(set(recommendations))  # Remove duplicates
+
+
+# =====================
+# Robust retrieval loop
+# =====================
+def _generate_query_variants(query: str) -> List[str]:
+    """Create improved query variants for retries (legal qualifiers, citations, synonyms)."""
+    q = query.strip()
+    variants = [q]
+    # Add German legal qualifiers
+    variants.append(f"Deutschland Recht Gesetz {q}")
+    # Add EU focus
+    variants.append(f"EU Recht Richtlinie Verordnung {q}")
+    # Extract simple citations and emphasize
+    try:
+        import re
+        cites = re.findall(r"(Art\.?\s*\d+\s*[A-Za-z]*\s*(GG|AEUV|TFEU)|§\s*\d+[a-zA-Z\-]*)", q, re.IGNORECASE)
+        if cites:
+            cite_tokens = " ".join(sorted({c[0] for c in cites}))
+            variants.append(f"{cite_tokens} {q}")
+    except Exception:
+        pass
+    # Deduplicate while preserving order
+    seen = set()
+    uniq = []
+    for v in variants:
+        if v not in seen:
+            uniq.append(v)
+            seen.add(v)
+    return uniq
+
+
+def robust_smart_collection_search(
+    query: str,
+    collections: List[str],
+    top_k: int = TOP_K,
+    confidence_threshold: float = 0.7,
+    max_retries: int = 2,
+    enable_deep_web: bool = True,
+) -> Dict[str, Any]:
+    """
+    Retry-aware retrieval with query variants, adaptive weights/top_k, and optional deep web fallback.
+
+    Returns dict with keys: results, confidence_metrics, attempts, used_web, web_results, query_used.
+    """
+    logger.log_agent_start("RETRIEVAL", "robust_smart_collection_search", {
+        "collections": collections,
+        "top_k": top_k,
+        "confidence_threshold": confidence_threshold,
+        "max_retries": max_retries,
+    })
+
+    attempts: List[Dict[str, Any]] = []
+    best: Dict[str, Any] = {"results": [], "confidence_metrics": {"overall_confidence": 0.0}}
+
+    # Initial attempt using existing smart search
+    initial = smart_collection_search(query, collections, top_k, confidence_threshold)
+    attempts.append({"query": query, "confidence": initial["confidence_metrics"].get("overall_confidence", 0.0), "results": len(initial.get("results", []))})
+    best = initial
+    if initial["confidence_metrics"].get("overall_confidence", 0.0) >= confidence_threshold:
+        initial.update({"attempts": attempts, "used_web": False, "web_results": [], "query_used": query})
+        return initial
+
+    # Retry with improved query variants and increased top_k
+    variants = _generate_query_variants(query)
+    cur_top_k = max(top_k, 8)
+    used_weights = None
+    for i, variant in enumerate(variants[1:max_retries+1], start=1):
+        # Bias EU weight if EU cues present
+        ql = variant.lower()
+        if any(k in ql for k in ["eu", "european", "richtlinie", "verordnung", "grundrecht", "verfassung", "aeuv", "grch"]):
+            used_weights = {c: (0.7 if c == EU_LAW_COLLECTION else 0.3) for c in collections}
+        else:
+            used_weights = None
+
+        cur_top_k = min(cur_top_k + 4, 24)
+        results = dual_collection_search(variant, collections, cur_top_k, collection_weights=used_weights)
+        cm = _assess_search_confidence(results, collections)
+        attempt = {"query": variant, "confidence": cm.get("overall_confidence", 0.0), "results": len(results), "top_k": cur_top_k}
+        attempts.append(attempt)
+
+        # Keep the best seen result
+        if cm.get("overall_confidence", 0.0) > best["confidence_metrics"].get("overall_confidence", 0.0):
+            best = {
+                "results": results,
+                "high_confidence_results": [r for r in results if r.get("weighted_score", r.get("score", 0)) >= confidence_threshold],
+                "confidence_metrics": cm,
+                "needs_additional_search": cm.get("overall_confidence", 0.0) < confidence_threshold,
+                "recommended_additional_collections": _recommend_additional_collections(variant, cm, collections),
+            }
+
+        if cm.get("overall_confidence", 0.0) >= confidence_threshold:
+            best.update({"attempts": attempts, "used_web": False, "web_results": [], "query_used": variant})
+            return best
+
+    # Deep web fallback
+    web_results: List[Dict[str, Any]] = []
+    if enable_deep_web:
+        try:
+            from mas_legislative.tools.tavily_search import TavilyLegalSearch
+            tav = TavilyLegalSearch()
+            if tav.available:
+                # Use the best variant for web search
+                best_query = attempts[-1]["query"] if attempts else query
+                web_pack = tav.search_specific_legal_topic(best_query, context="EU/DE Gesetzgebung Rechtsentwicklung")
+                web_results = web_pack.get("results", []) if isinstance(web_pack, dict) else []
+        except Exception as e:
+            logger.log_error("RETRIEVAL", e, {"action": "deep_web_fallback"})
+
+    best.update({
+        "attempts": attempts,
+        "used_web": bool(web_results),
+        "web_results": web_results,
+        "query_used": attempts[-1]["query"] if attempts else query,
+    })
+
+    logger.log_agent_output("RETRIEVAL", "robust_smart_collection_search", {
+        "final_confidence": best["confidence_metrics"].get("overall_confidence", 0.0),
+        "attempt_count": len(attempts),
+        "used_web": bool(web_results),
+        "results": len(best.get("results", [])),
+    }, {"attempts": attempts})
+
+    return best
 
 # Additional utility functions for collection management
 def get_available_collections() -> List[str]:

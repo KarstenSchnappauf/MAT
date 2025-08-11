@@ -3,20 +3,17 @@ import os
 import time
 from datetime import datetime
 
-# Add parent directory to path for imports
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from agents.base import BaseAgent, Finding, CollisionData, NormReference, AgentScratchpad
-from config import *
+from mas_legislative.agents.base import BaseAgent, Finding, CollisionData, NormReference, AgentScratchpad
+from mas_legislative.config import *
 from typing import List, Dict, Any, Optional, Tuple
 from langchain_openai import ChatOpenAI
 from langchain.prompts import ChatPromptTemplate
 import json
 
 # Import enhanced retrieval and web search
-from tools.retrieval import smart_collection_search, dual_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
-from tools.tavily_search import search_legal_topic
-from utils.logger import logger
+from mas_legislative.tools.retrieval import smart_collection_search, dual_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
+from mas_legislative.tools.tavily_search import search_legal_topic
+from mas_legislative.utils.logger import logger
 
 class AdvancedCollisionDetector(BaseAgent):
     """
@@ -85,7 +82,9 @@ class AdvancedCollisionDetector(BaseAgent):
             "  'detailed_analysis': 'umfassende begründung mit normverweisen',\n"
             "  'requires_web_research': bool,\n"
             "  'requires_o3_reasoning': bool,\n"
-            "  'citation_sources': ['BGH-Standard Format mit Qdrant-IDs']\n"
+            "  'citation_sources': ['BGH-Standard Format mit Qdrant-IDs'],\n"
+            "  'remedy': 'amend|narrow-interpret|disapply',\n"
+            "  'hierarchy': 'eu_primacy|lex_specialis|lex_posterior|gg_supremacy'\n"
             "}}"
         )
         

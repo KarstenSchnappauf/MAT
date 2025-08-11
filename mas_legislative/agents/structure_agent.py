@@ -3,20 +3,17 @@ import os
 import time
 from datetime import datetime
 
-# Add parent directory to path for imports
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from agents.base import BaseAgent, Finding, CollisionData, NormReference, AgentScratchpad
-from config import *
+from mas_legislative.agents.base import BaseAgent, Finding, CollisionData, NormReference, AgentScratchpad
+from mas_legislative.config import *
 from typing import List, Dict, Any, Optional
 from langchain_openai import ChatOpenAI
 from langchain.prompts import ChatPromptTemplate
 import json
 
 # Import enhanced retrieval and web search
-from tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
-from tools.tavily_search import search_legal_topic
-from utils.logger import logger
+from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
+from mas_legislative.tools.tavily_search import search_legal_topic
+from mas_legislative.utils.logger import logger
 
 class AdvancedStructureAgent(BaseAgent):
     """
@@ -64,7 +61,7 @@ class AdvancedStructureAgent(BaseAgent):
             "Nutze verfügbare METADATEN (chunk_type, paragraph_level, references, law_title) "
             "für präzise Strukturanalyse.\n\n"
             
-            "Antworte als JSON:\n"
+            "Antworte als JSON (inkl. remedy/hierarchy/citations bei Kollisionen):\n"
             "{{\n"
             "  'structure_issues': [{{'type': 'gliederung|überschrift|verweisung|hierarchie|kollision', 'description': '', 'severity': 'critical|high|medium|low', 'affected_element': '', 'suggested_fix': ''}}],\n"
             "  'collision_detected': bool,\n"
@@ -77,7 +74,10 @@ class AdvancedStructureAgent(BaseAgent):
             "  'strukturelle_lücken': [{{'type': '', 'beschreibung': '', 'position': ''}}],\n"
             "  'verweisungsfehler': [{{'quelle': '', 'ziel': '', 'fehlertyp': '', 'korrektur': ''}}],\n"
             "  'norm_references': ['detaillierte referenzen'],\n"
+            "  'citations': ['präzise zitate (Art./§, Abs., Rn./ECLI)'],\n"
             "  'resolution_strategy': 'strukturelle lösungsstrategie',\n"
+            "  'remedy': 'amend|narrow-interpret|disapply',\n"
+            "  'hierarchy': 'eu_primacy|lex_specialis|lex_posterior|gg_supremacy',\n"
             "  'confidence': 0.0-1.0,\n"
             "  'detailed_analysis': 'umfassende strukturanalyse',\n"
             "  'requires_web_research': bool\n"

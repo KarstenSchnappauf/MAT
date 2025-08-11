@@ -1,0 +1,15 @@
+{
+  "$schema": "https://raw.githubusercontent.com/langchain-ai/langgraph/main/langgraph.schema.json",
+  "graphs": {
+    "agent": "mas_legislative.graph.mas_graph_faiss:build_faiss_graph"
+  },
+  "env": [
+    ".env"
+  ],
+  "python_version": "3.11",
+  "dependencies": {
+    "python": "mas_legislative/requirements_mat.txt"
+  }
+}
+
+

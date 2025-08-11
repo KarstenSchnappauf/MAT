@@ -17,8 +17,8 @@ import json
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agents.base import AgentScratchpad, CollisionData, Finding, NormReference
-from utils.logger import logger
+from mas_legislative.agents.base import AgentScratchpad, CollisionData, Finding, NormReference
+from mas_legislative.utils.logger import logger
 
 class CollisionDashboard:
     """
@@ -35,7 +35,7 @@ class CollisionDashboard:
     def __init__(self):
         # O3 Model for enhanced recommendations
         from langchain_openai import ChatOpenAI
-        from config import OPENAI_API_KEY
+        from mas_legislative.config import OPENAI_API_KEY
         
         # 🆕 O3 Model for enhanced dashboard recommendations
         self.o3_model = ChatOpenAI(

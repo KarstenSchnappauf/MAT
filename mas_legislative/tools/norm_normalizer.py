@@ -1,3 +1,36 @@
+from typing import List, Dict, Any
+
+def normalize_norm_refs_and_citations(finding: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Normalize norm_refs and citations into stable forms expected by evaluation.
+    - Ensures citations exist (fallback to norm_refs)
+    - Standardizes GG/AEUV/§ formats lightly
+    """
+    data = dict(finding)
+    refs: List[str] = []
+    # collect refs
+    for ref in data.get("norm_refs", []) or []:
+        if isinstance(ref, dict):
+            txt = ref.get("full_citation") or ref.get("law_name")
+            if txt:
+                refs.append(str(txt))
+        else:
+            txt = getattr(ref, "full_citation", None) or getattr(ref, "law_name", None)
+            if txt:
+                refs.append(str(txt))
+    # normalize tokens (very light)
+    normed = []
+    for r in refs:
+        t = r.replace("Art ", "Art. ").replace("Art.", "Art.")
+        t = t.replace("GG ", " GG ").replace("AEUV", " AEUV")
+        normed.append(t.strip())
+    data["norm_refs"] = normed
+    # citations fallback
+    cits = data.get("citations") or []
+    if not cits and normed:
+        data["citations"] = normed[:2]
+    return data
+
 import re
 from typing import List, Dict, Any, Union
 

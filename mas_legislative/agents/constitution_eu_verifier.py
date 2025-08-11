@@ -1,11 +1,8 @@
 import sys
 import os
 
-# Add parent directory to path for imports
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from agents.base import BaseAgent, Finding, ConfidenceMetrics
-from config import *
+from mas_legislative.agents.base import BaseAgent, Finding, ConfidenceMetrics
+from mas_legislative.config import *
 from typing import List, Dict, Any, Optional, Tuple
 from langchain_openai import ChatOpenAI
 from langchain.prompts import ChatPromptTemplate
@@ -14,10 +11,9 @@ import sys
 import os
 
 # Import dual collection search
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tools.retrieval import smart_collection_search, dual_collection_search, EU_LAW_COLLECTION, QDRANT_COLLECTION
-from tools.tavily_search import search_legal_topic
-from utils.logger import logger
+from mas_legislative.tools.retrieval import smart_collection_search, dual_collection_search, EU_LAW_COLLECTION, QDRANT_COLLECTION, robust_smart_collection_search
+from mas_legislative.tools.tavily_search import search_legal_topic
+from mas_legislative.utils.logger import logger
 
 class ConstitutionEUVerifier(BaseAgent):
     def __init__(self):
@@ -28,6 +24,11 @@ class ConstitutionEUVerifier(BaseAgent):
         )
         self.model_name = AGENT_MODEL
         self.llm = ChatOpenAI(model=self.model_name, temperature=0.0, openai_api_key=OPENAI_API_KEY)
+        # O3 model for enforced reasoning pass
+        try:
+            self.o3_model = ChatOpenAI(model="o3", temperature=1)
+        except Exception:
+            self.o3_model = None
         self.primary_prompt = ChatPromptTemplate.from_messages([
             ("system", self.system_prompt),
             ("user", "DRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}")
@@ -39,9 +40,23 @@ class ConstitutionEUVerifier(BaseAgent):
                 "Du führst eine umfassende Verfassungs- und EU-Rechtsprüfung durch. "
                 "Du hast Zugriff auf deutsche Gesetze UND EU-Recht. Nutze beide Quellen optimal. "
                 "Antworte als JSON: {{'issue': str, 'confidence': 0-1, 'norm_refs': list, 'severity': str, "
-                "'constitutional_analysis': str, 'eu_law_analysis': str, 'final_assessment': str}}"
+                "'constitutional_analysis': str, 'eu_law_analysis': str, 'final_assessment': str, "
+                "'remedy': 'amend|narrow-interpret|disapply', 'hierarchy': 'eu_primacy|lex_specialis|lex_posterior|gg_supremacy'}}"
             )),
             ("user", "DRAFT_CHUNK:\n{chunk}\n---\nDE_CONTEXT:\n{de_context}\n---\nEU_CONTEXT:\n{eu_context}")
+        ])
+
+        # Enforced fields prompt (o3) to guarantee remedy/hierarchy/citations
+        self.enforced_fields_prompt = ChatPromptTemplate.from_messages([
+            ("system", (
+                "Du führst eine VERPFLICHTENDE Verfassungs- und EU-Rechtsprüfung durch. "
+                "Gib ZWINGEND remedy, hierarchy und citations an. Antworte als JSON: "
+                "{'issue': str, 'confidence': 0-1, 'norm_refs': list, 'severity': str, "
+                "'constitutional_analysis': str, 'eu_law_analysis': str, 'final_assessment': str, "
+                "'remedy': 'amend|narrow-interpret|disapply', 'hierarchy': 'eu_primacy|lex_specialis|lex_posterior|gg_supremacy', "
+                "'citations': ['präzise zitate (Art./§, Abs., Rn./ECLI)']}"
+            )),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n---\nDE_KONTEXT:\n{de_context}\n---\nEU_KONTEXT:\n{eu_context}")
         ])
         
         # Collections preference based on agent role
@@ -72,8 +87,26 @@ class ConstitutionEUVerifier(BaseAgent):
         # Step 2: Assess if we need additional EU law sources
         if initial_finding.confidence_metrics and initial_finding.confidence_metrics.needs_additional_sources:
             # Perform enhanced search if confidence is low
+            best = initial_finding
             enhanced_finding = self._perform_enhanced_analysis(chunk, collections, planning_context)
-            return enhanced_finding
+            if enhanced_finding and enhanced_finding.confidence > (best.confidence or 0.0):
+                best = enhanced_finding
+            # EU-focused retry
+            try:
+                eu_retry = self._eu_focused_retry(chunk, collections)
+            except Exception:
+                eu_retry = None
+            if eu_retry and eu_retry.confidence > (best.confidence or 0.0):
+                best = eu_retry
+            # O3 enforced pass with mandatory fields if still low (<0.65)
+            if (best.confidence or 0.0) < 0.65:
+                try:
+                    enforced = self._o3_enforced_pass(chunk)
+                except Exception:
+                    enforced = None
+                if enforced and enforced.confidence > (best.confidence or 0.0):
+                    best = enforced
+            return best
         
         # Optional: enhance with scratchpad awareness if provided
         if scratchpad and hasattr(scratchpad, 'collision_findings'):
@@ -89,7 +122,8 @@ class ConstitutionEUVerifier(BaseAgent):
 
     def run_with_collections(self, chunk: str, collections: List[str], 
                            collection_weights: Dict[str, float] = None,
-                           custom_prompt: str = "") -> Tuple[Finding, Dict[str, Any]]:
+                           custom_prompt: str = "",
+                           top_k_override: int = None) -> Tuple[Finding, Dict[str, Any]]:
         """
         Run analysis with specific collections and return search context
         
@@ -101,16 +135,24 @@ class ConstitutionEUVerifier(BaseAgent):
         Returns:
             Tuple of (Finding, search_context)
         """
-        # Perform smart collection search
-        search_result = smart_collection_search(
+        # Perform robust collection search with retries and optional deep web
+        search_result = robust_smart_collection_search(
             query=chunk,
             collections=collections,
-            top_k=TOP_K,
-            confidence_threshold=self.confidence_threshold
+            top_k=(top_k_override or TOP_K),
+            confidence_threshold=self.confidence_threshold,
+            max_retries=2,
+            enable_deep_web=True
         )
         
-        retrieved_docs = search_result["results"]
-        confidence_metrics = search_result["confidence_metrics"]
+        retrieved_docs = search_result.get("results", [])
+        confidence_metrics = search_result.get("confidence_metrics", {})
+        # Attach attempts/web info for later diagnostics
+        search_diag = {
+            "attempts": search_result.get("attempts", []),
+            "used_web": search_result.get("used_web", False),
+            "query_used": search_result.get("query_used", chunk[:120])
+        }
         
         # Separate contexts by collection for comprehensive analysis
         de_context = "\n\n".join([
@@ -136,7 +178,8 @@ class ConstitutionEUVerifier(BaseAgent):
             "retrieved_documents": retrieved_docs,
             "query": chunk,
             "search_confidence": confidence_metrics,
-            "collections_used": collections
+            "collections_used": collections,
+            "retrieval_diagnostics": search_diag
         })
         
         # Determine if additional sources are needed
@@ -154,6 +197,64 @@ class ConstitutionEUVerifier(BaseAgent):
         }
         
         return finding, search_context
+
+    def _eu_focused_retry(self, chunk: str, base_collections: List[str]) -> Optional[Finding]:
+        collections = list(set((base_collections or []) + [EU_LAW_COLLECTION, QDRANT_COLLECTION]))
+        weights = {c: (0.7 if c == EU_LAW_COLLECTION else 0.3) for c in collections}
+        finding, _ = self.run_with_collections(
+            chunk=chunk,
+            collections=collections,
+            collection_weights=weights,
+            custom_prompt="",
+            top_k_override=max(24, TOP_K)
+        )
+        return finding
+
+    def _o3_enforced_pass(self, chunk: str) -> Optional[Finding]:
+        if not self.o3_model:
+            return None
+        # Build fresh contexts for enforcement
+        sr = robust_smart_collection_search(
+            query=chunk,
+            collections=[QDRANT_COLLECTION, EU_LAW_COLLECTION],
+            top_k=max(20, TOP_K),
+            confidence_threshold=0.6,
+            max_retries=2,
+            enable_deep_web=False
+        )
+        docs = sr.get("results", [])
+        de_context = "\n\n".join([r.get("content", "") for r in docs if r.get("source_collection") == QDRANT_COLLECTION])[:2000]
+        eu_context = "\n\n".join([r.get("content", "") for r in docs if r.get("source_collection") == EU_LAW_COLLECTION])[:2000]
+        chain = self.enforced_fields_prompt | self.o3_model | (lambda x: x.content)
+        raw = chain.invoke({
+            "chunk": chunk,
+            "de_context": de_context,
+            "eu_context": eu_context,
+        })
+        try:
+            data = json.loads(raw)
+            # Ensure mandatory fields exist
+            data.setdefault("remedy", "amend")
+            data.setdefault("hierarchy", "eu_primacy")
+            if not data.get("citations"):
+                data["citations"] = []
+            return Finding(
+                issue=data.get("issue", "Verfassungs-/EU-Prüfung (enforced)"),
+                confidence=data.get("confidence", 0.6),
+                norm_refs=data.get("norm_refs", []),
+                severity=data.get("severity", "info"),
+                details={
+                    "constitutional_analysis": data.get("constitutional_analysis", ""),
+                    "eu_law_analysis": data.get("eu_law_analysis", ""),
+                    "final_assessment": data.get("final_assessment", ""),
+                    "remedy": data.get("remedy"),
+                    "hierarchy": data.get("hierarchy"),
+                    "citations": data.get("citations", []),
+                    "analysis_type": "o3_enforced"
+                }
+            )
+        except Exception:
+            return None
 
     def _perform_initial_analysis(self, chunk: str, context: str) -> Finding:
         """Perform initial analysis with legacy context"""
