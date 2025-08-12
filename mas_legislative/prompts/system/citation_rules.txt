@@ -1,0 +1,8 @@
+# params: temperature=0.0; top_p=1.0; max_tokens=200; language=de
+# CITATION RULES (DE/EU)
+# - EU: CELEX und ECLI verwenden, Anker für Artikel/Absatz: "Art. 23(1)"
+# - DE: Gesetz + § + Absatz/Satz: "KSG §4 Abs. 1 S. 2"; BVerfG ECLI, Rn.
+# - Jede Aussage muss mindestens eine präzise Zitation tragen.
+# - Qdrant-Quelle: "Qdrant-ID: <id> | <Law Title> <§/Art.>" zulässig als sekundäre Referenz.
+
+{{as_of_date}}

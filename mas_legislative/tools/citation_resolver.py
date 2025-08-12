@@ -14,13 +14,17 @@ PINPOINT_PATTERNS = [
     # Absätze / Sätze / Randnummern
     r"Abs\.?\s*\d+",
     r"S\.\s*\d+|Satz\s*\d+",
-    r"Rn\.?\s*\d+",
+    # Randnummern (mehrere Varianten: Rn., Rdnr., Randnummer; Bereiche und ff.)
+    r"Rn\.?\s*\d+(?:\s*(?:bis|-|–)\s*\d+)?(?:\s*ff\.?)*",
+    r"Rdnr\.?\s*\d+(?:\s*(?:bis|-|–)\s*\d+)?",
+    r"Randnummer\s*\d+(?:\s*(?:bis|-|–)\s*\d+)?",
     # EU norms
     r"Art\.?\s*\d+[a-zA-Z]*\s*(AEUV|TFEU|CFR)",
     r"(VO|Verordnung|RL|Richtlinie)\s*\(EU\)[^)\s]*\s*\d{4}/\d+",
     r"(Directive|Regulation)\s*\(EU\)\s*\d{4}/\d+\s*Art\.?\s*\d+[a-zA-Z]*",
     # Court identifiers (simple heuristics)
-    r"ECLI:[A-Z]{2,}:[A-Z]{2,}:\d{4}:\w+",
+    # ECLI: erlauben Buchstaben/Ziffern/._:- in der Entscheidungs-ID
+    r"ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+",
     r"(BVerfG|BGH|BVerwG|EuGH)\,?\s*(Urt\.|Urteil|Beschl\.|Beschluss).*?Az\.?\s*[A-Za-z0-9\s./-]+",
 ]
 

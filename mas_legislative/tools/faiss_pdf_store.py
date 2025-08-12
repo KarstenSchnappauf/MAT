@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mas_legislative.config import EMBEDDING_MODEL, OPENAI_API_KEY
 from mas_legislative.utils.logger import logger
+from mas_legislative.utils.text_sanitizer import sanitize_pdf_text
 
 try:
     import faiss
@@ -90,6 +91,9 @@ class PDFVectorStore:
                                     f"Reusing existing FAISS store for {pdf_path}")
             return True
         
+        # Sanitize incoming content to mitigate duplicated glyph overlays
+        pdf_text = sanitize_pdf_text(pdf_text)
+
         logger.log_agent_start("FAISS_PDF", "pdf_content_loading", {
             "pdf_path": pdf_path,
             "content_length": len(pdf_text),

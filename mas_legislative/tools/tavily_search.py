@@ -6,6 +6,7 @@ Provides web search capabilities for current legal information and context
 import sys
 import os
 from typing import List, Dict, Optional, Any
+from mas_legislative.utils.text_sanitizer import sanitize_query
 import json
 
 # Add parent directory to path for imports
@@ -84,7 +85,7 @@ class TavilyLegalSearch:
         })
         
         # Extract key legal concepts and issues for search
-        search_queries = self._generate_search_queries(findings, max_searches)
+        search_queries = [sanitize_query(q) for q in self._generate_search_queries(findings, max_searches)]
         
         all_results = []
         search_metadata = {
@@ -99,7 +100,7 @@ class TavilyLegalSearch:
                 logger.log_agent_progress("TAVILY", f"Executing search {i+1}/{len(search_queries)}", query[:100])
                 
                 # Execute search with German legal context
-                enhanced_query = f"Deutschland Recht Gesetz {query} aktuelle Rechtsprechung"
+                enhanced_query = f"Deutschland Recht Gesetz {query} site:bverfg.de OR site:juris.de OR site:eur-lex.europa.eu"
                 results = self.search_tool.invoke({"query": enhanced_query})
                 
                 processed_results = self._process_search_results(results, query)
@@ -165,11 +166,13 @@ class TavilyLegalSearch:
         })
         
         # Create focused query for specific legal topic
+        topic = sanitize_query(topic)
+        context = sanitize_query(context)
         query_parts = ["Deutschland", "Recht", "Gesetz", topic]
         if context:
             query_parts.append(context[:100])  # Limit context length
         
-        query = " ".join(query_parts) + " aktuelle Entwicklung"
+        query = " ".join(query_parts) + " site:bverfg.de OR site:juris.de OR site:eur-lex.europa.eu"
         
         try:
             results = self.search_tool.invoke({"query": query})
@@ -229,18 +232,18 @@ class TavilyLegalSearch:
         
         # Create queries from legal concepts
         for concept in list(legal_concepts)[:max_queries//2]:
-            queries.append(f"{concept} Rechtsprechung Kommentar")
+            queries.append(sanitize_query(f"{concept} Rechtsprechung Kommentar"))
         
         # Create queries from norm references
         for norm in list(norm_references)[:(max_queries - len(queries))]:
-            queries.append(f"{norm} aktuelle Anwendung")
+            queries.append(sanitize_query(f"{norm} aktuelle Anwendung"))
         
         # Fallback generic queries if no specific concepts found
         if not queries:
             queries = [
-                "Verfassungsrecht aktuelle Entwicklung",
-                "EU-Recht Deutschland Umsetzung",
-                "Gesetzgebung Rechtsprechung aktuell"
+                sanitize_query("Verfassungsrecht aktuelle Entwicklung"),
+                sanitize_query("EU-Recht Deutschland Umsetzung"),
+                sanitize_query("Gesetzgebung Rechtsprechung aktuell"),
             ][:max_queries]
         
         return queries[:max_queries]

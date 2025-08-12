@@ -19,6 +19,7 @@ def main():
     parser.add_argument("-o", "--output", default=OUTPUT_REPORT, help="Output Markdown file (default: reports/report.md)")
     parser.add_argument("--prompt", type=str, default="", help="Custom analysis instructions for the AI system")
     parser.add_argument("--pdf", action="store_true", help="Also export a nicely formatted PDF next to the Markdown report")
+    parser.add_argument("--audit", choices=["none", "light", "full"], default=os.getenv("MAS_AUDIT_LOG_LEVEL", "light"), help="Audit log level for JSONL run logs (overrides MAS_AUDIT_LOG_LEVEL)")
     # Evaluation flags
     parser.add_argument("--eval", action="store_true", help="Run LCGS evaluation after analysis")
 
@@ -53,6 +54,9 @@ def main():
             "architecture": "FAISS vector store (eliminates chunk recursion)"
         })
         
+        # Expose audit level as env for graph-level logging
+        if args.audit:
+            os.environ["MAS_AUDIT_LOG_LEVEL"] = args.audit
         workflow = build_faiss_graph()
         
         logger.log_agent_output("SYSTEM", "workflow_build", {
@@ -105,7 +109,7 @@ def main():
         total_findings = len(final_state.get("findings", []))
         logger.log_workflow_complete(total_findings, args.output)
 
-        # Optional LCGS evaluation
+        # Optional LCGS evaluation (content-only gold; no second MAS run)
         if args.eval:
             try:
                 from agents.eval_agent import EvalAgent
@@ -113,50 +117,56 @@ def main():
 
                 if not args.eval_pdf:
                     raise ValueError("--eval requires --eval-pdf")
-                
-                # Run a second analysis to produce findings for the reference PDF
-                logger.log_agent_start("EVAL", "reference_analysis", {
+
+                logger.log_agent_start("EVAL", "content_only_gold", {
                     "reference_pdf": args.eval_pdf
                 })
-                # Globally disable web search during eval runs
-                try:
-                    from tools.tavily_search import set_web_search_enabled
-                    set_web_search_enabled(False)
-                except Exception:
-                    pass
-                ref_workflow = build_faiss_graph()
-                ref_state = ref_workflow.invoke({
-                    "pdf_path": args.eval_pdf,
-                    "custom_prompt": args.prompt or "",
-                    # run full chain (validate + report) for reference as well
-                    "skip_report": False
-                })
-                # Prefer validated findings when available
-                ref_findings = ref_state.get("validated_findings") or ref_state.get("findings", [])
-                # Filter out error findings to avoid penalizing transient errors in eval
+
                 def _not_error(f):
                     if hasattr(f, 'severity'):
                         return f.severity != 'error'
                     if isinstance(f, dict):
                         return f.get('severity') != 'error'
                     return True
-                ref_findings = [f for f in ref_findings if _not_error(f)]
 
-                # Use validated findings when present for preds, else fallback
                 preds_findings = final_state.get("validated_findings") or final_state.get("findings", [])
                 preds_findings = [f for f in preds_findings if _not_error(f)]
 
-                lcgs_result = eval_agent.run_from_two_sets(
+                # Provide gold path and strict mode to downstream (reporter/gates)
+                os.environ["EVAL_GOLD_PDF_PATH"] = args.eval_pdf
+                os.environ.setdefault("EVAL_STRICT", "1")
+
+                lcgs_result = eval_agent.run_content_only(
                     preds_findings=preds_findings,
-                    gold_findings=ref_findings,
                     csv_path=args.eval_csv,
                     pdf_path=args.pdf_path or "",
                     report_path=args.output,
                     gold_pdf_path=args.eval_pdf,
                 )
 
-                logger.log_agent_output("EVAL", "lcgs", {"LCGS": lcgs_result.get("LCGS")})
-                print(f"LCGS: {lcgs_result.get('LCGS')} (raw: {lcgs_result.get('LCGS_raw')})")
+                # Unified display: always show percent and 0–1 side-by-side
+                def _fmt_scales(val):
+                    try:
+                        v = float(val or 0)
+                    except Exception:
+                        v = 0.0
+                    if v > 1.0:
+                        return f"{v:.2f}% ({v/100:.4f})"
+                    return f"{v*100:.2f}% ({v:.4f})"
+
+                l = lcgs_result.get("LCGS")
+                lr = lcgs_result.get("LCGS_raw")
+                logger.log_agent_output(
+                    "EVAL",
+                    "lcgs",
+                    {
+                        "LCGS_percent": (float(l) if isinstance(l, (int, float)) and float(l) > 1 else float(l or 0) * 100),
+                        "LCGS_0_1": (float(l)/100 if isinstance(l, (int, float)) and float(l) > 1 else float(l or 0)),
+                        "LCGS_raw_percent": (float(lr) if isinstance(lr, (int, float)) and float(lr) > 1 else float(lr or 0) * 100),
+                        "LCGS_raw_0_1": (float(lr)/100 if isinstance(lr, (int, float)) and float(lr) > 1 else float(lr or 0)),
+                    },
+                )
+                print(f"LCGS: {_fmt_scales(l)} (raw: {_fmt_scales(lr)})")
             except Exception as eval_err:
                 logger.log_error("EVAL", eval_err, {
                     "action": "lcgs_evaluation",

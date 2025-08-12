@@ -1,0 +1,6 @@
+# params: temperature=0.0; top_p=1.0; max_tokens=200; language=de
+# EU PRECEDENCE (Anwendungsvorrang)
+# - EU-Recht hat Anwendungsvorrang vor nationalem Recht (lex superior)
+# - Richtlinien: Umsetzungspflicht; Konflikte mit Umsetzungsgesetzen identifizieren
+# - Verordnungen: unmittelbare Geltung; Kollisionen sind regelmäßig zugunsten EU zu lösen
+# - as_of_date: {{as_of_date}}

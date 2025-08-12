@@ -1,9 +1,41 @@
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, List, Tuple, Union
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+from enum import Enum
 import json
 from datetime import datetime
 import threading
+import hashlib
+
+# ==========================================================
+# Shared, strict enums for collision typing and principles
+# ==========================================================
+
+class CollisionType(str, Enum):
+    """Strict collision type enumeration.
+
+    Examples:
+    - vertical: EU law (e.g., CELEX:32022L2555) ↔ German law (e.g., GG Art. 23)
+    - horizontal: Bundesgesetz ↔ Bundesgesetz
+    - cross_system: Constitutional ↔ Administrative
+    """
+    vertical = "vertical"
+    horizontal = "horizontal"
+    cross_system = "cross_system"
+    none = "none"
+
+
+class LegalPrinciple(str, Enum):
+    """Strict principle enumeration.
+
+    - lex_superior: higher norms prevail (e.g., EU primacy over national law)
+    - lex_specialis: specific rule overrides general one
+    - lex_posterior: later law supersedes earlier law
+    """
+    lex_superior = "lex_superior"
+    lex_specialis = "lex_specialis"
+    lex_posterior = "lex_posterior"
+    none = "none"
 
 class ConfidenceMetrics(BaseModel):
     overall_confidence: float = Field(..., ge=0, le=1)
@@ -14,7 +46,7 @@ class ConfidenceMetrics(BaseModel):
 
 class CollisionData(BaseModel):
     """Data structure for collision detection results"""
-    collision_type: str  # "vertical", "horizontal", "cross_system"
+    collision_type: str  # kept as str for backward compatibility; prefer CollisionType
     collision_severity: str  # "critical", "high", "medium", "low"
     affected_norms: List[str] = []
     conflicting_passages: List[Dict[str, Any]] = []
@@ -46,6 +78,50 @@ class AgentScratchpad(BaseModel):
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)
 
+# ==========================================================
+# Evidence and Retrieval typing aligned with Qdrant collections
+# ==========================================================
+
+class EvidenceSpan(BaseModel):
+    """Precise evidence slice in a retrieved document.
+
+    Offsets are character-based (UTF-8) when serialize_offsets_as_chars=True.
+
+    Examples (anchors):
+    - "§24(2)s2" for Bundesgesetz paragraph 24 Abs. 2 Satz 2
+    - "Art.23(1)" or CELEX anchor for EU directives (e.g., CELEX:32022L2555 Art. 23 Abs. 1)
+    """
+    doc_id: str
+    anchor: Optional[str] = None
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    rank: Optional[int] = None
+    score: Optional[float] = Field(default=None, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def _check_bounds(cls, values: "EvidenceSpan") -> "EvidenceSpan":  # type: ignore[name-defined]
+        if values.end < values.start:
+            raise ValueError("EvidenceSpan.end must be >= start")
+        return values
+
+
+class RetrievalItem(BaseModel):
+    """Normalized retrieval result aligned with Qdrant response shape.
+
+    - doc_id: Qdrant point id (stringified)
+    - collection: one of {"bundesgesetze", "eu_law"}
+    - score: similarity score (weighted or original)
+    - content: retrieved text chunk
+    - metadata: original payload metadata (law titles, paragraph indices, etc.)
+    """
+    doc_id: str
+    collection: str
+    score: float = Field(ge=0)
+    rank: Optional[int] = None
+    content: Optional[str] = None
+    metadata: Dict[str, Any] = {}
+    evidence_spans: List[EvidenceSpan] = []
+
 class Finding(BaseModel):
     issue: str
     confidence: float = Field(..., ge=0, le=1)
@@ -64,6 +140,41 @@ class Finding(BaseModel):
     timeframe: str = ""      # e.g., "as of 2024-07-01" or law version tag
     citations: List[str] = [] # normalized pinpoint citations (Art./§ + Abs./Rn./ECLI/Aktenzeichen)
     hierarchy: str = ""      # e.g., "gg_supremacy" | "eu_primacy" | "lex_specialis" | "lex_posterior"
+    # 🆕 Normalized fields (non-breaking, optional) for stricter downstream processing
+    collision_type: Optional[CollisionType] = None
+    principle: Optional[LegalPrinciple] = None
+    omissions: List[str] = []
+    explanation: Optional[str] = None
+    # Link citations to retrieval evidence via doc ids for validation
+    citation_doc_ids: List[str] = []
+
+
+class AuditLogLevel(str, Enum):
+    none = "none"
+    light = "light"
+    full = "full"
+
+
+class MetaInfo(BaseModel):
+    """Mandatory run metadata to guarantee reproducibility and traceability.
+
+    - jurisdiction_set: e.g., ["DE:bund", "EU:union"]
+    - index_version: corpus/index snapshot identifier, e.g., "bundesgesetze@2025-07-29|eu_law@2025-07-31"
+    - as_of_date: ISO date the analysis should consider (temporal validity)
+    - backbone_model: primary LLM backbone (e.g., o3 for planner, gpt-4o for agents)
+    - agents_enabled: list of agent names used in this run
+    """
+    jurisdiction_set: List[str]
+    index_version: str
+    as_of_date: str
+    backbone_model: str
+    agents_enabled: List[str]
+
+
+class ProvenanceEntry(BaseModel):
+    field_path: str  # dotted path inside RunRecord (e.g., "finding.citations")
+    agent: str
+    timestamp: datetime = Field(default_factory=datetime.now)
 
 class BaseAgent(ABC):
     system_prompt: str
@@ -137,6 +248,257 @@ class BaseAgent(ABC):
             "details": details or {}
         }
         self.performance_tracker[operation].append(metric)
+
+
+# ==========================================================
+# Central RunRecord for append-only JSONL audit trails
+# ==========================================================
+
+class RunRecord(BaseModel):
+    """Centralized record for a single analysis unit (case).
+
+    Includes retrieval context from Qdrant (bundesgesetze/eu_law), the normalized Finding,
+    and reproducibility metadata. Designed for fast JSONL logging.
+
+    Example (EU law citation): ELI/CELEX
+    - citations: ["CELEX:32022L2555 Art. 23 Abs. 1", "ECLI:EU:C:2024:123 Rn. 30"]
+    Example (German law citation):
+    - citations: ["BSIG §24 Abs. 2 S. 2", "BVerfG 1 BvR 966/09 Rn. 123"]
+    """
+
+    # Schema & control
+    schema_version: int = 1
+    audit_log_level: AuditLogLevel = AuditLogLevel.light
+    serialize_offsets_as_chars: bool = True
+
+    # Core fields
+    case_id: Optional[str] = None
+    query: str
+    retrieval: List[RetrievalItem] = []
+    finding: Finding
+    meta: MetaInfo
+
+    # Extensions
+    quality_tags: List[str] = []
+    provenance: List[ProvenanceEntry] = []
+    redactable_fields: List[str] = [
+        # Common internal fields to suppress in light logs
+        "finding.details.o3_detailed_reasoning",
+        "finding.details.collision_analysis",
+        "meta.backbone_model",  # can also be left if needed
+    ]
+
+    # ----------------------------
+    # Validation and consistency
+    # ----------------------------
+    @model_validator(mode="after")
+    def _validate_citation_doc_ids(cls, values: "RunRecord") -> "RunRecord":  # type: ignore[name-defined]
+        # If citation_doc_ids are present, they must be subset of retrieval doc_ids
+        if values.finding and values.finding.citation_doc_ids:
+            retrieved_ids = {r.doc_id for r in values.retrieval}
+            unknown = [cid for cid in values.finding.citation_doc_ids if cid not in retrieved_ids]
+            if unknown:
+                raise ValueError(
+                    f"citation_doc_ids not present in retrieval: {unknown[:3]}"
+                )
+        return values
+
+    # ----------------------------
+    # Provenance helpers
+    # ----------------------------
+    def record_provenance(self, field_path: str, agent_name: str) -> None:
+        self.provenance.append(ProvenanceEntry(field_path=field_path, agent=agent_name))
+
+    # ----------------------------
+    # Stable anonymized identifier
+    # ----------------------------
+    def hash_case_id(self) -> str:
+        """Generate stable, anonymized case id based on the query string.
+
+        This is deterministic across runs for the same query (lowercased, trimmed).
+        """
+        base = (self.query or "").strip().lower().encode("utf-8")
+        digest = hashlib.sha256(base).hexdigest()[:16]
+        return f"case_{digest}"
+
+    # ----------------------------
+    # Merge logic for multi-agent fusion
+    # ----------------------------
+    def merge_with(self, other: "RunRecord") -> "RunRecord":
+        """Deterministically merge two records.
+
+        Rules:
+        - retrieval: union by doc_id with best score (max) and best rank (min if present)
+        - finding: prefer higher confidence; otherwise keep existing, extend omissions and citations
+        - meta: keep current; extend agents_enabled as union
+        - provenance/quality_tags: concatenate (deduplicated)
+        """
+        # Merge retrieval
+        merged_map: Dict[str, RetrievalItem] = {r.doc_id: r for r in self.retrieval}
+        for r in other.retrieval:
+            if r.doc_id in merged_map:
+                base = merged_map[r.doc_id]
+                base.score = max(base.score, r.score)
+                # prefer minimal rank if both present
+                if r.rank is not None and (base.rank is None or r.rank < base.rank):
+                    base.rank = r.rank
+                # merge evidence spans
+                base.evidence_spans = base.evidence_spans or []
+                base.evidence_spans.extend(r.evidence_spans or [])
+            else:
+                merged_map[r.doc_id] = r
+        self.retrieval = list(merged_map.values())
+
+        # Merge finding
+        if other.finding and (other.finding.confidence > self.finding.confidence):
+            self.finding = other.finding
+        else:
+            # Extend omissions/citations conservatively
+            seen = set(self.finding.omissions)
+            for o in other.finding.omissions:
+                if o not in seen:
+                    self.finding.omissions.append(o)
+                    seen.add(o)
+            # Link citation doc ids
+            seen_c = set(self.finding.citation_doc_ids)
+            for c in other.finding.citation_doc_ids:
+                if c not in seen_c:
+                    self.finding.citation_doc_ids.append(c)
+                    seen_c.add(c)
+
+        # Merge meta
+        enabled = set(self.meta.agents_enabled)
+        for a in other.meta.agents_enabled:
+            if a not in enabled:
+                self.meta.agents_enabled.append(a)
+                enabled.add(a)
+
+        # Merge tags/provenance
+        tags = set(self.quality_tags)
+        for t in other.quality_tags:
+            if t not in tags:
+                self.quality_tags.append(t)
+                tags.add(t)
+        self.provenance.extend(other.provenance)
+
+        return self
+
+    # ----------------------------
+    # Redaction and serialization
+    # ----------------------------
+    def redact(self) -> None:
+        """Remove redactable fields from the record (in-place). Supports dotted paths."""
+        for path in self.redactable_fields:
+            parts = path.split(".")
+            target: Any = self
+            parent = None
+            key = None
+            try:
+                for p in parts:
+                    parent = target
+                    key = p
+                    target = getattr(target, p) if isinstance(target, BaseModel) else target.get(p)  # type: ignore
+                # Delete
+                if isinstance(parent, BaseModel):
+                    setattr(parent, key, None)  # type: ignore
+                elif isinstance(parent, dict):
+                    parent.pop(key, None)  # type: ignore
+            except Exception:
+                # ignore missing paths
+                continue
+
+    def to_dict(self, include_internal: bool = True) -> Dict[str, Any]:
+        data = self.model_dump()  # pydantic v2
+        if not include_internal:
+            data.pop("provenance", None)
+            data.pop("redactable_fields", None)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "RunRecord":
+        return cls(**data)
+
+    def to_jsonl_line(self) -> str:
+        """Serialize to a single JSONL line subject to audit_log_level."""
+        if self.audit_log_level == AuditLogLevel.none:
+            minimal = {
+                "schema_version": self.schema_version,
+                "case_id": self.case_id or self.hash_case_id(),
+                "query": self.query,
+                "timestamp": datetime.now().isoformat(),
+            }
+            return json.dumps(minimal, ensure_ascii=False)
+
+        if self.audit_log_level == AuditLogLevel.light:
+            # Copy then redact heavy internals
+            copy = self.model_copy(deep=True)
+            copy.redact()
+            data = copy.to_dict(include_internal=False)
+            return json.dumps(data, ensure_ascii=False)
+
+        # full
+        return json.dumps(self.to_dict(include_internal=True), ensure_ascii=False)
+
+    # ----------------------------
+    # Assertions and report rendering
+    # ----------------------------
+    def assert_internal_consistency(self) -> None:
+        """Raise AssertionError when record has inconsistent offsets or mismatches.
+
+        - EvidenceSpan bounds within their content length when available
+        - citation_doc_ids subset of retrieval ids (also enforced by validator)
+        """
+        content_map: Dict[str, int] = {}
+        for r in self.retrieval:
+            if r.content is not None:
+                content_map[r.doc_id] = len(r.content)
+        for r in self.retrieval:
+            for s in r.evidence_spans or []:
+                if r.doc_id in content_map:
+                    L = content_map[r.doc_id]
+                    if s.start < 0 or s.end < 0 or s.end < s.start or s.end > L:
+                        raise AssertionError(
+                            f"EvidenceSpan out of bounds for {r.doc_id}: {s.start}-{s.end} > {L}"
+                        )
+
+    def render_text_report(self) -> str:
+        """Minimal printable, dependency-free summary for quick auditing."""
+        lines = []
+        lines.append(f"Case: {self.case_id or self.hash_case_id()}")
+        lines.append(f"Query: {self.query}")
+        lines.append(f"Collections: {', '.join(sorted({r.collection for r in self.retrieval}))}")
+        lines.append(f"Finding.confidence: {self.finding.confidence:.2f}")
+        if self.finding.collision_type:
+            lines.append(f"Collision: {self.finding.collision_type}")
+        if self.finding.principle:
+            lines.append(f"Principle: {self.finding.principle}")
+        if self.finding.hierarchy:
+            lines.append(f"Hierarchy: {self.finding.hierarchy}")
+        if self.finding.citations:
+            lines.append(f"Citations: {len(self.finding.citations)} (e.g., {self.finding.citations[:2]})")
+        if self.quality_tags:
+            lines.append(f"Quality tags: {', '.join(self.quality_tags)}")
+        lines.append(f"Agents enabled: {', '.join(self.meta.agents_enabled)}")
+        lines.append(f"Index: {self.meta.index_version} | As of: {self.meta.as_of_date}")
+        return "\n".join(lines)
+
+    # ----------------------------
+    # Factories
+    # ----------------------------
+    @classmethod
+    def empty_record(cls, query: str, *, meta: MetaInfo) -> "RunRecord":
+        dummy_finding = Finding(issue="", confidence=0.0)
+        rr = cls(query=query, retrieval=[], finding=dummy_finding, meta=meta)
+        rr.case_id = rr.hash_case_id()
+        return rr
+
+    @classmethod
+    def from_agent(cls, agent_name: str, payload: Dict[str, Any], *, query: str, meta: MetaInfo) -> "RunRecord":
+        finding = Finding(**payload) if isinstance(payload, dict) else Finding(issue=str(payload), confidence=0.0)
+        rr = cls(query=query, retrieval=[], finding=finding, meta=meta)
+        rr.case_id = rr.hash_case_id()
+        rr.record_provenance("finding", agent_name)
+        return rr
 
     def assess_confidence(self, finding: Finding, context: Dict[str, Any] = None) -> ConfidenceMetrics:
         """

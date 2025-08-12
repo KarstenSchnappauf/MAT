@@ -9,6 +9,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mas_legislative.config import *
 from mas_legislative.utils.logger import logger
+from mas_legislative.utils.text_sanitizer import sanitize_query
+from mas_legislative.agents.base import RetrievalItem, EvidenceSpan
 from dotenv import load_dotenv
 load_dotenv(os.getenv("ENV_FILE", ".env"))
 import openai
@@ -57,8 +59,9 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
     if collection_weights is None:
         collection_weights = {col: 1.0 for col in collections}
     
+    clean_q = sanitize_query(query)
     logger.log_agent_start("RETRIEVAL", "dual_collection_search", {
-        "query": query[:200],
+        "query": clean_q[:200],
         "collections": collections,
         "top_k_per_collection": top_k,
         "collection_weights": collection_weights
@@ -72,7 +75,7 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
             logger.log_agent_progress("RETRIEVAL", f"Searching collection: {collection}")
             
             # Get results from this collection
-            collection_results = _search_single_collection(query, collection, top_k)
+            collection_results = _search_single_collection(clean_q, collection, top_k)
             
             # Add collection metadata and apply weighting
             weight = collection_weights.get(collection, 1.0)
@@ -124,6 +127,28 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
     })
     
     return final_results
+
+
+def to_retrieval_items(results: List[Dict]) -> List[RetrievalItem]:
+    """Convert raw dual_collection_search results to normalized RetrievalItem list.
+
+    Expected input keys per result: id, score, content, metadata, parent_law, collection_type.
+    """
+    items: List[RetrievalItem] = []
+    for i, r in enumerate(results):
+        doc_id = str(r.get("id", ""))
+        collection = r.get("collection_type") or r.get("source_collection") or "bundesgesetze"
+        item = RetrievalItem(
+            doc_id=doc_id,
+            collection=collection,
+            score=float(r.get("weighted_score", r.get("score", 0.0)) or 0.0),
+            rank=i + 1,
+            content=r.get("content"),
+            metadata=r.get("metadata", {}),
+            evidence_spans=[],
+        )
+        items.append(item)
+    return items
 
 def _search_single_collection(query: str, collection_name: str, top_k: int) -> List[Dict]:
     """Search a single collection with hybrid search"""
@@ -256,7 +281,8 @@ def hybrid_search(query:str, top_k:int=TOP_K) -> List[Dict]:
     Legacy hybrid search function - maintained for backward compatibility
     Searches only the bundesgesetze collection
     """
-    return dual_collection_search(query, [QDRANT_COLLECTION], top_k)
+    clean_q = sanitize_query(query)
+    return dual_collection_search(clean_q, [QDRANT_COLLECTION], top_k)
 
 def smart_collection_search(query: str, collections: List[str], top_k: int = TOP_K, 
                            confidence_threshold: float = 0.7) -> Dict[str, Any]:
@@ -272,20 +298,21 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
     Returns:
         Dict with results and confidence metrics
     """
+    clean_q = sanitize_query(query)
     logger.log_agent_start("RETRIEVAL", "smart_collection_search", {
-        "query": query[:200],
+        "query": clean_q[:200],
         "collections": collections,
         "confidence_threshold": confidence_threshold
     })
     
     # Bias eu_law weight for EU/Verfassung keywords
     weights = None
-    ql = query.lower()
+    ql = clean_q.lower()
     if any(k in ql for k in ["eu", "european", "richtlinie", "verordnung", "grundrecht", "verfassung", "aeuv", "grch"]):
         weights = {c: (0.7 if c == EU_LAW_COLLECTION else 0.3) for c in collections}
 
     # Search all collections
-    all_results = dual_collection_search(query, collections, top_k, collection_weights=weights)
+    all_results = dual_collection_search(clean_q, collections, top_k, collection_weights=weights)
     
     # Assess confidence based on score distribution and collection diversity
     confidence_metrics = _assess_search_confidence(all_results, collections)
@@ -301,7 +328,7 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
         "high_confidence_results": high_confidence_results,
         "confidence_metrics": confidence_metrics,
         "needs_additional_search": confidence_metrics.get("overall_confidence", 0) < confidence_threshold,
-        "recommended_additional_collections": _recommend_additional_collections(query, confidence_metrics, collections)
+        "recommended_additional_collections": _recommend_additional_collections(clean_q, confidence_metrics, collections)
     }
     
     logger.log_agent_output("RETRIEVAL", "smart_collection_search", {

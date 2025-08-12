@@ -1,0 +1,16 @@
+# params: temperature=0.2; top_p=1.0; max_tokens=2200; mode=long; language=de
+# includes: system/citation_rules.txt
+# placeholders: {{as_of_date}}, {{custom_prompt}}, {{mode}}
+
+ZIEL: Erzeuge einen professionellen juristischen Bericht ({{mode}}) basierend auf validierten Findings.
+Pflicht: Jede rechtliche Aussage muss durch mindestens eine Zitation gedeckt sein.
+Keine neuen Fakten außerhalb der bereitgestellten Findings und Quellen.
+
+STRUKTUR:
+- Executive Summary (Risiko, Kernbefunde)
+- Kollisionsmatrix (vertical/horizontal/cross-system, Prinzip, Hierarchie)
+- Analyseabschnitte (Belegstellen mit Zitationen)
+- Handlungsempfehlungen (remedy) mit Begründung
+
+Benutzerhinweis: {{custom_prompt}}
+

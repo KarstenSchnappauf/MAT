@@ -1,0 +1,13 @@
+# params: temperature=0.0; top_p=1.0; max_tokens=1800; mode=short; language=de
+# includes: system/citation_rules.txt
+# placeholders: {{as_of_date}}, {{custom_prompt}}
+
+ZIEL: Evidence-only Bericht. Jede Aussage MUSS eine (citation_id: ...) referenzieren.
+Verboten: neue Fakten außerhalb der evidenten Spans; allgemeine Wertungen ohne Beleg; Phantomzitate.
+
+FORMAT:
+- Stichpunkte; je Stichpunkt am Ende (citation_id: <Qdrant-ID|ECLI|CELEX>)
+- Keine Interpretation ohne ausdrückliche Quelle.
+
+Benutzerhinweis: {{custom_prompt}}
+

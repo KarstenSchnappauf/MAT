@@ -23,6 +23,7 @@ from mas_legislative.tools.faiss_pdf_store import (
     compare_pdf_with_laws,
     is_faiss_loaded,
     get_faiss_status,
+    pdf_vector_store,
 )
 from mas_legislative.agents.planner_agent import AdvancedPlannerAgent
 from mas_legislative.agents.base import Finding, ConfidenceMetrics, AgentScratchpad
@@ -37,7 +38,12 @@ from mas_legislative.agents.explainer import ExplainerAgent
 from mas_legislative.utils.logger import logger
 import json
 from mas_legislative.tools.quality_gates import validate_phase1_gates
+from mas_legislative.agents.base import RunRecord, MetaInfo, AuditLogLevel
+from mas_legislative.utils.runlog import build_meta_info, append_record, get_audit_log_level
+from mas_legislative.tools.retrieval import to_retrieval_items
 from mas_legislative.tools.norm_normalizer import normalize_norm_refs_and_citations
+from mas_legislative.utils.prompt_loader import load_prompt, get_prompt_info
+import re
 
 # Typed graph state to avoid root-channel multi-writes
 class GraphState(TypedDict, total=False):
@@ -60,6 +66,7 @@ class GraphState(TypedDict, total=False):
     skip_report: bool
     ablation_disable_evidence: bool
     ablation_disable_hierarchy: bool
+    audit_retrieval: List[Any]
 
 # Enhanced Agent Map with new collision-aware agents
 AGENT_MAP = {
@@ -104,6 +111,11 @@ def build_faiss_graph():
             # Load PDF into FAISS vector store with persistence
             logger.log_agent_progress("SYSTEM", "Creating persistent FAISS vector store for semantic search")
             faiss_success = load_pdf_to_faiss(text, pdf_path)
+            # Expose legal sections for downstream use (best-effort)
+            try:
+                legal_sections = pdf_vector_store.get_legal_sections(["article", "paragraph"])  # type: ignore[attr-defined]
+            except Exception:
+                legal_sections = []
         else:
             # Prompt-only mode: no PDF, no FAISS loading
             logger.log_agent_start("SYSTEM", "prompt_only_init", {
@@ -135,6 +147,7 @@ def build_faiss_graph():
             "pdf_text": text,
             "faiss_available": faiss_success,
             "faiss_status": get_faiss_status(),
+            "legal_sections": legal_sections if pdf_path else [],
         }
         
         # Enhanced planning with document preview and custom prompt
@@ -275,9 +288,10 @@ def build_faiss_graph():
     def _run_agent(agent_key: str):
         """Create a node callable that runs a single agent and appends finding."""
         def _node(state):
-        pdf_text = state.get("pdf_text", "")
+            pdf_text = state.get("pdf_text", "")
             scratchpad = state.get("scratchpad")
             agent = AGENT_MAP[agent_key]
+            retrieval_items_for_audit: List[Any] = []
 
             logger.log_agent_start(
                 agent_key.upper(),
@@ -330,9 +344,13 @@ def build_faiss_graph():
                     low_conf = getattr(finding, "confidence", 0.0) < 0.5
                     if low_conf and agent_key in ("ConstitutionEUVerifier", "AdvancedTemporalLogicAgent", "AdvancedStructureAgent", "AdvancedLanguageReviewer"):
                         logger.log_agent_progress(agent_key.upper(), "low_confidence_feedback", "Attempting retrieval retry via robust search")
-                        from mas_legislative.tools.retrieval import robust_smart_collection_search
+                        from mas_legislative.tools.retrieval import robust_smart_collection_search, to_retrieval_items
                         cols = state.get("collections", ["bundesgesetze", "eu_law"]) or ["bundesgesetze", "eu_law"]
                         rs = robust_smart_collection_search(query=chunk_text, collections=cols, top_k=max(16, TOP_K), confidence_threshold=0.6, max_retries=2, enable_deep_web=True)
+                        try:
+                            retrieval_items_for_audit = to_retrieval_items(rs.get("results", []))
+                        except Exception:
+                            retrieval_items_for_audit = []
                         combined_sections = []
                         if state.get("faiss_available", False):
                             pdf_hits = search_pdf_faiss(query=chunk_text[:800], top_k=16) or []
@@ -349,6 +367,37 @@ def build_faiss_graph():
                                 updated_findings[-1] = finding_retry
                 except Exception as e:
                     logger.log_error(agent_key.upper(), e, {"action": "low_confidence_feedback_loop"})
+
+                # Audit: emit a RunRecord line for this agent step (lightweight, non-blocking)
+                try:
+                    audit_level = get_audit_log_level()
+                    agents_enabled = state.get("sequence", []) or list(AGENT_MAP.keys())
+                    meta = build_meta_info(agents_enabled)
+                    query_preview = (chunk_text or state.get("custom_prompt", ""))[:160]
+                    audit_retrieval = retrieval_items_for_audit or state.get("audit_retrieval", []) or []
+                    # Enrich audit with prompt info if available
+                    prompt_info = get_prompt_info(agent_key.lower()) if isinstance(agent_key, str) else {}
+                    rr = RunRecord(
+                        query=query_preview,
+                        retrieval=audit_retrieval,  # type: ignore[arg-type]
+                        finding=finding if isinstance(finding, dict) else (finding.dict() if hasattr(finding, "dict") else finding),  # type: ignore[arg-type]
+                        meta=meta,
+                    )
+                    # Pydantic conversion for finding payloads
+                    if not isinstance(rr.finding, type(finding)):
+                        from mas_legislative.agents.base import Finding as _F
+                        rr.finding = _F(**(finding if isinstance(finding, dict) else finding.dict()))  # type: ignore
+                    rr.audit_log_level = audit_level
+                    rr.case_id = rr.hash_case_id()
+                    # Attach prompt meta as quality tags for traceability
+                    try:
+                        if prompt_info:
+                            rr.quality_tags.append(f"prompt_hash:{prompt_info.get('prompt_hash','')}")
+                    except Exception:
+                        pass
+                    append_record(rr)
+                except Exception as audit_err:
+                    logger.log_error(agent_key.upper(), audit_err, {"action": "audit_runrecord"})
 
                 logger.log_agent_output(
                     agent_key.upper(),
@@ -379,6 +428,7 @@ def build_faiss_graph():
                 "findings": updated_findings,
                 "agent_index": state.get("agent_index", 0) + 1,
                 "scratchpad": scratchpad,
+                "audit_retrieval": retrieval_items_for_audit or state.get("audit_retrieval", []),
             }
 
         return _node
@@ -456,6 +506,23 @@ def build_faiss_graph():
 
         # Heuristic enrichment & gap fallback: ensure remedy/hierarchy/citations; synthesize minimal gaps if empty
         enriched = []
+        # Optional: strengthen evidence by aligning top PDF sections to counter-norm content
+        try:
+            legal_sections = state.get("legal_sections", []) or []
+        except Exception:
+            legal_sections = []
+        # Collect retrieval doc_ids seen for this step (if any) to populate citation_doc_ids
+        retrieval_doc_ids: List[str] = []
+        try:
+            for r in state.get("audit_retrieval", []) or []:
+                if isinstance(r, dict):
+                    did = str(r.get("doc_id", ""))
+                else:
+                    did = str(getattr(r, "doc_id", ""))
+                if did:
+                    retrieval_doc_ids.append(did)
+        except Exception:
+            retrieval_doc_ids = []
         for f in validated_findings:
             if hasattr(f, 'dict'):
                 d = f.dict()
@@ -478,6 +545,31 @@ def build_faiss_graph():
                     d['hierarchy'] = 'lex_specialis'
                 elif any('lex_posterior' in p for p in principles):
                     d['hierarchy'] = 'lex_posterior'
+            # Try to populate citation_doc_ids from enhanced citations and norm_refs.qdrant_id
+            try:
+                found_ids = set()
+                details = d.get('details') or {}
+                if isinstance(details, dict):
+                    enh = details.get('enhanced_citations') or []
+                    if isinstance(enh, list):
+                        for s in enh:
+                            if isinstance(s, str):
+                                m = re.search(r"Qdrant-ID:\s*([\w\-]+)", s)
+                                if m:
+                                    found_ids.add(m.group(1))
+                for nr in d.get('norm_refs') or []:
+                    if isinstance(nr, dict) and nr.get('qdrant_id'):
+                        found_ids.add(str(nr.get('qdrant_id')))
+                if retrieval_doc_ids and found_ids:
+                    intersect = [x for x in found_ids if x in retrieval_doc_ids]
+                    if intersect:
+                        d['citation_doc_ids'] = intersect
+                # Fallback: if still empty, link top retrieval ids for traceability
+                if retrieval_doc_ids and not d.get('citation_doc_ids'):
+                    d['citation_doc_ids'] = retrieval_doc_ids[:3]
+            except Exception:
+                pass
+
             enriched.append(d)
 
         # If after filtering we have zero gap findings, synthesize structured gaps from indicators
@@ -512,6 +604,18 @@ def build_faiss_graph():
             d = f if isinstance(f, dict) else (f.dict() if hasattr(f, 'dict') else None)
             if not isinstance(d, dict):
                 continue
+            # If we have a counter-norm snippet in details, compare with PDF sections to find best matching section
+            snippet = None
+            details = d.get('details') or {}
+            if isinstance(details, dict):
+                snippet = details.get('counter_norm_text') or details.get('evidence_text')
+            if snippet and legal_sections:
+                try:
+                    cmp = compare_pdf_with_laws(str(snippet), focus=d.get('issue','')[:120])
+                    d.setdefault('details', {})
+                    d['details']['pdf_section_matches'] = cmp
+                except Exception:
+                    pass
             if d.get('collision_data') is not None and (not d.get('citations')):
                 # prefer precise citations in details, fallback to norm_refs
                 details = d.get('details') or {}
@@ -521,7 +625,23 @@ def build_faiss_graph():
                 elif d.get('norm_refs'):
                     d['citations'] = d['norm_refs'][:2]
                 else:
-                    d['citations'] = []
+                    # Fallback from retrieval if available for better TR
+                    fallback_cites = []
+                    for r in state.get('audit_retrieval', []) or []:
+                        rid = r.get('doc_id') if isinstance(r, dict) else getattr(r, 'doc_id', None)
+                        title = None
+                        meta = r.get('metadata', {}) if isinstance(r, dict) else getattr(r, 'metadata', {})
+                        if isinstance(meta, dict):
+                            pl = meta.get('parent_law') or {}
+                            if isinstance(pl, dict):
+                                title = pl.get('law_title')
+                        if rid:
+                            entry = f"Qdrant-ID: {rid} | {title or ''}".strip()
+                            fallback_cites.append(entry)
+                        if len(fallback_cites) >= 2:
+                            break
+                    d['citations'] = fallback_cites
+                    # quality tag can be added at RunRecord level if needed
                 enriched[i] = d
 
         validated_findings = enriched

@@ -14,13 +14,17 @@ import os
 from mas_legislative.tools.retrieval import smart_collection_search, dual_collection_search, EU_LAW_COLLECTION, QDRANT_COLLECTION, robust_smart_collection_search
 from mas_legislative.tools.tavily_search import search_legal_topic
 from mas_legislative.utils.logger import logger
+from mas_legislative.utils.prompt_loader import load_prompt
 
 class ConstitutionEUVerifier(BaseAgent):
     def __init__(self):
-        self.system_prompt = (
-            "Du prüfst Textabschnitte auf Verfassungs- und EU-Rechtskonformität mit intelligenter Datenquellennutzung. "
-            "Analysiere zunächst den Kontext und entscheide, ob zusätzliche EU-Rechtsquellen benötigt werden. "
-            "Antworte als JSON: {{'issue': str, 'confidence': 0-1, 'norm_refs': list, 'needs_eu_law': bool, 'analysis_scope': str}}"
+        # Load externalized prompt if available
+        _pb = load_prompt("constitution_eu_verifier", lang="de")
+        self.system_prompt = _pb.text if _pb else (
+            "Du prüfst Textabschnitte wie ein Richter des BVerfG: streng dogmatisch und mit Pinpoint‑Zitaten. "
+            "Primärmaßstab: Grundgesetz, insbesondere Art. 20a GG (intertemporale Freiheitssicherung, CO₂‑Restbudget, Pfadpflicht). "
+            "EU‑Recht nur, wenn unmittelbar entscheidungserheblich; sonst als Kontext notieren. "
+            "Antworte als JSON: { 'issue': str, 'confidence': 0-1, 'norm_refs': list, 'citations': list, 'hierarchy': str, 'remedy': str }"
         )
         self.model_name = AGENT_MODEL
         self.llm = ChatOpenAI(model=self.model_name, temperature=0.0, openai_api_key=OPENAI_API_KEY)
@@ -216,8 +220,9 @@ class ConstitutionEUVerifier(BaseAgent):
         # Build fresh contexts for enforcement
         sr = robust_smart_collection_search(
             query=chunk,
+            # favor EU and increase top_k for stronger context
             collections=[QDRANT_COLLECTION, EU_LAW_COLLECTION],
-            top_k=max(20, TOP_K),
+            top_k=max(24, TOP_K),
             confidence_threshold=0.6,
             max_retries=2,
             enable_deep_web=False

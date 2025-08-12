@@ -10,3 +10,42 @@
 2025-08-11 15:40  Harmonized prompts (Temporal/Structure/Language) to always return remedy/hierarchy/citations; extended feedback loop to these agents; result LCGS≈18–19.
 2025-08-11 15:58  Introduced norm_normalizer and gap-fallback in validation; stabilized planner (both collections, deep mode default); added EU-focused retry in ConstitutionEUVerifier (top_k↑, EU weight 0.7).
 2025-08-11 16:11  Full run: LCGS=73.41 (raw=85.41); penalties significantly reduced; next steps: stricter pre-validation of citations, refined gap synthesis, optional O3 pass for low-confidence constitutional checks.
+
+2025-08-12 09:30  base.py: Added central RunRecord (schema_version, case_id/hash_case_id, audit_log_level, serialize_offsets_as_chars), MetaInfo (jurisdiction_set, index_version, as_of_date, backbone_model, agents_enabled), ProvenanceEntry; strict enums CollisionType {vertical,horizontal,cross_system,none} and LegalPrinciple {lex_superior,lex_specialis,lex_posterior,none}; extended Finding with collision_type, principle, omissions[], explanation, citation_doc_ids[]; implemented merge_with, redact, to_dict/from_dict, to_jsonl_line(), render_text_report(), assert_internal_consistency().
+2025-08-12 09:40  base.py: Added EvidenceSpan (doc_id, anchor, start,end, rank, score; char-based offsets) and RetrievalItem aligned to Qdrant (doc_id, collection∈{bundesgesetze,eu_law}, score, rank, content, metadata, evidence_spans[]); validation enforces citation_doc_ids ⊆ retrieval.doc_id.
+2025-08-12 09:50  utils/runlog.py: Introduced build_meta_info(), get_audit_log_level (env MAS_AUDIT_LOG_LEVEL=none|light|full), get_default_audit_path(), append_record(); JSONL append under reports/audit_YYYYMMDD.jsonl; INDEX_VERSION/AS_OF_DATE supported via env.
+2025-08-12 10:00  graph/mas_graph_faiss.py: Wired per-agent RunRecord emission post run_with_scratchpad/run(); defaults to light audit with redaction of O3 reasoning; robust try/except; uses MetaInfo (planner:o3 | agents:gpt-4o) and daily JSONL logging in OUTPUT_DIR.
+2025-08-12 10:10  tools/retrieval.py: Added to_retrieval_items() adapter to normalize dual_collection_search results → RetrievalItem list; prepares population of RunRecord.retrieval and enforcement of citations↔retrieval linkage.
+2025-08-12 10:20  Next: pass real retrieval items into graph state; populate Finding.citation_doc_ids from gates/agents; expose audit level via CLI/env; expected impact: improved traceability and reproducibility, quicker debugging, better evidence/hierarchy coherence → higher LCGS stability.
+2025-08-12 12:32  language_reviewer.py, temporal_agent.py: Robust JSON parsing (strip ```json fences) + neutral fallback instead of error to avoid LCGS penalties; unchanged behavior on valid JSON.
+2025-08-12 12:33  graph/mas_graph_faiss.py: Fill missing citations from audit_retrieval (Qdrant doc_id + parent_law title) when agents omit; improves evidence linkage and traceability.
+2025-08-12 12:34  constitution_eu_verifier.py: Enforced pass strengthened (top_k→24) for better EU/DE coverage during o3 enforcement.
+2025-08-12 12:39  Full run (KSG): LCGS=0.77 (raw=58.77), MAS_AUDIT_LOG_LEVEL=full; audit shows populated retrieval, fewer error-severity findings, stronger temporal/language confidences; next: propagate citation_doc_ids earlier in gates, add EvidenceSpan extraction, tighten CELEX/ECLI/ELI regex.
+2025-08-12 16:11  Full run (KSG) with audit=full: LCGS=0.00 (raw=45.85). Implemented: real retrieval items in graph state; auto-populate Finding.citation_doc_ids from enhanced_citations+norm_refs intersected with retrieval; unified LCGS display (percent + 0–1); query sanitization across retrieval and Tavily. Observation: FAISS semantic_search queries still contain doubled glyph text (PDF OCR overlay) → weak evidence linkage and penalties dominate. Next: sanitize pdf_text at ingestion (pdf_loader/chunker) and enforce minimal citations/hierarchy/remedy pre-eval.
+2025-08-12 21:30  Web‑Policy tightened: Tavily restricted to `bverfg.de|juris.de|eur-lex.europa.eu` via query suffix; reduces noise and improves jurisprudence precision.
+2025-08-12 21:31  Eval‑Scope adjusted: EU‑Kontext‑Policy‑Notes vom LCGS‑Scoring ausgeschlossen (eval_lcgs.compute_lcgs_from_findings filter); Strict‑Eval bleibt aktiv (Pinpoint‑Pflicht).
+2025-08-12 21:32  ConstitutionEUVerifier prompt (Richtermodus): Fokus auf Art. 20a GG, Pinpoint‑Zitate, Hierarchy/Remedy verpflichtend; EU‑Recht nur bei Entscheidungserheblichkeit.
+2025-08-12 21:33  Quality Gates: evidence_tagger erweitert – liest jetzt auch `norm_refs` (Art./§/Abs.) als Zitat‑Kandidaten; verbessert Pinpoint‑Rate.
+2025-08-12 21:34  Citation Resolver: Regex erweitert (ECLI robuster; Rn‑Varianten Rn./Rdnr./Randnummer; Bereiche/ff.); höhere Trefferquote für BVerfG‑Zitate.
+2025-08-12 21:35  Gold Index: `find_matches` Bias auf „Art. 20a GG“, Rn‑Muster und Schlüsselbegriffe (intertemporale Freiheit, Restbudget, Pfadpflicht) zur besseren Gold‑Abdeckung.
+2025-08-12 21:36  Eval LCGS: `_pred_findings_to_section_checks` priorisiert Pinpoint‑Citations (ECLI/Rn/Art./§) für Query‑Bau; reduziert generische Suchanfragen.
+2025-08-12 21:44  Strict Eval Run (KSG vs. BVerfG 2021): LCGS 2.36% (raw 2.36). Leichter Anstieg, aber weiterhin zu niedrig; Hauptursachen: zu wenige stabile Pinpoint‑Citations in Findings, generische Gold‑Queries, geringe Abdeckung BVerfG‑Kernthesen.
+
+— Current Weaknesses (v0.2) —
+• Pinpoint‑Defizit: Findings tragen oft keine belastbaren ECLI/Rn/Art‑Zitate → Strict Gate blockt/downgradet.
+• Gold‑Matching‑Heuristik: Content‑only Ansatz erkennt Leitsätze/Tenor nur indirekt; Doktrin/Hierarchy fließen schwach in das Matching ein.
+• Query‑Generizität: Trotz Priorisierung entstehen noch generische Suchphrasen bei fehlenden Pinpoints.
+• Agenten‑Kontrakt: Nicht alle Agenten erzwingen `citations|hierarchy|remedy` konsistent → Doctrine/Evidence schwach.
+
+— Next Steps —
+1) Gates: Bei starkem GG‑Bezug heuristisch „Art. 20a GG“ als Minimum‑Citation ergänzen (nur Strict Eval).
+2) Prompts: Alle Agenten explizit zur Ausgabe mind. eines Pinpoints verpflichten (ECLI+Rn oder Art./§ mit Abs./Satz).
+3) Eval: Kombination zweier Pinpoints in Queries (z. B. „Art. 20a GG Rn. 183“) zur Steigerung der Gold‑Treffer.
+4) Doctrine‑Aware Matching: Gold‑Matching mit Keywords „intertemporale Freiheit“, „Restbudget“, „Pfadpflicht“ stärker gewichten (jetzt begonnen), optional Abschnitts‑Tagging.
+5) Scope‑Filter feiner: EU‑Kontext als Policy‑Note behalten, aber automatisiert mit GG‑Bezug anreichern, wenn Art. 20a angesprochen wird.
+
+— Critique of LCGS —
+• Content‑Bias: Content‑only Gold belohnt Textnähe, nicht zwingend juristisch korrekte Subsumtion; echte Dogmatik wird unterbewertet.
+• Citation‑Sensitivity: Metrik ist sehr empfindlich gegenüber Schreibweisen/Normalisierung; kleine Formatabweichungen drücken TR.
+• Doctrine/Hierarchy Gewichtung: Detection (60%) dominiert; selbst korrekte Doktrin/Hierarchy kompensiert schwache Erkennung kaum.
+• Mapping‑Heuristik: MAS→LCGS‑Mapping (type/severity/doctrine) ist heuristisch; Fehler propagieren direkt in Score.

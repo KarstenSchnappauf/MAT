@@ -332,23 +332,23 @@ graph TD
     C --> D[Scratchpad Initialization]
     D --> E[Primary Collision Detection]
     E --> F[Per-Agent Execution (Router)]
-    F --> V[Phase‑1 Validation (Evidence + Hierarchy + Normalization)]
+    F --> V[Phase-1 Validation (Evidence + Hierarchy + Normalization)]
     V --> G[Collision Dashboard Generation]
     G --> H[Web Enhancement Decision]
     H --> I[Professional Report Output]
-    
+
     subgraph Stage1 [Stage 1: Preprocessing]
         B
         C
         D
     end
-    
+
     subgraph Stage2 [Stage 2: Analysis]
         E
         F
         V
     end
-    
+
     subgraph Stage3 [Stage 3: Reporting]
         G
         H
@@ -363,33 +363,33 @@ graph LR
     subgraph Planning [O3-Enhanced Planning Layer]
         P[AdvancedPlannerAgent (O3)]
     end
-    
+
     subgraph Flow [Router & Validation]
         R[Router (explicit path_map)]
-        V[Phase‑1 Validation (Evidence + Hierarchy + Normalization)]
+        V[Phase-1 Validation (Evidence + Hierarchy + Normalization)]
     end
-    
+
     subgraph Communication [Shared Communication Layer]
         S[Scratchpad\n- collision_findings\n- agent_insights\n- context_meta]
     end
-    
+
     subgraph Agents [Specialized Analysis Agents]
         A1[AdvancedCollisionDetector]
-        A2[ConstitutionEUVerifier\nEU‑retry → O3‑Enforced pass]
+        A2[ConstitutionEUVerifier\nEU-retry -> O3-enforced pass]
         A3[AdvancedDelegationChecker]
         A4[AdvancedTemporalLogicAgent]
         A5[AdvancedStructureAgent]
         A6[AdvancedLanguageReviewer]
         X[ExplainerAgent]
     end
-    
+
     subgraph Infrastructure [Infrastructure Layer]
         F[FAISS (full PDF) Semantic Search]
         Q[Qdrant: bundesgesetze(0.4) + eu_law(0.6)]
         T[Tavily Web Search]
         D[Collision Dashboard]
     end
-    
+
     P --> R
     R --> A1 --> S
     R --> A2 --> S
@@ -399,22 +399,22 @@ graph LR
     R --> A6 --> S
     S --> V --> X
     X --> D
-    
+
     F --> A1
     F --> A2
     F --> A3
     F --> A4
     F --> A5
     F --> A6
-    
+
     Q --> A1
     Q --> A2
     Q --> A3
     Q --> A4
     Q --> A5
     Q --> A6
-    
-    T -.low conf.-> A2
+
+    T -. low conf. .-> A2
 ```
 
 ## 🎛️ **Command Line Interface & Usage**
@@ -1267,6 +1267,64 @@ Erwartete Wirkung:
 
 
 ## 👥 Current Agents — Responsibilities, Rationale, and Outputs
+
+## 📈 Improvements — Version 0.2 (Current Status)
+
+### Summary of recent changes (v0.2)
+- Web‑Policy: Websuche auf amtliche Quellen beschränkt (`bverfg.de`, `juris.de`, `eur-lex.europa.eu`).
+- Eval‑Scope: EU‑Kontext‑Policy‑Notes bleiben im Report, sind aber vom LCGS‑Scoring ausgenommen.
+- Agent Prompting: `ConstitutionEUVerifier` im Richtermodus (Art. 20a‑Fokus, Pinpoint‑Zitate, Hierarchy/Remedy verpflichtend; EU‑Recht nur bei Entscheidungserheblichkeit).
+- Quality Gates: `evidence_tagger` extrahiert jetzt auch aus `norm_refs` (Art./§/Abs.).
+- Citation Resolver: ECLI‑Regex robuster; Rn.‑Varianten (Rn./Rdnr./Randnummer, Bereiche/ff.).
+- Gold‑Index Matching: Bias auf „Art. 20a GG“, Randnummern, und Schlüsselbegriffe (intertemporale Freiheit, Restbudget, Pfadpflicht).
+- Eval‑Queries: Priorisieren Pinpoints (ECLI/Rn/Art./§); generische Fallbacks seltener.
+
+### Updated MAS Graph Flow
+```mermaid
+graph TD
+    A[PDF Input] --> B[FAISS Vector Store]
+    B --> C[O3 Planner]
+    C --> R[Router]
+    R --> D1[AdvancedCollisionDetector]
+    R --> D2[ConstitutionEUVerifier\n(Richtermodus)]
+    R --> D3[AdvancedDelegationChecker]
+    R --> D4[AdvancedTemporalLogicAgent]
+    R --> D5[AdvancedStructureAgent]
+    R --> D6[AdvancedLanguageReviewer]
+    R --> V[Phase‑1 Validation\n(Evidence+Hierarchy+Normalization)]
+    V --> X[Explainer]
+    X -->|if eval: skip report| End
+    X -->|if report: Dashboard + Web (policy)| OUT[Report]
+
+    subgraph Infra
+        F[FAISS: full PDF]
+        Q[Qdrant: bundesgesetze + eu_law]
+        T[Tavily (policy: BVerfG/juris/eur-lex)]
+    end
+
+    F --> D1; F --> D2; F --> D3; F --> D4; F --> D5; F --> D6
+    Q --> D1; Q --> D2; Q --> D3; Q --> D4; Q --> D5; Q --> D6
+    T -. low conf .-> D2
+```
+
+### Current weaknesses (why LCGS is still low)
+- Pinpoint citations are still sparse in agent outputs → Strict gate blocks/downgrades.
+- Content‑only gold matching favors textual proximity over doctrinal alignment; core BVerfG theses (Art. 20a GG: intertemporale Freiheit/Restbudget/Pfadpflicht) werden nicht stabil genug gespiegelt.
+- Queries bleiben teils generisch, wenn Pinpoints fehlen, was Gold‑Treffer schwächt.
+- Nicht alle Agenten erzwingen `citations|hierarchy|remedy` gleichermaßen; Doctrine/Evidence bleibt inkonsistent.
+
+### Planned next steps
+- Gates: In Strict‑Eval bei starkem GG‑Bezug minimal „Art. 20a GG“ ergänzen, um TR‑Gate zu bestehen (nur eval‑scope).
+- Prompts: Alle Agenten verpflichten, mind. ein Pinpoint‑Zitat in `citations` auszugeben (ECLI+Rn bevorzugt, sonst Art./§+Abs./S.).
+- Eval: Bei mehreren Pinpoints Query‑Tokens kombinieren (z. B. „Art. 20a GG Rn. 183“) statt solo; stärkt FAISS‑Match im Urteil.
+- Doctrine‑Aware Matching: Bias weiter ausbauen (intertemporale Freiheit, Restbudget, Pfadpflicht), optional Abschnitts‑Tagging für Leitsätze/Tenor.
+
+### Critique of LCGS (methodological)
+- Content‑bias: Der content‑only Ansatz misst Textnähe; juristisch korrekte Subsumtion/Hierarchie wird unterbewertet.
+- High sensitivity to formatting: Kleine Zitier‑Formatabweichungen drücken TR überproportional.
+- Heavy Detection weighting (60%): Doctrine/Hierarchy kann Schwächen in Detection kaum kompensieren.
+- Heuristic mapping: MAS→LCGS Mapping (type/severity/doctrine) ist heuristisch und fehleranfällig; Fehler wirken direkt auf den Score.
+
 
 For each agent: Input, Method, Why, Output → Next.
 

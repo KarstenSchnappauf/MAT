@@ -11,6 +11,7 @@ import json
 # Import Tavily search functionality
 from mas_legislative.tools.tavily_search import search_current_legal_context
 from mas_legislative.utils.logger import logger
+from mas_legislative.utils.prompt_loader import load_prompt
 
 class ExplainerAgent(BaseAgent):
     def __init__(self):
@@ -20,9 +21,9 @@ class ExplainerAgent(BaseAgent):
             temperature=1
         )
         
-        self.system_prompt = (
-            "Fasse alle Findings zu einer verständlichen Erläuterung zusammen und schlage "
-            "konkrete Änderungen vor. Ausgabe Markdown."
+        _pb = load_prompt("explainer", lang="de")
+        self.system_prompt = _pb.text if _pb else (
+            "Fasse alle Findings zu einer verständlichen Erläuterung zusammen und schlage konkrete Änderungen vor. Ausgabe Markdown."
         )
         
         # 🆕 EXPLICIT O3-Enhanced system prompt with MANDATORY Dashboard integration
@@ -116,13 +117,45 @@ class ExplainerAgent(BaseAgent):
     def run(self, findings_json: str, custom_prompt: str = "") -> str:
         """🆕 O3-Enhanced run method with automatic enhancement detection (backward compatible)"""
         
+        # Inject Gold meta if available (content-only eval): ECLI, case numbers, date
+        gold_header = ""
+        try:
+            from mas_legislative.tools.gold_index import load_gold_index
+            gold_pdf = os.getenv("EVAL_GOLD_PDF_PATH", "")
+            if gold_pdf and os.path.exists(gold_pdf):
+                gi = load_gold_index(gold_pdf)
+                meta = gi.get("meta", {}) or {}
+                ls = gi.get("leitsaetze", []) or []
+                tenor = gi.get("tenor", "")
+                if meta.get("ecli") or meta.get("case_numbers"):
+                    gold_header_parts = ["\n\n---\n", "## Groundtruth (BVerfG)\n"]
+                    if meta.get("ecli"):
+                        gold_header_parts.append(f"**ECLI**: {meta['ecli']}  \n")
+                    if meta.get("case_numbers"):
+                        gold_header_parts.append(f"**Aktenzeichen**: {meta['case_numbers']}  \n")
+                    if meta.get("date"):
+                        gold_header_parts.append(f"**Datum**: {meta['date']}\n")
+                    if meta.get("fundstelle"):
+                        gold_header_parts.append(f"**Fundstelle**: {meta['fundstelle']}\n")
+                    if ls:
+                        gold_header_parts.append("\n### Leitsätze (Auszug)\n")
+                        for i, s in enumerate(ls[:6], 1):
+                            gold_header_parts.append(f"{i}. {s[:400]}\n")
+                    if tenor:
+                        gold_header_parts.append("\n### Tenor (Auszug)\n")
+                        gold_header_parts.append(tenor[:800] + ("…" if len(tenor) > 800 else ""))
+                    gold_header = "".join(gold_header_parts)
+        except Exception:
+            pass
+
         # 🆕 FORCE O3-Enhanced for Collision Dashboard or NIS2/EU-Richtlinien
         if ("COLLISION_DASHBOARD:" in findings_json or 
             (custom_prompt and any(keyword in custom_prompt.lower() for keyword in [
                 "nis2", "richtlinie (eu)", "abweichung", "directive", "eu-recht", "2022/2555"
             ]))):
             logger.log_agent_progress("EXPLAINER", "O3-Enhanced features FORCED by Dashboard or NIS2/EU detection")
-            return self.run_with_web_context(findings_json, enable_web_search=True, custom_prompt=custom_prompt)
+            md = self.run_with_web_context(findings_json, enable_web_search=True, custom_prompt=custom_prompt)
+            return self._normalize_report_dates(md + gold_header)
         
         # 🆕 Automatically detect if O3-Enhanced features should be used based on findings
         try:
@@ -134,25 +167,28 @@ class ExplainerAgent(BaseAgent):
             
             if should_enhance:
                 logger.log_agent_progress("EXPLAINER", "O3-Enhanced report generation with web context")
-                return self.run_with_web_context(findings_json, enable_web_search=True, custom_prompt=custom_prompt)
+                md = self.run_with_web_context(findings_json, enable_web_search=True, custom_prompt=custom_prompt)
+                return self._normalize_report_dates(md + gold_header)
             else:
                 logger.log_agent_progress("EXPLAINER", "Standard report generation")
                 if custom_prompt:
-                    return self.run_with_custom_prompt(findings_json, custom_prompt)
+                    md = self.run_with_custom_prompt(findings_json, custom_prompt)
+                    return self._normalize_report_dates(md + gold_header)
                 else:
                     chain = self.prompt | self.llm | (lambda x: x.content)
                     md = chain.invoke({"findings": findings_json})
-                    return self._normalize_report_dates(md)
+                    return self._normalize_report_dates(md + gold_header)
                 
         except Exception as e:
             # Fallback to standard generation
             logger.log_agent_progress("EXPLAINER", f"Fallback to standard generation: {str(e)}")
             if custom_prompt:
-                return self.run_with_custom_prompt(findings_json, custom_prompt)
+                md = self.run_with_custom_prompt(findings_json, custom_prompt)
+                return self._normalize_report_dates(md + gold_header)
             else:
                 chain = self.prompt | self.llm | (lambda x: x.content)
                 md = chain.invoke({"findings": findings_json})
-                return self._normalize_report_dates(md)
+                return self._normalize_report_dates(md + gold_header)
 
     def run_with_web_context(self, findings_json: str, enable_web_search: bool = True, 
                            max_web_searches: int = 3, custom_prompt: str = "") -> str:

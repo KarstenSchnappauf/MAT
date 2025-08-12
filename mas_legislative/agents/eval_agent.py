@@ -33,4 +33,15 @@ class EvalAgent(BaseAgent):
         )
         return result
 
+    def run_content_only(self, preds_findings: List[Any], csv_path: str,
+                          pdf_path: str, report_path: str, gold_pdf_path: str) -> Dict[str, Any]:
+        """Evaluate predictions against gold PDF content only (no gold agent run)."""
+        return eval_lcgs.run_lcgs_evaluation_content_only(
+            preds_findings=preds_findings,
+            csv_path=csv_path,
+            pdf_path=pdf_path,
+            report_path=report_path,
+            gold_pdf_path=gold_pdf_path,
+        )
+
 

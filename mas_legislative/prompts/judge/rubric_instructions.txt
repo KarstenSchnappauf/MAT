@@ -1,0 +1,25 @@
+# params: temperature=0.0; top_p=1.0; max_tokens=800; language=de
+# placeholders: {{criteria}}, {{scales}}, {{weights}}, {{sentences}}, {{spans}}, {{citations}}
+
+Bewerte die Qualität der Analyse anhand der Kriterien:
+{{criteria}}
+
+Skalen:
+{{scales}}
+
+Gewichtung:
+{{weights}}
+
+Zu prüfende Sätze:
+{{sentences}}
+
+Verfügbare Spans (Evidence-Only):
+{{spans}}
+
+Zitate:
+{{citations}}
+
+Regel: Vergib Punkte nur, wenn Aussage durch Spans/Zitate gedeckt ist. Keine neuen Fakten zulassen.
+
+
+{{as_of_date}}
