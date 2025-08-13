@@ -54,8 +54,8 @@ Thumbs.db
 logs/
 
 # Generated reports
-report.md
-reports/
+
+
 
 # Temporary files
 *.tmp

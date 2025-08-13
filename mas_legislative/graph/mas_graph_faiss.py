@@ -281,7 +281,7 @@ def build_faiss_graph():
 
         return {
             "scratchpad": scratchpad,
-            "findings": state.get("findings", []),
+            "findings": list(state.get("findings") or []),
             "agent_index": 0,
         }
 
@@ -310,7 +310,8 @@ def build_faiss_graph():
                 context_text = ""
                 try:
                     if state.get("faiss_available", False):
-                        pdf_hits = search_pdf_faiss(query=chunk_text[:800], top_k=max(10, TOP_K)) or []
+                        from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
+                        pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=max(10, TOP_K)) or []
                         joined = []
                         total_len = 0
                         for hit in pdf_hits:
@@ -337,7 +338,7 @@ def build_faiss_graph():
                     logger.log_agent_progress(agent_key.upper(), "Using legacy agent (fallback)")
                     finding = agent.run(chunk=chunk_text, context=context_text)
 
-                updated_findings = list(state.get("findings", [])) + [finding]
+                updated_findings = list(state.get("findings") or []) + [finding]
 
                 # Low-confidence feedback loop: trigger retrieval retry (selected agents)
                 try:
@@ -353,7 +354,8 @@ def build_faiss_graph():
                             retrieval_items_for_audit = []
                         combined_sections = []
                         if state.get("faiss_available", False):
-                            pdf_hits = search_pdf_faiss(query=chunk_text[:800], top_k=16) or []
+                            from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
+                            pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=16) or []
                             combined_sections.extend([h.get("content", "") for h in pdf_hits])
                         combined_sections.extend([r.get("content", "") for r in rs.get("results", [])])
                         combined_context = "\n\n".join([c for c in combined_sections if c])[:12000]
@@ -421,7 +423,7 @@ def build_faiss_graph():
                     severity="error",
                     details={"error": str(e), "agent": agent_key},
                 )
-                updated_findings = list(state.get("findings", [])) + [error_finding]
+                updated_findings = list(state.get("findings") or []) + [error_finding]
 
             # advance index regardless of success (return only diffs)
             return {
@@ -614,6 +616,24 @@ def build_faiss_graph():
                     cmp = compare_pdf_with_laws(str(snippet), focus=d.get('issue','')[:120])
                     d.setdefault('details', {})
                     d['details']['pdf_section_matches'] = cmp
+                    # propagate anchors from comparison into details.anchors
+                    anchors: List[str] = []
+                    for key in ("similarities", "focus_areas"):
+                        for it in (cmp.get(key) or []):
+                            if isinstance(it, dict):
+                                a = it.get('anchor')
+                                if a:
+                                    anchors.append(str(a))
+                    if anchors:
+                        # merge & dedup with existing
+                        old = d['details'].get('anchors') or []
+                        merged = []
+                        seen = set()
+                        for x in list(old) + anchors:
+                            if isinstance(x, (str, int)) and str(x) not in seen:
+                                seen.add(str(x))
+                                merged.append(str(x))
+                        d['details']['anchors'] = merged
                 except Exception:
                     pass
             if d.get('collision_data') is not None and (not d.get('citations')):
@@ -865,20 +885,26 @@ def should_use_web_search_for_report(findings) -> bool:
         if confidence < 0.6:
             web_beneficial_count += 1
     
+    # Scale indicators to avoid over-activation; normalize by findings count
+    n = max(1, len(findings))
+    normalized_score = (web_beneficial_count / max(3, n)) + (constitution_eu_findings * 0.5)
+    confidence_ratio = (total_high_confidence / n)
     use_web = (
-        web_beneficial_count >= 3 or
-        constitution_eu_findings >= 2 or
-        (len(findings) < 3 and constitution_eu_findings >= 1) or
-        (total_high_confidence < len(findings) * 0.6)
+        normalized_score >= 3.0 or
+        constitution_eu_findings >= max(2, n // 5) or
+        (n < 3 and constitution_eu_findings >= 1) or
+        (confidence_ratio < 0.6)
     )
     
     logger.log_agent_reasoning("WORKFLOW", 
         f"Web search decision for report: {'ENABLED' if use_web else 'DISABLED'}",
         {
             "web_beneficial_indicators": web_beneficial_count,
+            "normalized_score": round(normalized_score, 2),
             "constitution_eu_findings": constitution_eu_findings,
             "total_findings": len(findings),
             "high_confidence_findings": total_high_confidence,
+            "confidence_ratio": round(confidence_ratio, 2),
             "decision_rationale": "Enhanced context for constitutional/EU law issues" if use_web else "Sufficient findings confidence"
         }
     )

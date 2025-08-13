@@ -1,6 +1,6 @@
 import os
 from datetime import datetime
-from typing import List
+from typing import List, Optional
 
 from mas_legislative.agents.base import (
     RunRecord,
@@ -48,7 +48,7 @@ def get_default_audit_path() -> str:
     return os.path.join(OUTPUT_DIR, f"audit_{day}.jsonl")
 
 
-def append_record(record: RunRecord, *, filepath: str | None = None) -> str:
+def append_record(record: RunRecord, *, filepath: Optional[str] = None) -> str:
     """Append a JSONL line for the given record. Returns the file path used."""
     fp = filepath or get_default_audit_path()
     os.makedirs(os.path.dirname(fp), exist_ok=True)

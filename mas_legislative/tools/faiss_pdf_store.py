@@ -43,6 +43,9 @@ class PDFVectorStore:
         self.documents = []
         self._is_loaded = False  # Track if FAISS is actually loaded
         self._last_pdf_path = ""  # Track last loaded PDF
+        # Sparse lexical index (TF-IDF as BM25-lite)
+        self._sparse_vectorizer = None
+        self._sparse_matrix = None
         
         if self.available:
             try:
@@ -118,7 +121,9 @@ class PDFVectorStore:
                         "chunk_type": chunk.get("type", "general"),
                         "section_title": chunk.get("section_title", ""),
                         "start_pos": chunk.get("start_pos", 0),
-                        "end_pos": chunk.get("end_pos", len(chunk["text"]))
+                        "end_pos": chunk.get("end_pos", len(chunk["text"])),
+                        "page_id": chunk.get("page_id"),
+                        "anchor": chunk.get("anchor", "")
                     }
                 )
                 self.documents.append(doc)
@@ -129,6 +134,21 @@ class PDFVectorStore:
             if self.documents:
                 # 🔧 Process documents in smaller batches to avoid token limits
                 self.vector_store = self._create_chunked_vector_store(self.documents)
+                # Build sparse lexical index
+                try:
+                    from sklearn.feature_extraction.text import TfidfVectorizer  # type: ignore
+                    corpus = [doc.page_content for doc in self.documents]
+                    self._sparse_vectorizer = TfidfVectorizer(
+                        lowercase=True,
+                        analyzer="word",
+                        ngram_range=(1, 2),
+                        max_features=200000,
+                    )
+                    self._sparse_matrix = self._sparse_vectorizer.fit_transform(corpus)
+                except Exception as lex_err:
+                    self._sparse_vectorizer = None
+                    self._sparse_matrix = None
+                    logger.log_error("FAISS_PDF", lex_err, {"action": "build_sparse_index"})
                 
                 # Mark as successfully loaded and persistent
                 self._is_loaded = True
@@ -312,9 +332,12 @@ class PDFVectorStore:
                 focus_results = self.search_pdf_content(comparison_focus, top_k=5)
                 comparison_result["focus_areas"] = [
                     {
-                        "section": result["section_title"],
-                        "content_preview": result["content"][:200] + "..." if len(result["content"]) > 200 else result["content"],
-                        "similarity_score": result["similarity_score"]
+                        "section": result.get("section_title", ""),
+                        "content_preview": result.get("content", "")[:200] + "..." if len(result.get("content", "")) > 200 else result.get("content", ""),
+                        "similarity_score": result.get("similarity_score", 0.0),
+                        "anchor": (result.get("metadata", {}) or {}).get("anchor", ""),
+                        "page_id": (result.get("metadata", {}) or {}).get("page_id"),
+                        "chunk_type": result.get("chunk_type", "")
                     }
                     for result in focus_results
                 ]
@@ -322,10 +345,12 @@ class PDFVectorStore:
             # Identify top similarities
             for result in relevant_sections[:5]:  # Top 5 most similar
                 similarity = {
-                    "pdf_section": result["section_title"] or f"Abschnitt {result['chunk_id']}",
-                    "content_preview": result["content"][:150] + "..." if len(result["content"]) > 150 else result["content"],
-                    "similarity_score": result["similarity_score"],
-                    "chunk_type": result["chunk_type"]
+                    "pdf_section": result.get("section_title") or f"Abschnitt {result.get('chunk_id')}",
+                    "content_preview": result.get("content", "")[:150] + "..." if len(result.get("content", "")) > 150 else result.get("content", ""),
+                    "similarity_score": result.get("similarity_score", 0.0),
+                    "chunk_type": result.get("chunk_type", ""),
+                    "anchor": (result.get("metadata", {}) or {}).get("anchor", ""),
+                    "page_id": (result.get("metadata", {}) or {}).get("page_id"),
                 }
                 comparison_result["similarities"].append(similarity)
             
@@ -350,51 +375,102 @@ class PDFVectorStore:
         """Create intelligent chunks optimized for legal content analysis"""
         
         import re
-        
-        chunks = []
-        
-        # Legal section patterns (German law)
+
+        chunks: List[Dict[str, Any]] = []
+
+        # Detect explicit page markers inserted by pdf_loader: __PAGE_{i}__
+        page_markers = []  # list of (start_index, end_index, page_id)
+        for m in re.finditer(r"__PAGE_(\d+)__", text):
+            page_markers.append((m.start(), m.end(), int(m.group(1))))
+
+        def _page_id_for_offset(offset: int) -> int:
+            pid = 1
+            for s, e, p in page_markers:
+                if s <= offset:
+                    pid = p
+                else:
+                    break
+            return pid
+
+        def _strip_page_markers(s: str) -> str:
+            return re.sub(r"^__PAGE_\d+__$", "", s, flags=re.MULTILINE).strip()
+
+        # Legal section patterns (German/EU law) with anchors
         section_patterns = [
-            (r'§\s*\d+[a-z]?\s+.*?(?=\n§|\n\n|\Z)', 'paragraph'),  # Paragraphs
-            (r'Art\.?\s*\d+[a-z]?\s+.*?(?=\nArt\.?|\n\n|\Z)', 'article'),  # Articles
-            (r'Kapitel\s+\d+.*?(?=\nKapitel|\n\n|\Z)', 'chapter'),  # Chapters
-            (r'Abschnitt\s+\d+.*?(?=\nAbschnitt|\n\n|\Z)', 'section'),  # Sections
+            # Paragraphs like: § 23 ... (Abs. 2 Satz 2)
+            (r"^§\s*\d+[a-zA-Z]?[^\n]*?(?:\n.+?)*?(?=\n§|\nArt\.|\nArtikel|\nKapitel|\nAbschnitt|\Z)", "paragraph"),
+            # Articles like: Art. 6 (1) ...
+            (r"^Art\.?\s*\d+[a-zA-Z]?[^\n]*?(?:\n.+?)*?(?=\nArt\.|\nArtikel|\nKapitel|\nAbschnitt|\Z)", "article"),
+            # Court opinions structure (German): Leitsätze, Tenor, Gründe
+            (r"^Leitsätze[\s\S]*?(?=\nTenor|\nGründe|\Z)", "leitsaetze"),
+            (r"^Tenor[\s\S]*?(?=\nGründe|\nLeitsätze|\Z)", "tenor"),
+            (r"^Gründe[\s\S]*?(?=\nTenor|\nLeitsätze|\Z)", "gruende"),
+            # Randnummern paragraphs (Rn. N ... until next Rn.)
+            (r"^Rn\.?\s*\d+[\s\S]*?(?=\nRn\.?\s*\d+|\Z)", "randnummer"),
+            # Recitals: Erwägungsgrund(e) (1) ... or lines starting with (1) in recital block
+            (r"^(?:Erwägungsgründe?|Recital)s?\s*\n(?:\(\d+\)[\s\S]*?)(?=\n\(\d+\)|\nArt\.|\nArtikel|\Z)", "recital"),
+            # Chapters/Sections
+            (r"^Kapitel\s+\d+[\s\S]*?(?=\nKapitel|\nAbschnitt|\Z)", "chapter"),
+            (r"^Abschnitt\s+\d+[\s\S]*?(?=\nAbschnitt|\nKapitel|\Z)", "section"),
+            # Footnotes blocks (heuristic)
+            (r"^(?:Fußnoten?|Fussnoten?|Fn\.)[\s\S]*?(?=\n\n|\Z)", "footnote"),
         ]
-        
-        # Find legal sections
-        remaining_text = text
-        position = 0
-        
+
+        flags = re.IGNORECASE | re.MULTILINE
+
         for pattern, section_type in section_patterns:
-            matches = re.finditer(pattern, remaining_text, re.IGNORECASE | re.MULTILINE | re.DOTALL)
-            
-            for match in matches:
-                start_pos = position + match.start()
-                end_pos = position + match.end()
-                section_text = match.group(0).strip()
-                
-                if len(section_text) > 50:  # Only meaningful sections
-                    # Extract title from first line
-                    lines = section_text.split('\n')
-                    title = lines[0].strip() if lines else ""
-                    
-                    chunk = {
-                        "text": section_text,
-                        "type": section_type,
-                        "section_title": title,
-                        "start_pos": start_pos,
-                        "end_pos": end_pos,
-                        "length": len(section_text)
-                    }
-                    chunks.append(chunk)
-        
+            for match in re.finditer(pattern, text, flags):
+                start_pos = match.start()
+                end_pos = match.end()
+                section_text = _strip_page_markers(match.group(0))
+
+                if len(section_text) <= 50:
+                    continue
+
+                # Extract title and compute a stable anchor when possible
+                first_line = section_text.split("\n", 1)[0].strip()
+                anchor = ""
+                # § anchors like §23(2)s2
+                m_para = re.search(r"§\s*(\d+[a-zA-Z]?)", first_line)
+                if m_para:
+                    par = m_para.group(1)
+                    abs_m = re.search(r"\((\d+)\)|Abs\.?\s*(\d+)", section_text)
+                    satz_m = re.search(r"Satz\s*(\d+)|S\.?\s*(\d+)", section_text)
+                    absn = abs_m.group(1) if abs_m and abs_m.group(1) else (abs_m.group(2) if abs_m else None)
+                    satz = satz_m.group(1) if satz_m and satz_m.group(1) else (satz_m.group(2) if satz_m else None)
+                    anchor = f"§{par}"
+                    if absn:
+                        anchor += f"({absn})"
+                    if satz:
+                        anchor += f"s{satz}"
+                else:
+                    # Article anchors like art6(1)
+                    m_art = re.search(r"Art\.?\s*(\d+[a-zA-Z]?)", first_line)
+                    if m_art:
+                        art = m_art.group(1)
+                        par_m = re.search(r"\((\d+)\)", section_text)
+                        anchor = f"art{art}"
+                        if par_m:
+                            anchor += f"({par_m.group(1)})"
+
+                chunks.append({
+                    "text": section_text,
+                    "type": section_type,
+                    "section_title": first_line,
+                    "start_pos": start_pos,
+                    "end_pos": end_pos,
+                    "length": len(section_text),
+                    "page_id": _page_id_for_offset(start_pos),
+                    "anchor": anchor or ""
+                })
+
         # If no legal sections found, create semantic chunks
         if not chunks:
             chunks = self._create_semantic_chunks(text)
-        
+
         # Sort by position in document
         chunks.sort(key=lambda x: x.get("start_pos", 0))
-        
+
         return chunks
 
     def _create_semantic_chunks(self, text: str, max_chunk_size: int = 1000, overlap: int = 100) -> List[Dict[str, Any]]:
@@ -547,6 +623,70 @@ def load_pdf_to_faiss(pdf_text: str, pdf_path: str = "") -> bool:
 def search_pdf_faiss(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
     """Convenience function to search PDF content in FAISS"""
     return pdf_vector_store.search_pdf_content(query, top_k)
+
+
+def search_pdf_sparse(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
+    """Search PDF content using sparse lexical TF-IDF index if available."""
+    try:
+        vec = pdf_vector_store._sparse_vectorizer
+        mat = pdf_vector_store._sparse_matrix
+        if vec is None or mat is None:
+            return []
+        qv = vec.transform([query])
+        import numpy as np  # type: ignore
+        scores = (mat @ qv.T).toarray().ravel()
+        if scores.size == 0:
+            return []
+        top_idx = np.argsort(-scores)[:max(1, top_k)]
+        results = []
+        for i in top_idx:
+            doc = pdf_vector_store.documents[int(i)]
+            results.append({
+                "content": doc.page_content,
+                "metadata": doc.metadata,
+                "similarity_score": float(scores[int(i)]),
+                "source": "pdf_sparse",
+                "chunk_id": doc.metadata.get("chunk_id", 0),
+                "section_title": doc.metadata.get("section_title", ""),
+                "chunk_type": doc.metadata.get("chunk_type", "general")
+            })
+        return results
+    except Exception as e:
+        logger.log_error("FAISS_PDF", e, {"action": "sparse_search"})
+        return []
+
+
+def search_pdf_hybrid(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
+    """Combine FAISS dense search with sparse lexical search and merge results."""
+    dense = search_pdf_faiss(query, top_k)
+    sparse = search_pdf_sparse(query, top_k)
+    # Normalize scores per source and merge by chunk_id preference
+    def _norm(res):
+        if not res:
+            return []
+        scores = [r.get("similarity_score", 0.0) for r in res]
+        mx = max(scores) if scores else 1.0
+        mn = min(scores) if scores else 0.0
+        rng = (mx - mn) or 1.0
+        for r in res:
+            r["normalized_score"] = (r.get("similarity_score", 0.0) - mn) / rng
+        return res
+    dense = _norm(dense)
+    sparse = _norm(sparse)
+    merged: Dict[Any, Dict[str, Any]] = {}
+    for r in dense + sparse:
+        key = r.get("chunk_id")
+        if key in merged:
+            # combine by max normalized
+            merged[key]["normalized_score"] = max(merged[key]["normalized_score"], r.get("normalized_score", 0.0))
+            # prefer anchor/page_id metadata if present
+            if r.get("metadata"):
+                merged[key]["metadata"].update(r["metadata"])  # type: ignore
+        else:
+            merged[key] = dict(r)
+    out = list(merged.values())
+    out.sort(key=lambda x: x.get("normalized_score", 0.0), reverse=True)
+    return out[:max(1, top_k)]
 
 
 def compare_pdf_with_laws(external_law_content: str, focus: str = "") -> Dict[str, Any]:

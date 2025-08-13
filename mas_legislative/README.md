@@ -1,10 +1,10 @@
 # 🏛️ MAS Legislative Analysis System
 
-> **Production-Ready O3-Enhanced Multi-Agent System for German Legislative Analysis**
+> **POC O3-Enhanced Multi-Agent System for German Legislative Analysis**
 
 A state-of-the-art AI-powered system for comprehensive legal draft analysis featuring **O3-Enhanced Collision Detection**, FAISS-based architecture, web-enhanced intelligence, and custom prompt integration with real-time collision dashboard reporting.
 
-![System Status](https://img.shields.io/badge/Status-Production--Ready-brightgreen)
+![System Status](https://img.shields.io/badge/POC-brightgreen)
 ![Architecture](https://img.shields.io/badge/Architecture-O3--Enhanced%20Multi--Agent-blue)
 ![Model](https://img.shields.io/badge/Planning-OpenAI%20O3-orange)
 ![Agent Model](https://img.shields.io/badge/Agents-GPT--4o-green)
@@ -75,6 +75,8 @@ The MAS Legislative system employs a sophisticated **3-stage workflow** with **7
 - **PDF-to-Law Comparisons**: Precise deviation analysis between documents
 - **Persistent Vector Store**: Reusable semantic search across analysis sessions
 - **Legal-Optimized Chunking**: Paragraph/Article/Section-aware text segmentation
+ - **Hybrid PDF Search (default)**: Dense FAISS + Sparse TF‑IDF fusion with score normalization; anchor‑aware queries
+ - **PDF Processing Enhancements**: OCR‑Fallback (pdf2image + pytesseract) bei schwachem Extrakt, einfache Spaltenerkennung, strukturierte Chunks mit `anchor` und `page_id`
 
 ### 🤖 **Comprehensive Agent Ecosystem**
 
@@ -132,6 +134,7 @@ The MAS Legislative system employs a sophisticated **3-stage workflow** with **7
 - **Quality Source Filtering**: Court decisions, legal databases, EU institutions
 - **Confidence-Based Triggering**: Low confidence findings trigger additional research
 - **Custom Prompt Awareness**: Web searches tailored to user instructions
+ - **Dynamic, anchor‑based Queries**: Priorisiert Pinpoints (ECLI/Rn./Art./§) und Anker aus Findings (`details.anchors`) statt generischer Begriffe
 
 ### 🎛️ **Custom Prompt System**
 - **CLI Integration**: `--prompt` parameter for specific analysis instructions
@@ -327,29 +330,29 @@ mas_legislative/                         # 30+ files, 5 directories
 
 ```mermaid
 graph TD
-    A[PDF Input] --> B[FAISS Vector Store Processing]
-    B --> C[O3-Enhanced Planning]
-    C --> D[Scratchpad Initialization]
-    D --> E[Primary Collision Detection]
-    E --> F[Per-Agent Execution (Router)]
-    F --> V[Phase-1 Validation (Evidence + Hierarchy + Normalization)]
-    V --> G[Collision Dashboard Generation]
-    G --> H[Web Enhancement Decision]
-    H --> I[Professional Report Output]
+    A["PDF Input"] --> B["FAISS Vector Store Processing"]
+    B --> C["O3-Enhanced Planning"]
+    C --> D["Scratchpad Initialization"]
+    D --> E["Primary Collision Detection"]
+    E --> F["Per-Agent Execution (Router)"]
+    F --> V["Phase-1 Validation (Evidence + Hierarchy + Normalization)"]
+    V --> G["Collision Dashboard Generation"]
+    G --> H["Web Enhancement Decision"]
+    H --> I["Professional Report Output"]
 
-    subgraph Stage1 [Stage 1: Preprocessing]
+    subgraph Stage1 ["Stage 1: Preprocessing"]
         B
         C
         D
     end
 
-    subgraph Stage2 [Stage 2: Analysis]
+    subgraph Stage2 ["Stage 2: Analysis"]
         E
         F
         V
     end
 
-    subgraph Stage3 [Stage 3: Reporting]
+    subgraph Stage3 ["Stage 3: Reporting"]
         G
         H
         I
@@ -360,34 +363,34 @@ graph TD
 
 ```mermaid
 graph LR
-    subgraph Planning [O3-Enhanced Planning Layer]
-        P[AdvancedPlannerAgent (O3)]
+    subgraph Planning ["O3-Enhanced Planning Layer"]
+        P["AdvancedPlannerAgent (O3)"]
     end
 
-    subgraph Flow [Router & Validation]
-        R[Router (explicit path_map)]
-        V[Phase-1 Validation (Evidence + Hierarchy + Normalization)]
+    subgraph Flow ["Router & Validation"]
+        R["Router (explicit path_map)"]
+        V["Phase-1 Validation (Evidence + Hierarchy + Normalization)"]
     end
 
-    subgraph Communication [Shared Communication Layer]
-        S[Scratchpad\n- collision_findings\n- agent_insights\n- context_meta]
+    subgraph Communication ["Shared Communication Layer"]
+        S["Scratchpad\n- collision_findings\n- agent_insights\n- context_meta"]
     end
 
-    subgraph Agents [Specialized Analysis Agents]
-        A1[AdvancedCollisionDetector]
-        A2[ConstitutionEUVerifier\nEU-retry -> O3-enforced pass]
-        A3[AdvancedDelegationChecker]
-        A4[AdvancedTemporalLogicAgent]
-        A5[AdvancedStructureAgent]
-        A6[AdvancedLanguageReviewer]
-        X[ExplainerAgent]
+    subgraph Agents ["Specialized Analysis Agents"]
+        A1["AdvancedCollisionDetector"]
+        A2["ConstitutionEUVerifier\nEU-retry -> O3-enforced pass"]
+        A3["AdvancedDelegationChecker"]
+        A4["AdvancedTemporalLogicAgent"]
+        A5["AdvancedStructureAgent"]
+        A6["AdvancedLanguageReviewer"]
+        X["ExplainerAgent"]
     end
 
-    subgraph Infrastructure [Infrastructure Layer]
-        F[FAISS (full PDF) Semantic Search]
-        Q[Qdrant: bundesgesetze(0.4) + eu_law(0.6)]
-        T[Tavily Web Search]
-        D[Collision Dashboard]
+    subgraph Infrastructure ["Infrastructure Layer"]
+        F["FAISS (full PDF) Semantic Search"]
+        Q["Qdrant: bundesgesetze(0.4) + eu_law(0.6)"]
+        T["Tavily Web Search"]
+        D["Collision Dashboard"]
     end
 
     P --> R
@@ -414,7 +417,7 @@ graph LR
     Q --> A5
     Q --> A6
 
-    T -. low conf. .-> A2
+    T -. "low conf." .-> A2
 ```
 
 ## 🎛️ **Command Line Interface & Usage**
@@ -472,8 +475,16 @@ python main.py digital_markets_act.pdf \
 | `pdf_path` | Path to the PDF document to analyze (optional if `--prompt` is provided) | `./legislation.pdf` |
 | `-o`, `--output` | Custom output file path | `-o report.md` |
 | `--prompt` | Specific analysis instructions | `--prompt "Focus on EU law compliance"` |
+| `--pdf` | Export a nicely formatted PDF alongside the Markdown report | `--pdf` |
+| `--audit {none|light|full}` | Audit log level for JSONL run logs (overrides env `MAS_AUDIT_LOG_LEVEL`) | `--audit full` |
+| `--eval` | Run LCGS evaluation after analysis (content-only gold) | `--eval` |
+| `--eval-pdf PATH` | Reference PDF for `--eval` (required with `--eval`) | `--eval-pdf "/path/to/reference.pdf"` |
+| `--eval-csv PATH` | CSV path to append LCGS results | `--eval-csv "/Users/karsten/MAT/reports/eval_results.csv"` |
 
-Note: Provide at least one of `pdf_path` or `--prompt`. Prompt-only mode runs the full multi-agent analysis using Qdrant collections and web enhancement without loading a PDF.
+Notes:
+- Provide at least one of `pdf_path` or `--prompt`. Prompt-only mode runs the full multi-agent analysis using Qdrant collections and web enhancement without loading a PDF.
+- If `-o/--output` is a relative path, it is written into `reports/` by default.
+- Environment is loaded from `.env` at startup; to use a different file set `ENV_FILE=/abs/path/.env` before running.
 
 ### **Features Integration**
 
@@ -485,7 +496,60 @@ Note: Provide at least one of `pdf_path` or `--prompt`. Prompt-only mode runs th
 
 ## 🧪 **Evaluation & Metrics (LCGS)**
 
-### **Ziel**
+### Was der neue LCGS misst (High‑level)
+Der neue LCGS ist eine content‑only Metrik: Er misst, ob die im Report (Predictions) genannten normativen Anker tatsächlich im Referenzurteil (Gold‑PDF) auffindbar sind. Er bewertet NICHT juristische Subsumtion, sondern die Evidenz‑Deckung: „Findet man die behaupteten Normstellen/Randnummern im Goldtext?“
+
+### Schritt‑für‑Schritt Berechnung
+1) Gold‑PDF aufbereiten
+   - Was: Referenzdatei `BVerfG_Klimaschutz_2021_Urteil.pdf` wird geladen und indexiert.
+   - Wie: Volltext laden und in die PDF‑FAISS‑Schicht geben (`load_pdf_to_faiss`). Chunking erkennt juristische Struktur inkl. Leitsätze, Tenor, Gründe, Randnummern (`chunk_type ∈ {leitsaetze, tenor, gruende, randnummer, article, paragraph}`) mit `anchor`/`page_id`.
+   - Warum: Randnummern/Artikel/Paragraphen sind die relevanten Pinpoint‑Träger. Strukturierte Chunks senken Rauschen, erhöhen Pinpoint‑Treffer.
+
+2) Predictions in Such‑Checks umwandeln
+   - Was: Aus jedem Finding wird genau 1 Such‑Item gebaut: `{ "query", "refs", "citations", ... }`.
+   - Wie (Anchor‑first): Anchors ziehen (z. B. `§3(1)` oder `art6(1)`) aus `details.anchors` und aus `citations`/`pdf_section_matches`; Queries dedupliziert; „gap“‑Findings übersprungen; KEIN Fallback auf Freitext‑Issue.
+   - Warum: Vermeidet generische Suchen, erhöht Präzision. Gaps sind für Pinpoints unbrauchbar.
+
+3) Hybrid‑Suche im Gold (pro Item)
+   - Was: Pro Query wird im Gold gesucht.
+   - Wie: Hybrid Retrieval (`search_pdf_hybrid`): Dense‑FAISS + Sparse (TF‑IDF) mit Score‑Normalisierung und Merge. Ergänzend heuristisches Matching (`find_matches`) aus dem leichten Gold‑Index (Paragraph‑ähnliche Treffer).
+   - Warum: Dense deckt Semantik ab, Sparse deckt Wortformen/Anker‑Strings robust ab. Das senkt Ausfälle durch OCR/Orthografie.
+
+4) Match‑Entscheidung (Bestätigung)
+   - Was: Ein Finding gilt als „bestätigt“, wenn mindestens ein Hybrid‑Treffer die Evidenz plausibel trägt.
+   - Wie (weiche Regeln): Treffer `chunk_type ∈ {randnummer, article, paragraph}` UND normalisierter Score ≥ 0.6 ODER die Query (Anchor) ist als Substring im Treffertext enthalten. Falls Hybrid leer, aber Heuristik `find_matches` fündig: ebenfalls bestätigt.
+   - Warum: Typ‑Filter begrenzt auf evidenztragende Einheiten. Score‑Schwelle + Substring‑Backup balanciert Robustheit (OCR/Noise) und Präzision. Heuristik dient als Fallback bei harten Fällen.
+
+5) Aggregation zum Score
+   - Was: LCGS = bestätigte Items / alle geprüften Items (0–1); „raw“ ist identisch.
+   - Wie: Zähler „confirmed“ und „total“ aus Schritt 4. CSV‑Logging mit Diagnostik (confirmed, total, Gold‑Meta).
+   - Warum: Einfach, interpretierbar, direkt auf Evidenz‑Deckung bezogen. Für Masterthesis gut begründbar.
+
+6) Logging/Output
+   - Was: Ergebnis und Diagnostik werden in `--eval-csv` geschrieben; im Terminal zusätzlich Skalen (Prozent und 0–1).
+   - Warum: Nachvollziehbarkeit, Reproduzierbarkeit und Reporting.
+
+### Design‑Entscheidungen und Begründung
+- Anchor‑first statt Freitext: Minimiert Query‑Drift, maximiert Pinpoint‑Treffer. Anchors sind juristische „Primär‑Schlüssel“ (Art./§/Abs./Satz/Rn.).
+- Strukturierte Gold‑Chunks: Randnummern/Artikel/Paragraphen als `chunk_type` erlauben Pinpoint‑nahe Prüfung statt diffuser Ganztextsuche.
+- Hybrid (Dense+Sparse): Dense fängt semantische Umschreibungen ab. Sparse ist robust gegenüber Schreibweisen/Abkürzungen (Rn./Rdnr./Randnummer).
+- Weiche Schwelle (≥0.6) + Substring: Praktischer Kompromiss zwischen Genauigkeit und Robustheit (PDF‑Artefakte, OCR), empirisch stabil.
+- Gaps skippen: Gaps sind inhaltliche Lücken, nicht Pinpoints – sie verzerren sonst die Evidenzmessung.
+- Content‑only trennt Evidenzdeckung (LCGS) von dogmatischer Richtigkeit.
+
+### Parameter (für die Thesis dokumentierbar)
+- Top‑k: 6–16 (konfiguriert je nach Stelle)
+- `chunk_type`‑Filter: `{randnummer, article, paragraph}`
+- Match‑Bedingung: `normalized_score ≥ 0.6` ODER Anchor‑Substring‑Vorkommen
+- Query‑Quelle: `details.anchors` und Pinpoint‑`citations`; kein Fallback auf Freitext; „gap“ ausgeschlossen
+- Hybrid‑Merge: Score‑Normalisierung pro Quelle, Max‑Fusion pro Chunk
+
+### Warum das belegt, dass MAS funktioniert
+- Agents erzeugen/propagieren Anchors (`details.anchors`) aus PDF‑Compare/FAISS‑Kontext.
+- Evaluation bestätigt diese Anchors direkt im Gold‑Urteil.
+- Steigende LCGS‑Werte spiegeln bessere Pinpoint‑Qualität und Evidenz‑Linkage wider.
+
+### (Archiv) Ziel
 Der Evaluationsprozess misst die Qualität der Agentenbefunde anhand des Legal Collision & Gap Score (LCGS) durch PDF-vs-PDF Vergleich. Er ist reproduzierbar, datengetrieben und eignet sich zur Dokumentation in wissenschaftlichen Arbeiten (z. B. Master Thesis).
 
 ### **Metriküberblick (LCGS) - Detaillierte Begründung**
@@ -1040,7 +1104,7 @@ Each analysis provides:
 - **Source Traceability**: Complete audit trail with Qdrant-IDs
 - **Web-Enhanced Context**: Current jurisprudence and legal developments
 
-## 🚀 **Production-Ready System Status**
+## 🚀 **POC Status**
 
 ### **Core Production Features**
 
@@ -1081,7 +1145,7 @@ Each analysis provides:
 
 ---
 
-## 🎉 **Production Deployment Ready**
+## 🎉 **POC**
 
 ### **Validated for Professional Legal Use Cases**
 

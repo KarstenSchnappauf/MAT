@@ -3,6 +3,7 @@ import csv
 import json
 import importlib.util
 from typing import List, Dict, Any
+import re
 import hashlib
 import random
 import numpy as np
@@ -33,8 +34,8 @@ def _ensure_gold_faiss(text: str, pdf_path: str) -> None:
 
 
 def _search_gold_sections(query: str, top_k: int = 8) -> List[Dict[str, Any]]:
-    from mas_legislative.tools.faiss_pdf_store import search_pdf_faiss
-    return search_pdf_faiss(query, top_k)
+    from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
+    return search_pdf_hybrid(query, top_k)
 
 
 def _to_dict(obj: Any) -> Dict[str, Any]:
@@ -127,6 +128,54 @@ def _extract_citations(mas_finding: Dict[str, Any], refs: List[str]) -> List[str
     for wr in mas_finding.get("web_research_results", []) or []:
         if isinstance(wr, dict) and wr.get("citation"):
             cits.append(str(wr["citation"]))
+    # If anchors exist in details, treat them as pinpoint-style citations
+    anchors = []
+    if isinstance(details.get("anchors"), list):
+        anchors = [str(a) for a in details.get("anchors") if isinstance(a, (str, int))]
+    # Extract potential anchors from pdf_section_matches section titles
+    psm = details.get("pdf_section_matches") or {}
+    section_titles: List[str] = []
+    if isinstance(psm, dict):
+        for key in ("similarities", "focus_areas"):
+            for item in (psm.get(key) or []):
+                if isinstance(item, dict):
+                    # keys may be 'pdf_section' or 'section' or 'section_title'
+                    for k in ("pdf_section", "section", "section_title", "title"):
+                        val = item.get(k)
+                        if isinstance(val, str):
+                            section_titles.append(val)
+    # Parse anchors from titles
+    def _parse_anchor(title: str) -> str:
+        tl = title.strip()
+        m_para = re.search(r"§\s*(\d+[a-zA-Z]?)", tl)
+        if m_para:
+            par = m_para.group(1)
+            abs_m = re.search(r"(?:\(|Abs\.?\s*)(\d+)\)?", tl)
+            satz_m = re.search(r"Satz\s*(\d+)|S\.?\s*(\d+)", tl)
+            anchor = f"§{par}"
+            if abs_m:
+                anchor += f"({abs_m.group(1)})"
+            if satz_m:
+                s = satz_m.group(1) or satz_m.group(2)
+                anchor += f"s{s}"
+            return anchor
+        m_art = re.search(r"Art\.?\s*(\d+[a-zA-Z]?)", tl)
+        if m_art:
+            art = m_art.group(1)
+            par_m = re.search(r"\((\d+)\)", tl)
+            anchor = f"art{art}"
+            if par_m:
+                anchor += f"({par_m.group(1)})"
+            return anchor
+        return ""
+    anchors_from_titles = [a for a in (_parse_anchor(t) for t in section_titles) if a]
+    if anchors_from_titles:
+        anchors.extend(anchors_from_titles)
+    # Deduplicate while preserving order
+    seen = set()
+    anchors = [x for x in anchors if not (x in seen or seen.add(x))]
+    if anchors:
+        cits.extend(anchors)
     # If nothing, fall back to norm refs to satisfy TR presence
     if not cits:
         cits = refs[:2]
@@ -212,10 +261,55 @@ def _pred_findings_to_section_checks(preds_findings: List[Any]) -> List[Dict[str
     Each item keeps refs/citations/issue text to query FAISS on gold PDF.
     """
     items: List[Dict[str, Any]] = []
+    seen_queries = set()
     for f in preds_findings:
         d = _to_dict(f)
+        # Skip gap-only items to avoid noisy queries
+        if (d.get("type") or "").lower() == "gap":
+            continue
         refs = _extract_refs(d)
         citations = _extract_citations(d, refs)
+        # Extract additional anchors to use as precise query tokens
+        anchors: List[str] = []
+        details = d.get("details", {}) or {}
+        if isinstance(details.get("anchors"), list):
+            anchors.extend([str(a) for a in details.get("anchors") if isinstance(a, (str, int))])
+        # Reuse the parsing from citations helper by inspecting pdf_section_matches
+        psm = details.get("pdf_section_matches") or {}
+        if isinstance(psm, dict):
+            for key in ("similarities", "focus_areas"):
+                for item in (psm.get(key) or []):
+                    if isinstance(item, dict):
+                        for k in ("pdf_section", "section", "section_title", "title"):
+                            val = item.get(k)
+                            if isinstance(val, str):
+                                # parse anchor from section title
+                                tl = val.strip()
+                                m_para = re.search(r"§\s*(\d+[a-zA-Z]?)", tl)
+                                if m_para:
+                                    par = m_para.group(1)
+                                    abs_m = re.search(r"(?:\(|Abs\.?\s*)(\d+)\)?", tl)
+                                    satz_m = re.search(r"Satz\s*(\d+)|S\.?\s*(\d+)", tl)
+                                    anch = f"§{par}"
+                                    if abs_m:
+                                        anch += f"({abs_m.group(1)})"
+                                    if satz_m:
+                                        s = satz_m.group(1) or satz_m.group(2)
+                                        anch += f"s{s}"
+                                    anchors.append(anch)
+                                else:
+                                    m_art = re.search(r"Art\.?\s*(\d+[a-zA-Z]?)", tl)
+                                    if m_art:
+                                        art = m_art.group(1)
+                                        par_m = re.search(r"\((\d+)\)", tl)
+                                        anch = f"art{art}"
+                                        if par_m:
+                                            anch += f"({par_m.group(1)})"
+                                        anchors.append(anch)
+        # de-duplicate anchors
+        if anchors:
+            seen_a = set()
+            anchors = [x for x in anchors if not (x in seen_a or seen_a.add(x))]
         issue = d.get("issue", "")
         # Prioritize pinpoint cues: ECLI / Rn / Art / §
         def _pinpoint_only(cits: List[str]) -> List[str]:
@@ -226,12 +320,18 @@ def _pred_findings_to_section_checks(preds_findings: List[Any]) -> List[Dict[str
                     keep.append(c)
             return keep
         pin = _pinpoint_only(citations)
-        query_tokens = (pin or citations or refs or [issue])[:2]
-        query = " ".join(query_tokens) or issue
+        query_tokens = (pin or citations or anchors or refs or [issue])[:2]
+        query = " ".join(query_tokens)
+        # Avoid falling back to issue text; if empty, try refs only
+        if not query:
+            query = " ".join(refs[:2])
+        if not query or query in seen_queries:
+            continue
+        seen_queries.add(query)
         items.append({
             "query": query,
             "refs": refs,
-            "citations": citations,
+            "citations": (citations or anchors),
             "issue": issue,
             "severity": _map_severity(d),
             "hierarchy": _infer_hierarchy_from_refs(refs, d)
@@ -260,39 +360,38 @@ def run_lcgs_evaluation_content_only(preds_findings: List[Any], csv_path: str,
 
     checks = _pred_findings_to_section_checks(preds_findings)
 
-    # Build synthetic gold as echo of preds but filtered by confirmed evidence
-    lcgs = _load_lcgs_module()
-    synthetic_gold: List[Any] = []
+    # Anchor-first direct match scoring
     confirmed = 0
-    for i, it in enumerate(checks):
-        # combine FAISS and heuristic paragraph matches
-        res_faiss = _search_gold_sections(it["query"], top_k=6) or []
-        res_para = find_matches(gold_idx, it["query"], max_hits=3)
-        res = res_faiss or res_para
-        if not res:
+    total = 0
+    for it in checks:
+        q = it["query"]
+        if not q:
             continue
-        confirmed += 1
-        # Minimal gold finding mirrors refs/doctrine/hierarchy emphasis
-        synthetic_gold.append(
-            lcgs.Finding(
-                id=f"G{i+1}",
-                type="collision",  # conservative default for evaluation
-                refs=it["refs"],
-                doctrine=[],
-                severity=it["severity"],
-                confidence=0.9,
-                remedy="",
-                timeframe="",
-                citations=it["citations"],
-                hierarchy=it["hierarchy"],
-                temporal_valid=None,
-                scope_penalty=0,
-                meta={"matched_sections": len(res)}
-            )
-        )
+        total += 1
+        # try hybrid (dense+sparse) and heuristic matches
+        res_hybrid = _search_gold_sections(q, top_k=6) or []
+        res_para = find_matches(gold_idx, q, max_hits=3)
+        matched = False
+        # Accept match if any randnummer/article/paragraph with sufficient score or anchor substring
+        for r in res_hybrid:
+            ctype = r.get("chunk_type") or (r.get("metadata", {}) or {}).get("chunk_type", "")
+            if ctype in ("randnummer", "article", "paragraph"):
+                score = float(r.get("normalized_score", r.get("similarity_score", 0.0)) or 0.0)
+                if score >= 0.6 or (q and q.lower() in (r.get("content", "").lower())):
+                    matched = True
+                    break
+        if not matched and res_para:
+            matched = True
+        if matched:
+            confirmed += 1
 
-    preds = convert_mas_findings_to_lcgs(preds_findings)
-    result = compute_lcgs_from_findings(preds, synthetic_gold)
+    # Simple content match score (0–1); raw mirrors the same for transparency
+    lcgs_score = (confirmed / total) if total else 0.0
+    result = {
+        "LCGS": lcgs_score,
+        "LCGS_raw": lcgs_score,
+        "submetrics": {"confirmed": confirmed, "total": total},
+    }
     # Log minimal meta
     from datetime import datetime
     meta = {
@@ -301,9 +400,8 @@ def run_lcgs_evaluation_content_only(preds_findings: List[Any], csv_path: str,
         "report_path": report_path,
         "gold_path": gold_pdf_path,
         "diagnostics": {
-            "synthetic_gold": len(synthetic_gold),
             "confirmed": confirmed,
-            "preds": len(preds),
+            "preds": len(preds_findings),
             "gold_ecli": gold_idx.get("meta", {}).get("ecli", ""),
             "gold_case": gold_idx.get("meta", {}).get("case_numbers", ""),
         }

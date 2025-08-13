@@ -208,44 +208,71 @@ class TavilyLegalSearch:
             }
 
     def _generate_search_queries(self, findings: List[Dict], max_queries: int) -> List[str]:
-        """Generate focused search queries based on findings"""
-        queries = []
-        
-        # Extract key legal concepts
-        legal_concepts = set()
-        norm_references = set()
-        
+        """Generate focused, anchor-driven search queries based on findings"""
+        import re
+        queries: List[str] = []
+        seen = set()
+
+        def _add(q: str):
+            q = sanitize_query(q)
+            if q and q not in seen:
+                seen.add(q)
+                queries.append(q)
+
+        # Prefer anchors/citations over generic concepts
         for finding in findings:
-            # Extract issue keywords
-            issue = finding.get("issue", "")
-            if issue and len(issue) > 10:  # Avoid very short issues
-                # Extract key terms from issue description
-                words = issue.replace(",", "").replace(".", "").split()
-                legal_terms = [w for w in words if len(w) > 4][:3]  # Take meaningful words
-                legal_concepts.update(legal_terms)
-            
-            # Extract norm references
-            norm_refs = finding.get("norm_refs", [])
-            for ref in norm_refs[:2]:  # Limit to avoid too many queries
-                if isinstance(ref, str) and len(ref) < 50:  # Reasonable length
+            details = finding.get("details", {}) or {}
+            # anchors from details
+            anchors = []
+            if isinstance(details.get("anchors"), list):
+                anchors.extend([str(a) for a in details.get("anchors") if isinstance(a, (str, int))])
+            # anchors from citations
+            for c in finding.get("citations", []) or []:
+                cl = str(c)
+                if re.search(r"§\s*\d+", cl) or re.search(r"Art\.?\s*\d+", cl) or re.search(r"\bRn\.?\s*\d+", cl, flags=re.IGNORECASE):
+                    anchors.append(cl)
+            # Normalize and build anchor queries
+            for a in anchors[:max(1, max_queries//2)]:
+                # Build specific phrases to hit court commentary/jurisprudence
+                if re.search(r"\bRn\.?\s*(\d+)", a, flags=re.IGNORECASE):
+                    _add(f"{a} BVerfG Rn.")
+                elif "Art" in a or "art" in a.lower():
+                    _add(f"{a} Auslegung Anwendung")
+                elif "§" in a:
+                    # try to attach likely law token if present in refs
+                    law_hint = ""
+                    for ref in (finding.get("norm_refs") or [])[:2]:
+                        if isinstance(ref, str) and len(ref) < 50:
+                            law_hint = ref
+                            break
+                    if law_hint:
+                        _add(f"{a} {law_hint} Kommentar")
+                    else:
+                        _add(f"{a} Kommentar Auslegung")
+
+        # Add targeted norm reference queries
+        norm_references = set()
+        for finding in findings:
+            for ref in (finding.get("norm_refs") or [])[:2]:
+                if isinstance(ref, str) and len(ref) < 80:
                     norm_references.add(ref)
-        
-        # Create queries from legal concepts
-        for concept in list(legal_concepts)[:max_queries//2]:
-            queries.append(sanitize_query(f"{concept} Rechtsprechung Kommentar"))
-        
-        # Create queries from norm references
-        for norm in list(norm_references)[:(max_queries - len(queries))]:
-            queries.append(sanitize_query(f"{norm} aktuelle Anwendung"))
-        
-        # Fallback generic queries if no specific concepts found
+        for norm in list(norm_references):
+            if len(queries) >= max_queries:
+                break
+            _add(f"{norm} Rechtsprechung BVerfG/EU")
+
+        # Carefully add minimal concept-based queries if still empty
         if not queries:
-            queries = [
-                sanitize_query("Verfassungsrecht aktuelle Entwicklung"),
-                sanitize_query("EU-Recht Deutschland Umsetzung"),
-                sanitize_query("Gesetzgebung Rechtsprechung aktuell"),
-            ][:max_queries]
-        
+            legal_concepts = set()
+            for finding in findings:
+                issue = finding.get("issue", "")
+                if issue and len(issue) > 10:
+                    words = issue.replace(",", "").replace(".", "").split()
+                    legal_terms = [w for w in words if len(w) > 4][:2]
+                    legal_concepts.update(legal_terms)
+            for concept in list(legal_concepts)[:max_queries]:
+                _add(f"{concept} verfassungsrechtliche Bewertung")
+
         return queries[:max_queries]
 
     def _process_search_results(self, raw_results: List[Dict], query: str) -> List[Dict]:
