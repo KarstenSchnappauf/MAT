@@ -355,25 +355,37 @@ class ExplainerAgent(BaseAgent):
         return web_search_indicators >= 2 or len(findings_data) < 3
 
     def _format_web_context(self, web_search_result: Dict[str, Any]) -> str:
-        """Format web search results for prompt integration"""
+        """Format web search results for prompt integration and append a terminal note when no further items exist."""
         if not web_search_result.get("results"):
             return "Keine aktuellen Rechtsentwicklungen verfügbar."
-        
+
         context_parts = ["=== AKTUELLE RECHTSENTWICKLUNGEN ===\n"]
-        
+
         # Add summary if available
         if summary := web_search_result.get("summary"):
             context_parts.append(f"Überblick: {summary}\n")
-        
-        # Add individual results
+
+        # Add individual results (top 5)
+        results = web_search_result.get("results", [])
         context_parts.append("Relevante Quellen:\n")
-        for i, result in enumerate(web_search_result["results"][:5], 1):  # Limit to top 5
+        for i, result in enumerate(results[:5], 1):
             context_parts.append(
                 f"{i}. **{result.get('title', 'Unbekannt')}** ({result.get('source_type', 'Quelle')})\n"
                 f"   {result.get('content', '')[:300]}...\n"
                 f"   URL: {result.get('url', '')}\n"
             )
-        
+
+        # If search metadata indicates no additional items beyond those listed, append the requested terminal note
+        try:
+            meta = web_search_result.get("metadata", {}) or {}
+            total_results = int(meta.get("total_results", len(results)))
+            listed = min(len(results), 5)
+            if total_results <= listed:
+                context_parts.append("\n_Keine weiteren Entwicklungen bekannt._")
+        except Exception:
+            # Best-effort only; ignore metadata parsing issues
+            pass
+
         return "\n".join(context_parts)
 
     def _append_web_search_metadata(self, metadata: Dict[str, Any]) -> str:

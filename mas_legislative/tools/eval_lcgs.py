@@ -475,6 +475,17 @@ def run_lcgs_evaluation_from_two_sets(preds_findings: List[Any], gold_findings: 
     }
 
     result = compute_lcgs_from_pred_and_gold_findings(preds_findings, gold_findings)
+    # --- Extended metrics block (Evidence, Calibration, Doctrine/Hierarchy) ---
+    ext = _compute_extended_metrics(preds_findings, gold_findings)
+    # Merge extended submetrics into result
+    subs = result.get("submetrics", {}) or {}
+    subs.update(ext.get("submetrics", {}))
+    result["submetrics"] = subs
+    # Attach top-level extended fields if any
+    for k in ("ECE", "reliability_bins_path"):
+        if k in ext:
+            result[k] = ext[k]
+
     from datetime import datetime
     meta = {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
@@ -498,7 +509,229 @@ def run_lcgs_evaluation_from_two_sets(preds_findings: List[Any], gold_findings: 
         },
         "diagnostics": diag,
     }
+    # If a baseline exists in CSV for the same doc pair without ablations, compute Δ vs. baseline
+    try:
+        delta = _compute_deltas_against_baseline(csv_path, pdf_path, gold_pdf_path, result, meta)
+        if delta:
+            # Flatten deltas into submetrics with prefix
+            result["submetrics"].update({f"delta_{k}": v for k, v in delta.items()})
+    except Exception:
+        pass
     append_result_to_csv(csv_path, result, meta)
     return result
+
+
+# ---------------------------------------------
+# Extended evaluation helpers (new functionality)
+# ---------------------------------------------
+
+def _tokenize_citation(c: str) -> Dict[str, bool]:
+    cl = str(c).lower()
+    return {
+        "has_page": bool(re.search(r"\bseite\s*\d+|p\.\s*\d+|s\.\s*\d+", cl)),
+        "has_article": bool(re.search(r"art\.?\s*\d+", cl)),
+        "has_paragraph": bool(re.search(r"§\s*\d+|abs\.?\s*\d+|\(\d+\)", cl)),
+        "is_pinpoint": bool(re.search(r"ecli:|rn\.?|rdnr|randnummer|art\.?\s*\d+|§\s*\d+", cl)),
+    }
+
+
+def _extract_pred_gold_citations(preds: List[Any], golds: List[Any]) -> Dict[str, Any]:
+    def _cits(lst):
+        out = []
+        for f in lst:
+            d = _to_dict(f)
+            c = []
+            if isinstance(d.get("citations"), list):
+                c.extend([str(x) for x in d["citations"]])
+            det = d.get("details", {}) or {}
+            if isinstance(det.get("citations"), list):
+                c.extend([str(x) for x in det["citations"]])
+            out.append(c)
+        return out
+    return {"pred": _cits(preds), "gold": _cits(golds)}
+
+
+def _precision_recall_at_level(pred_cits: List[str], gold_cits: List[str], level: str) -> Dict[str, float]:
+    def _filter(cs):
+        def _match(tok):
+            t = _tokenize_citation(tok)
+            if level == "page":
+                return t["has_page"]
+            if level == "article":
+                return t["has_article"]
+            if level == "paragraph":
+                return t["has_paragraph"]
+            return False
+        return [c for c in cs if _match(c)]
+
+    p = _filter(pred_cits)
+    g = set(_filter(gold_cits))
+    if not p and not g:
+        return {"P": 1.0, "R": 1.0, "F1": 1.0}
+    if not p:
+        return {"P": 0.0, "R": 0.0 if g else 1.0, "F1": 0.0}
+    tp = sum(1 for c in p if c in g)
+    P = tp / len(p) if p else 0.0
+    R = tp / len(g) if g else 0.0
+    F1 = (2 * P * R / (P + R)) if (P + R) else 0.0
+    return {"P": P, "R": R, "F1": F1}
+
+
+def _unsupported_claim_rate(preds: List[Any]) -> float:
+    unsupported = 0
+    total = 0
+    for f in preds:
+        d = _to_dict(f)
+        total += 1
+        cits = d.get("citations") or d.get("details", {}).get("citations") or []
+        if not cits:
+            unsupported += 1
+    return (unsupported / total) if total else 0.0
+
+
+def _pinpoint_accuracy(preds: List[Any]) -> float:
+    total = 0
+    pin = 0
+    for f in preds:
+        d = _to_dict(f)
+        cits = (d.get("citations") or []) + (d.get("details", {}).get("citations") or [])
+        if not cits:
+            continue
+        total += 1
+        if any(_tokenize_citation(c)["is_pinpoint"] for c in cits):
+            pin += 1
+    return (pin / total) if total else 0.0
+
+
+def _ece_from_confidences(preds: List[Any], num_bins: int = 10) -> Dict[str, Any]:
+    # Use presence of citations as a weak correctness proxy for calibration
+    bins = np.linspace(0.0, 1.0, num_bins + 1)
+    bin_totals = np.zeros(num_bins)
+    bin_correct = np.zeros(num_bins)
+    bin_conf = np.zeros(num_bins)
+    for f in preds:
+        d = _to_dict(f)
+        conf = float(d.get("confidence", 0.0))
+        # correctness proxy: has pinpoint-style citation
+        cits = (d.get("citations") or []) + (d.get("details", {}).get("citations") or [])
+        correct = 1.0 if any(_tokenize_citation(c)["is_pinpoint"] for c in cits) else 0.0
+        idx = min(num_bins - 1, max(0, np.digitize([conf], bins)[0] - 1))
+        bin_totals[idx] += 1
+        bin_correct[idx] += correct
+        bin_conf[idx] += conf
+    ece = 0.0
+    reliability = []
+    for i in range(num_bins):
+        if bin_totals[i] == 0:
+            reliability.append({"bin": i, "confidence": 0.0, "accuracy": 0.0, "count": 0})
+            continue
+        acc = bin_correct[i] / bin_totals[i]
+        avg_conf = bin_conf[i] / bin_totals[i]
+        ece += (bin_totals[i] / max(1, sum(bin_totals))) * abs(acc - avg_conf)
+        reliability.append({"bin": i, "confidence": float(avg_conf), "accuracy": float(acc), "count": int(bin_totals[i])})
+    # Save reliability curve JSON alongside CSV for visualization
+    rel_path = os.path.join(os.path.dirname(PROJECT_ROOT), "reports", "reliability_curve.json")
+    try:
+        with open(rel_path, "w", encoding="utf-8") as f:
+            json.dump(reliability, f, ensure_ascii=False, indent=2)
+    except Exception:
+        rel_path = ""
+    return {"ECE": float(ece), "reliability": reliability, "reliability_bins_path": rel_path}
+
+
+def _doctrine_hierarchy_accuracy(preds: List[Any], golds: List[Any]) -> Dict[str, float]:
+    # Compare applicable_principles and inferred/explicit hierarchy labels
+    def _prin(f):
+        d = _to_dict(f)
+        col = d.get("collision_data") or {}
+        return set(col.get("applicable_principles") or [])
+
+    def _hier(f):
+        d = _to_dict(f)
+        h = d.get("hierarchy") or _infer_hierarchy_from_refs(_extract_refs(d), d)
+        return str(h or "")
+
+    n = min(len(preds), len(golds))
+    if n == 0:
+        return {"principle_acc": 0.0, "hierarchy_acc": 0.0}
+    prin_correct = 0
+    hier_correct = 0
+    for i in range(n):
+        if _prin(preds[i]) == _prin(golds[i]):
+            prin_correct += 1
+        if _hier(preds[i]).lower() == _hier(golds[i]).lower():
+            hier_correct += 1
+    return {
+        "principle_acc": prin_correct / n,
+        "hierarchy_acc": hier_correct / n,
+    }
+
+
+def _compute_extended_metrics(preds_findings: List[Any], gold_findings: List[Any]) -> Dict[str, Any]:
+    # Evidence metrics
+    cg = _extract_pred_gold_citations(preds_findings, gold_findings)
+    # concatenate gold citations as set per position; align by index for P/R
+    levels = ["page", "article", "paragraph"]
+    prf = {lvl: {"P": 0.0, "R": 0.0, "F1": 0.0} for lvl in levels}
+    # Simple micro-averaging across aligned pairs
+    n = min(len(cg["pred"]), len(cg["gold"]))
+    for lvl in levels:
+        P_sum = R_sum = F1_sum = 0.0
+        for i in range(n):
+            s = _precision_recall_at_level(cg["pred"][i], cg["gold"][i], lvl)
+            P_sum += s["P"]; R_sum += s["R"]; F1_sum += s["F1"]
+        if n:
+            prf[lvl] = {"P": P_sum / n, "R": R_sum / n, "F1": F1_sum / n}
+
+    unsupported_rate = _unsupported_claim_rate(preds_findings)
+    pinpoint_acc = _pinpoint_accuracy(preds_findings)
+
+    # Calibration
+    cal = _ece_from_confidences(preds_findings)
+
+    # Doctrine/Hierarchy
+    dh = _doctrine_hierarchy_accuracy(preds_findings, gold_findings)
+
+    sub = {
+        "cit_P_page": prf["page"]["P"], "cit_R_page": prf["page"]["R"], "cit_F1_page": prf["page"]["F1"],
+        "cit_P_article": prf["article"]["P"], "cit_R_article": prf["article"]["R"], "cit_F1_article": prf["article"]["F1"],
+        "cit_P_paragraph": prf["paragraph"]["P"], "cit_R_paragraph": prf["paragraph"]["R"], "cit_F1_paragraph": prf["paragraph"]["F1"],
+        "unsupported_claim_rate": unsupported_rate,
+        "pinpoint_accuracy": pinpoint_acc,
+        "principle_acc": dh["principle_acc"],
+        "hierarchy_acc": dh["hierarchy_acc"],
+    }
+    return {"submetrics": sub, "ECE": cal.get("ECE", 0.0), "reliability_bins_path": cal.get("reliability_bins_path", "")}
+
+
+def _compute_deltas_against_baseline(csv_path: str, pdf_path: str, gold_pdf_path: str, result: Dict[str, Any], meta: Dict[str, Any]) -> Dict[str, float]:
+    """Compute deltas to the most recent baseline row (no ablations) for the same doc pair."""
+    if not os.path.exists(csv_path):
+        return {}
+    try:
+        rows = []
+        with open(csv_path, "r", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            for r in reader:
+                if r.get("pdf_path") == pdf_path and r.get("gold_path") == gold_pdf_path and not any((r.get("ablation_disable_web") == "true", r.get("ablation_disable_faiss") == "true")):
+                    rows.append(r)
+        if not rows:
+            return {}
+        baseline = rows[-1]  # last occurrence
+        deltas: Dict[str, float] = {}
+        # Compare core and evidence metrics
+        for k in ["LCGS", "sub_cit_P_page", "sub_cit_R_page", "sub_cit_F1_page",
+                  "sub_cit_P_article", "sub_cit_R_article", "sub_cit_F1_article",
+                  "sub_cit_P_paragraph", "sub_cit_R_paragraph", "sub_cit_F1_paragraph"]:
+            cur = result.get("submetrics", {}).get(k.replace("sub_", "")) if k.startswith("sub_") else result.get(k)
+            try:
+                bas = float(baseline.get(k) or 0.0)
+                if cur is not None:
+                    deltas[k] = float(cur) - bas
+            except Exception:
+                continue
+        return deltas
+    except Exception:
+        return {}
 
 

@@ -669,6 +669,72 @@ timestamp,pdf_path,report_path,gold_path,LCGS,LCGS_raw,SCOPE_penalty,HERR_penalt
 2025-08-09T17:12:35,/…/document.pdf,/…/my_report.md,/…/reference.pdf,79.06,82.06,0,0,3,1.0,1.0,1.0,0.8,1.0,0.889,1.0,0.8,0.0,0.0,0.739
 ```
 
+### Erweiterte Metriken (Evidence, Robustheit, Kalibrierung, Doktrin/Hierarchie)
+
+Warum: Ergänzend zum content‑only LCGS wollen wir (a) Evidenz‑Treue granular messen, (b) Robustheit gegenüber Ablationen/Noise sichtbar machen, (c) die Modell‑Kalibrierung der Confidence einschätzen und (d) doktrinäre/hierarchische Korrektheit separat beziffern. Die Konzeption der erweiterten Evidenz‑ und Robustheitsmetriken ist primär von „LRAGE: Legal Retrieval Augmented Generation Evaluation Tool“ inspiriert (Evidence‑P/R/F1 je Zitationsebene, ablations/robustness sweeps). Für die Kalibrierung greifen wir auf den Standard‑Begriff ECE und Reliability‑Diagrams nach Guo et al. 2017 („On Calibration of Modern Neural Networks“) zurück.
+
+Wie: Alle Metriken werden aus bereits vorliegenden Findings/Golds berechnet und in die CSV als `sub_*` (Submetriken) bzw. Top‑Level‑Felder ergänzt. Zusätzlich wird ein Reliability‑Curve‑Artefakt (`reliability_bins_path`) in `reports/` geschrieben.
+
+- **Evidence‑Granularität (Page/Article/Paragraph)**
+  - Berechnet: Mikro‑gemittelte Präzision/Recall/F1 je Ebene durch Matching der Zitations‑Tokens (Seite, Art., §/Abs.) zwischen Prediction und Gold pro Finding‑Paar.
+  - Felder: `sub_cit_P_page`, `sub_cit_R_page`, `sub_cit_F1_page`; `sub_cit_P_article`, `sub_cit_R_article`, `sub_cit_F1_article`; `sub_cit_P_paragraph`, `sub_cit_R_paragraph`, `sub_cit_F1_paragraph`.
+  - Ziel/Interpretation: Höher ist besser. F1≥0.7 auf Absatz/Artikel‑Ebene signalisiert präzise Pinpoints; Seiten‑Ebene dient als grober Plausibilitäts‑Check.
+
+- **Unsupported‑Claim‑Rate**
+  - Berechnet: Anteil der Findings ohne Zitate/Pinpoints (`citations` leer) an allen Findings.
+  - Feld: `sub_unsupported_claim_rate` (0–1).
+  - Ziel/Interpretation: Niedriger ist besser. <0.1 gilt als sehr gut; >0.3 signalisiert Nachbesserungsbedarf bei Evidenzpflicht.
+
+- **Pinpoint‑Accuracy**
+  - Berechnet: Anteil der zitierten Findings, die mindestens einen Pinpoint‑Hinweis tragen (ECLI/Rn./Art./§ …).
+  - Feld: `sub_pinpoint_accuracy` (0–1).
+  - Ziel/Interpretation: Höher ist besser. ≥0.8 spricht für verlässliche, gerichtstaugliche Belege.
+
+- **Doktrin/Hierarchie‑Genauigkeit**
+  - Berechnet: Übereinstimmung der `applicable_principles` (lex superior/specialis/posterior) und des `hierarchy`‑Labels zwischen Pred und Gold (paarweise, 1‑zu‑1, mikro‑gemittelt).
+  - Felder: `sub_principle_acc`, `sub_hierarchy_acc` (0–1).
+  - Ziel/Interpretation: Höher ist besser. Werte ≥0.8 deuten auf konsistente dogmatische Einordnung und korrekte Normenrangfolge hin.
+
+- **Kalibrierung (ECE + Reliability Curve)**
+  - Idee: Guo et al. 2017. Misst, wie gut die ausgegebene `confidence` die tatsächliche Treffgenauigkeit widerspiegelt.
+  - Berechnet: Expected Calibration Error (ECE) über 10 Bins; als „Korrektheits‑Proxy“ wird das Vorliegen eines Pinpoint‑Zitats genutzt (leichtgewichtige Approximation ohne manuelle Labels). Zusätzlich wird eine Reliability‑Kurve als JSON gespeichert.
+  - Felder: `ECE` (Top‑Level), `reliability_bins_path` (Pfad der JSON für Dashboard‑Plots).
+  - Ziel/Interpretation: Niedriger ist besser. ECE≤0.05 sehr gut, ≤0.1 gut; die Reliability‑Kurve sollte nahe der Diagonalen liegen.
+
+- **Δ‑Metriken vs. Baseline**
+  - Berechnet: Wenn in der CSV bereits ein nicht‑abladierter Baseline‑Lauf für dasselbe Dokument‑Paar existiert, werden Differenzen für Kern‑ und Evidence‑Metriken angefügt.
+  - Felder: `delta_*` (z. B. `delta_LCGS`, `delta_sub_cit_F1_paragraph`).
+  - Ziel/Interpretation: Positiv = Verbesserung. Dient zur kompakten Auswertung von A/B‑Runs (z. B. mit/ohne Web/FAISS/OCR‑Noise).
+
+#### Robustness Sweeps (Ablationen)
+- **ENV‑Flags (logged in CSV as `ablation_*`)**
+  - `ABLATE_WEB=true`: Web‑Kontext deaktivieren
+  - `ABLATE_FAISS=true`: FAISS‑Pfad deaktivieren
+  - `ABLATE_EVIDENCE=true`: Evidence‑Gate deaktivieren
+  - `ABLATE_HIERARCHY=true`: Hierarchie‑Gate deaktivieren
+- **Ziel/Interpretation**
+  - ΔLCGS und Δcitation‑P/R/F1 sollten unter Ablation typischerweise sinken (negativ). Große Einbrüche deuten auf Abhängigkeiten/Schwachstellen hin.
+
+Hinweise
+- **ECE‑Proxy**: Zur einfachen Integration wird Pinpoint‑Vorliegen als Korrektheits‑Proxy genutzt. Das ermöglicht Kalibrierungs‑Monitoring ohne zusätzliche Annotation und genügt für Trend‑Analysen. Die Reliability‑Kurve wird als JSON (`reliability_bins_path`) gespeichert und kann im Dashboard visualisiert werden.
+
+#### Quellen (Auswahl)
+
+```bibtex
+@misc{lrage_2504_01840,
+  title        = {LRAGE: Legal Retrieval Augmented Generation Evaluation Tool},
+  howpublished = {arXiv:2504.01840},
+  year         = {2025}
+}
+
+@inproceedings{guo2017calibration,
+  title     = {On Calibration of Modern Neural Networks},
+  author    = {Guo, Chuan and Pleiss, Geoff and Sun, Yu and Weinberger, Kilian Q.},
+  booktitle = {ICML},
+  year      = {2017}
+}
+```
+
 
 
 ### **Abbildung MAS → LCGS (Mapping)**
