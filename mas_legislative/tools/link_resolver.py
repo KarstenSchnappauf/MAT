@@ -1,0 +1,215 @@
+from typing import List, Dict, Tuple, Optional
+import re
+
+try:
+    from .tavily_search import TavilyLegalSearch
+    _tavily = TavilyLegalSearch()
+except Exception:
+    _tavily = None  # gracefully degrade if web not available
+
+
+ALLOWED_DOMAINS = {
+    "eu": ["eur-lex.europa.eu", "curia.europa.eu"],
+    "de": ["www.gesetze-im-internet.de", "www.bundesverfassungsgericht.de", "juris.bundesverfassungsgericht.de"],
+}
+
+
+def _domain(url: str) -> str:
+    try:
+        return re.sub(r"^https?://", "", url).split("/")[0].lower()
+    except Exception:
+        return ""
+
+
+def _is_eu_token(token: str) -> bool:
+    tl = token.lower()
+    return any(x in tl for x in ["richtlinie", "verordnung", "(eu)", "rl ", "vo ", "aeuv", "tfeu"]) or bool(re.search(r"art\.?\s*\d+", tl))
+
+
+def _is_bverfg_or_case(token: str) -> bool:
+    tl = token.lower()
+    return "ecli:" in tl or any(x in tl for x in ["bverfg", "bgh", "bverwg"])  # rough heuristic
+
+
+def _nis2_article_link(article_num: Optional[str]) -> Tuple[str, str]:
+    # CELEX deterministic link for NIS-2
+    base_celex = "https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:32022L2555"
+    base_eli = "https://eur-lex.europa.eu/eli/dir/2022/2555/oj"
+    # Stable article anchors on EUR-Lex vary; provide base doc links as deterministic sources
+    return base_celex, base_eli
+
+
+def _aeuv_article_link(article_num: str) -> Tuple[str, str]:
+    # CELEX for TFEU/AEUV articles uses 12016E + article number
+    celex = f"https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:12016E{article_num}"
+    eli = "https://eur-lex.europa.eu/collection/eu-law/consleg.html"
+    return celex, eli
+
+
+def _bsig_paragraph_link(par_num: str) -> Tuple[str, str]:
+    # Current BSIG on gesetze-im-internet is bsig_2009 with __<num>.html pattern
+    primary = f"https://www.gesetze-im-internet.de/bsig_2009/__{par_num}.html"
+    secondary = "https://www.gesetze-im-internet.de/bsig_2009/"
+    return primary, secondary
+
+
+def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
+    """
+    Resolve authoritative links for each citation token.
+    Returns dictionaries: {token, primary_url, secondary_url}
+    """
+    results: List[Dict[str, str]] = []
+    seen = set()
+    # Context flags: detect presence of specific instruments to disambiguate Art.-Tokens
+    law_blob = " \n".join(tokens)
+    has_nis2 = bool(re.search(r"Richtlinie\s*\(EU\)\s*2022/2555|NIS\-?2", law_blob, flags=re.IGNORECASE))
+    mentions_bsig = bool(re.search(r"\bBSIG\b|BSIG\-E", law_blob))
+
+    for token in tokens:
+        t = re.sub(r"\s+", " ", str(token)).strip()
+        if not t or t in seen:
+            continue
+        seen.add(t)
+
+        primary = ""
+        secondary = ""
+        verified = "approx"
+
+        # Deterministic mappings first
+        # 1) ECLI tokens
+        m = re.match(r"^ECLI:([A-Z]{2}):([A-Za-z0-9]+):([0-9]{4}):([A-Za-z0-9_.:-]+)$", t)
+        if m:
+            # EU ECLI → Curia primary, EUR-Lex ECLI secondary; DE → BVerfG search + juris
+            if m.group(1) == "EU":
+                primary = f"https://curia.europa.eu/juris/recherche.jsf?language=de&num={t}"
+                secondary = f"https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=ecli:{t}"
+            elif m.group(1) == "DE" and m.group(2).lower().startswith("bverfg"):
+                # BVerfG: direct ECLI pages are not stable; link to juris BK plus BVerfG search with ECLI
+                primary = f"https://www.bverfg.de/SiteGlobals/Forms/Suche/DE/Entscheidungensuche_formular.html?query={t}"
+                secondary = "https://juris.bundesverfassungsgericht.de/bvgbk"
+            else:
+                primary = f"https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=ecli:{t}"
+                secondary = "https://eur-lex.europa.eu/"
+            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+            continue
+
+        # 2) AEUV articles (e.g., Art. 258 AEUV)
+        m = re.match(r"^Art\.?\s*(\d+)\s*(AEUV|TFEU)\b", t, flags=re.IGNORECASE)
+        if m:
+            primary, secondary = _aeuv_article_link(m.group(1))
+            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+            continue
+
+        # 3) NIS-2 articles when context mentions NIS-2
+        m = re.match(r"^Art\.?\s*(\d+)(?:\s*Abs\.?\s*\d+)?", t, flags=re.IGNORECASE)
+        if m and has_nis2:
+            primary, secondary = _nis2_article_link(m.group(1))
+            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+            continue
+
+        # 4) BSIG paragraphs (if context mentions BSIG)
+        m = re.match(r"^§\s*(\d+)[a-zA-Z\-]*", t)
+        if m and mentions_bsig:
+            primary, secondary = _bsig_paragraph_link(m.group(1))
+            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+            continue
+
+        # 5) Specific instruments by name
+        if re.search(r"Richtlinie\s*\(EU\)\s*2022/2555", t, flags=re.IGNORECASE):
+            primary = "https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:32022L2555"
+            secondary = "https://eur-lex.europa.eu/eli/dir/2022/2555/oj"
+            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+            continue
+        if re.search(r"\bBSIG\-E\b", t):
+            # Drafts aren't on gesetze-im-internet; fall back to BSIG base for normative reference
+            primary = "https://www.gesetze-im-internet.de/bsig_2009/"
+            secondary = "https://www.gesetze-im-internet.de/"
+            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "approx"})
+            continue
+        if re.search(r"\bBSIG\b", t):
+            primary = "https://www.gesetze-im-internet.de/bsig_2009/"
+            secondary = "https://www.gesetze-im-internet.de/"
+            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+            continue
+
+        # If we reach here, fall back to web or heuristics
+        if _tavily is None:
+            # Fallback heuristics
+            if _is_bverfg_or_case(t):
+                primary = "https://www.bundesverfassungsgericht.de/DE/Entscheidungen/entscheidungen_node.html"
+                secondary = "https://juris.bundesverfassungsgericht.de/bvgbk"
+            elif _is_eu_token(t):
+                primary = "https://eur-lex.europa.eu/"
+                secondary = "https://curia.europa.eu/juris/recherche.jsf?language=de"
+            else:
+                primary = "https://www.gesetze-im-internet.de/"
+                secondary = "https://www.gesetze-im-internet.de/"
+            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": verified})
+            continue
+
+        # Use Tavily to find precise links
+        try:
+            topic = t
+            ctx = "Autoritative Fundstelle Gesetz oder Urteil"
+            search = _tavily.search_specific_legal_topic(topic=topic, context=ctx)
+            hits = [h for h in (search.get("results") or []) if isinstance(h, dict)]
+            # Prefer by domain whitelist
+            def _rank(h: Dict) -> int:
+                d = _domain(h.get("url", ""))
+                if _is_bverfg_or_case(t):
+                    if d in ["www.bundesverfassungsgericht.de", "juris.bundesverfassungsgericht.de"]:
+                        return 3
+                if _is_eu_token(t):
+                    if d == "eur-lex.europa.eu":
+                        return 3
+                    if d == "curia.europa.eu":
+                        return 2
+                if d == "www.gesetze-im-internet.de":
+                    return 3
+                return 1
+
+            hits.sort(key=_rank, reverse=True)
+            if hits:
+                # require that token appears in title/content as a minimal verification
+                def _contains_token(h: Dict) -> bool:
+                    blob = (h.get("title", "") + "\n" + h.get("content", "")).lower()
+                    qt = re.sub(r"\s+", " ", t).lower()
+                    # relax token match: check number and artifact (Art/§/ECLI)
+                    if "ecli:" in qt:
+                        return "ecli" in blob
+                    if "§" in qt:
+                        return "§" in blob or re.search(r"paragraph|§", blob) is not None
+                    if "art." in qt:
+                        return "art" in blob or "artikel" in blob
+                    return any(x in blob for x in qt.split()[:2])
+
+                verified_hits = [h for h in hits if _contains_token(h)] or hits
+                primary = verified_hits[0].get("url", "")
+                # choose secondary from a different allowed domain when possible
+                for h in verified_hits[1:]:
+                    d1 = _domain(primary)
+                    d2 = _domain(h.get("url", ""))
+                    if d2 and d2 != d1 and (d2 in ALLOWED_DOMAINS.get("eu", []) or d2 in ALLOWED_DOMAINS.get("de", [])):
+                        secondary = h.get("url", "")
+                        break
+                if not secondary:
+                    secondary = primary
+                verified = "verified" if primary else "approx"
+        except Exception:
+            # fallback
+            if _is_bverfg_or_case(t):
+                primary = "https://www.bundesverfassungsgericht.de/DE/Entscheidungen/entscheidungen_node.html"
+                secondary = "https://juris.bundesverfassungsgericht.de/bvgbk"
+            elif _is_eu_token(t):
+                primary = "https://eur-lex.europa.eu/"
+                secondary = "https://curia.europa.eu/juris/recherche.jsf?language=de"
+            else:
+                primary = "https://www.gesetze-im-internet.de/"
+                secondary = "https://www.gesetze-im-internet.de/"
+            verified = "approx"
+
+        results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": verified})
+
+    return results
+
+

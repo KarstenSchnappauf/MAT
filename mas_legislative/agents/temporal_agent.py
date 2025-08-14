@@ -59,6 +59,7 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             
             "Nutze verfügbare METADATEN (law_title, paragraph_number, references, legal_terms) "
             "für präzise zeitliche Analyse.\n\n"
+            "VERPFLICHTEND: Mindestens EIN Pinpoint-Zitat im Feld 'citations' (ECLI+Rn. bei Rechtsprechung ODER Art./§ mit Abs./Satz bei Normen).\n\n"
             
             "Antworte als JSON (inkl. remedy/hierarchy, falls Kollisionen bestehen):\n"
             "{{\n"

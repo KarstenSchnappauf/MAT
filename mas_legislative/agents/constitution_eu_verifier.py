@@ -54,7 +54,7 @@ class ConstitutionEUVerifier(BaseAgent):
         self.enforced_fields_prompt = ChatPromptTemplate.from_messages([
             ("system", (
                 "Du führst eine VERPFLICHTENDE Verfassungs- und EU-Rechtsprüfung durch. "
-                "Gib ZWINGEND remedy, hierarchy und citations an. Antworte als JSON: "
+                "Gib ZWINGEND remedy, hierarchy und citations an. Mindestens EIN Pinpoint-Zitat im Feld 'citations' (ECLI+Rn. oder Art./§+Abs./Satz). Antworte als JSON: "
                 "{'issue': str, 'confidence': 0-1, 'norm_refs': list, 'severity': str, "
                 "'constitutional_analysis': str, 'eu_law_analysis': str, 'final_assessment': str, "
                 "'remedy': 'amend|narrow-interpret|disapply', 'hierarchy': 'eu_primacy|lex_specialis|lex_posterior|gg_supremacy', "

@@ -66,6 +66,7 @@ class AdvancedDelegationChecker(BaseAgent):
             
             "Nutze verfügbare METADATEN (law_title, paragraph_number, references, legal_terms) "
             "für präzise Analyse.\n\n"
+            "VERPFLICHTEND: Mindestens EIN Pinpoint-Zitat im Feld 'citations' (ECLI+Rn. bei Rechtsprechung ODER Art./§ mit Abs./Satz bei Normen).\n\n"
             
             "Antworte als JSON mit vollständiger Art. 80 GG Analyse:\n"
             "{{\n"

@@ -11,7 +11,7 @@ from langchain.prompts import ChatPromptTemplate
 import json
 
 # Import enhanced retrieval and web search
-from mas_legislative.tools.retrieval import smart_collection_search, dual_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
+from mas_legislative.tools.retrieval import smart_collection_search, dual_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION, robust_smart_collection_search
 from mas_legislative.tools.tavily_search import search_legal_topic
 from mas_legislative.utils.logger import logger
 
@@ -38,10 +38,11 @@ class AdvancedCollisionDetector(BaseAgent):
             temperature=1
         )
         
-        # Enhanced collision detection prompts
+        # Enhanced collision detection prompts (retrieval-aware, citations required)
         self.system_prompt_standard = (
             "Du bist ein hochspezialisierter Kollisionsdetektor für deutsche und EU-Rechtsanalyse. "
-            "Analysiere JEDEN Textabschnitt systematisch auf drei Kollisionstypen:\n\n"
+            "Analysiere JEDEN Textabschnitt systematisch auf drei Kollisionstypen. Nutze den RETRIEVED_CONTEXT "
+            "(Qdrant: 'bundesgesetze' und 'eu_law') PRIORITÄR als Belegbasis und liefere präzise Pinpoint‑Zitate.\n\n"
             
             "**VERTIKALE KONFLIKTE** (EU-Recht ↔ Deutsches Recht):\n"
             "- Prüfe Vorrang des EU-Rechts (Art. 23 GG)\n"
@@ -63,12 +64,12 @@ class AdvancedCollisionDetector(BaseAgent):
             "2. **Lex specialis derogat legi generali** (Spezielleres verdrängt Allgemeineres)\n"
             "3. **Lex posterior derogat legi priori** (Späteres verdrängt Früheres)\n\n"
             
-            "**DETAILLIERTE NORMREFERENZIERUNG** erforderlich:\n"
-            "- Exakte Paragraph/Absatz/Satz-Angaben\n"
-            "- Vollständige Gesetzesbezeichnungen\n"
-            "- Relevante Rechtsprechung wenn verfügbar\n\n"
+            "**DETAILLIERTE NORMREFERENZIERUNG** (mit Pinpoints) erforderlich:\n"
+            "- Exakte Artikel/Paragraph/Absatz/Satz-Angaben (Art./§, Abs., Satz; ECLI/Rn. bei Rechtsprechung)\n"
+            "- Vollständige Gesetzes-/EU-Normenbezeichnungen\n"
+            "- Qdrant-Quelle angeben, falls vorhanden (Qdrant-ID + Normstelle)\n\n"
             
-            "Antworte als JSON mit detaillierter Kollisionsanalyse:\n"
+            "Antworte als JSON mit detaillierter Kollisionsanalyse (Pflicht: remedy, hierarchy, citations):\n"
             "{{\n"
             "  'collision_detected': bool,\n"
             "  'collision_type': 'vertical|horizontal|cross_system|none',\n"
@@ -84,31 +85,35 @@ class AdvancedCollisionDetector(BaseAgent):
             "  'requires_o3_reasoning': bool,\n"
             "  'citation_sources': ['BGH-Standard Format mit Qdrant-IDs'],\n"
             "  'remedy': 'amend|narrow-interpret|disapply',\n"
-            "  'hierarchy': 'eu_primacy|lex_specialis|lex_posterior|gg_supremacy'\n"
+            "  'hierarchy': 'eu_primacy|lex_specialis|lex_posterior|gg_supremacy',\n"
+            "  'citations': ['präzise zitate (Art./§, Abs., Rn./ECLI)'],\n"
+            "  'norm_refs': ['vollständige normbezeichnungen mit anker (z. B. Art. 23(1), §24(2) S. 2)']\n"
             "}}"
         )
         
         self.model_name = AGENT_MODEL
         self.llm = ChatOpenAI(model=self.model_name, temperature=0.0, openai_api_key=OPENAI_API_KEY)
         
-        # O3 Reasoning Prompt für detaillierte logische Begründungen
+        # O3 Reasoning Prompt (retrieval-aware, remedy/hierarchy consistency)
         self.o3_reasoning_prompt = ChatPromptTemplate.from_messages([
             ("system", """Du bist ein hochspezialisierter Rechtsexperte mit Fokus auf Normhierarchie und Kollisionsauflösung.
-            
+
+Nutze den RETRIEVED_CONTEXT (Qdrant 'bundesgesetze'/'eu_law') aktiv für belegte Pinpoint‑Zitate. Stelle sicher, dass Remedy und Hierarchy konsistent zur Begründung passen und fordere fehlende Pinpoints ein.
+
 Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollision:
 
 **AUFGABE:**
 1. **Normhierarchie-Analyse**: Stelle die exakte hierarchische Beziehung zwischen den Normen dar
 2. **Lösungsprinzip-Anwendung**: Wende Lex superior/specialis/posterior systematisch an
-3. **Handlungsempfehlungen**: Gib konkrete, umsetzbare Änderungsvorschläge
-4. **Rechtsprechungskontext**: Integriere relevante Gerichtsentscheidungen falls vorhanden
+3. **Handlungsempfehlungen**: Gib konkrete, umsetzbare Änderungsvorschläge (inkl. empfohlenem Remedy)
+4. **Rechtsprechungskontext**: Integriere relevante Gerichtsentscheidungen (ECLI/Rn.) falls vorhanden
 
 **FORMAT:**
 - **Normhierarchie**: [EU-Norm] → [Deutsche Norm] (mit exakter Bezeichnung)
 - **Anwendbares Prinzip**: [Lex superior/specialis/posterior] weil [Begründung]
 - **Logische Begründung**: [Schritt-für-Schritt Analyse]
-- **Handlungsempfehlung**: [Konkrete Änderungsvorschläge]
-- **Rechtsprechung**: [Relevante Entscheidungen falls vorhanden]"""),
+- **Handlungsempfehlung**: [Konkrete Änderungsvorschläge] + [empfohlenes Remedy]
+- **Rechtsprechung**: [BGH/EuGH/BVerfG mit ECLI/Rn.]"""),
             ("human", "Kollisionsdaten: {collision_data}\nWeb-Research Ergebnisse: {web_research}\nQdrant-Kontext: {qdrant_context}")
         ])
         
@@ -189,11 +194,61 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                           scratchpad: AgentScratchpad) -> Finding:
         """🆕 O3-Enhanced collision detection mode mit detaillierter Begründung"""
         
+        # 0. Retrieve collision-relevant context from Qdrant collections (bundesgesetze + eu_law)
+        retrieval_diag: Dict[str, Any] = {}
+        effective_context = context or ""
+        try:
+            rs = robust_smart_collection_search(
+                query=chunk,
+                collections=[QDRANT_COLLECTION, EU_LAW_COLLECTION],
+                top_k=TOP_K,
+                confidence_threshold=self.confidence_threshold,
+                max_retries=1,
+                enable_deep_web=False,
+            )
+            retrieved = rs.get("results", []) or []
+            if not retrieved:
+                # Fallback to dual_collection_search
+                retrieved = dual_collection_search(
+                    query=chunk,
+                    collections=[QDRANT_COLLECTION, EU_LAW_COLLECTION],
+                    top_k=TOP_K,
+                ) or []
+                retrieval_diag["fallback"] = "dual_collection_search"
+
+            # Log retrieval
+            try:
+                logger.log_retrieval_results(chunk[:140], retrieved, search_type="hybrid_qdrant")
+            except Exception:
+                pass
+
+            # Build a compact context from top results (preserve order; cap size)
+            if retrieved:
+                parts: List[str] = []
+                for r in retrieved[: max(8, min(TOP_K, 12))]:
+                    c = r.get("content", "")
+                    if c:
+                        parts.append(c)
+                joined = "\n\n".join(parts)
+                if joined:
+                    # Prepend retrieval context to any incoming context for better grounding
+                    effective_context = (joined[:4000] + ("\n\n" + effective_context if effective_context else ""))
+
+            retrieval_diag.update({
+                "collections_used": [QDRANT_COLLECTION, EU_LAW_COLLECTION],
+                "results_count": len(retrieved),
+                "confidence_metrics": rs.get("confidence_metrics", {}),
+                "needs_additional_search": rs.get("needs_additional_search", False),
+            })
+        except Exception as _:
+            # Retrieval is best-effort; do not fail the agent
+            retrieval_diag = {"error": "retrieval_failed"}
+
         # 1. Initial collision detection
         chain = self.prompt_standard | self.llm | (lambda x: x.content)
         raw = chain.invoke({
             "chunk": chunk,
-            "context": context,
+            "context": effective_context,
             "custom_prompt": scratchpad.custom_prompt
         })
         
@@ -219,9 +274,20 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             enhanced_citations = self._format_enhanced_citations(parsed_data, web_research_results)
             
             # 7. Create enhanced finding
-            return self._create_enhanced_finding(parsed_data, web_research_results, detailed_reasoning, enhanced_citations)
+            finding = self._create_enhanced_finding(parsed_data, web_research_results, detailed_reasoning, enhanced_citations)
+            # Attach retrieval diagnostics for transparency
+            try:
+                finding.details.setdefault("retrieval_diagnostics", retrieval_diag)
+            except Exception:
+                pass
+            return finding
         
-        return self._create_basic_finding(parsed_data)
+        finding = self._create_basic_finding(parsed_data)
+        try:
+            finding.details.setdefault("retrieval_diagnostics", retrieval_diag)
+        except Exception:
+            pass
+        return finding
     
     def _parse_collision_json(self, raw_response: str) -> Dict[str, Any]:
         """🔧 Parse JSON response from collision detection - Fixed for Markdown Code Blocks"""

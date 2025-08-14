@@ -57,6 +57,9 @@ def main():
         # Expose audit level as env for graph-level logging
         if args.audit:
             os.environ["MAS_AUDIT_LOG_LEVEL"] = args.audit
+        # Ensure strict evidence gate is active before workflow when running evaluation
+        if args.eval:
+            os.environ["EVAL_STRICT"] = "1"
         workflow = build_faiss_graph()
         
         logger.log_agent_output("SYSTEM", "workflow_build", {

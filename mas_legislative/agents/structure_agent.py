@@ -60,6 +60,7 @@ class AdvancedStructureAgent(BaseAgent):
             
             "Nutze verfügbare METADATEN (chunk_type, paragraph_level, references, law_title) "
             "für präzise Strukturanalyse.\n\n"
+            "VERPFLICHTEND: Mindestens EIN Pinpoint-Zitat im Feld 'citations' (ECLI+Rn. bei Rechtsprechung ODER Art./§ mit Abs./Satz bei Normen).\n\n"
             
             "Antworte als JSON (inkl. remedy/hierarchy/citations bei Kollisionen):\n"
             "{{\n"

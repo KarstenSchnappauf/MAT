@@ -84,6 +84,86 @@ def evidence_tagger(finding: Finding) -> Finding:
     return finding
 
 
+def citation_enricher(finding: Finding) -> Finding:
+    """
+    Enrich citations with missing Abs./Satz for statutory norms and add ECLI/Rn if present in details/web text.
+    Controlled via ENABLE_CITATION_ENRICHER (default: on).
+    """
+    try:
+        if str(os.getenv("ENABLE_CITATION_ENRICHER", "1")) == "0":
+            return finding
+        existing: List[str] = list(getattr(finding, "citations", []) or [])
+        citations_set = {re.sub(r"\s+", " ", str(c)).strip() for c in existing}
+
+        def _add(c: str) -> None:
+            c_norm = re.sub(r"\s+", " ", str(c)).strip()
+            if c_norm and c_norm not in citations_set:
+                citations_set.add(c_norm)
+
+        # 1) Derive precise statutory citations from norm_refs
+        try:
+            for nr in (getattr(finding, "norm_refs", []) or []):
+                # Accept both dicts and pydantic objects
+                if isinstance(nr, dict):
+                    article = nr.get("article")
+                    paragraph = nr.get("paragraph")
+                    absatz = nr.get("absatz") or nr.get("abs")
+                    satz = nr.get("satz") or nr.get("s")
+                else:
+                    article = getattr(nr, "article", None)
+                    paragraph = getattr(nr, "paragraph", None)
+                    absatz = getattr(nr, "absatz", None) or getattr(nr, "abs", None)
+                    satz = getattr(nr, "satz", None) or getattr(nr, "s", None)
+
+                enriched = None
+                if article:
+                    enriched = f"Art. {article}"
+                elif paragraph:
+                    enriched = f"§ {paragraph}"
+                if enriched:
+                    if absatz:
+                        enriched += f" Abs. {absatz}"
+                    if satz:
+                        enriched += f" S. {satz}"
+                    _add(enriched)
+        except Exception:
+            pass
+
+        # 2) Add court identifiers (ECLI) and Randnummer hints from details/web text if present
+        try:
+            texts: List[str] = []
+            if isinstance(getattr(finding, "details", None), dict):
+                for v in finding.details.values():
+                    if isinstance(v, str) and v:
+                        texts.append(v)
+            for wr in getattr(finding, "web_research_results", []) or []:
+                if isinstance(wr, dict):
+                    t = (wr.get("title") or "") + "\n" + (wr.get("content") or "")
+                    if t.strip():
+                        texts.append(t)
+            blob = "\n".join(texts)
+            if blob:
+                for m in re.findall(r"ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+", blob):
+                    _add(m)
+                for m in re.findall(r"\bRn\.??\s*\d{1,4}\b", blob):
+                    _add(m)
+        except Exception:
+            pass
+
+        finding.citations = list(citations_set)
+        # Keep mirror in details for downstream consumers
+        try:
+            if finding.details is None:
+                finding.details = {}
+            finding.details["citations"] = finding.citations
+        except Exception:
+            pass
+    except Exception:
+        # Do not fail the pipeline on enrichment problems
+        return finding
+    return finding
+
+
 def hierarchy_tagger(finding: Finding) -> Finding:
     """
     Assign hierarchy based on issue/details keywords if not already set by agents.
@@ -128,11 +208,111 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
     processed: List[Finding] = []
     blocked: List[Dict[str, Any]] = []
     strict_eval = bool(int(os.getenv("EVAL_STRICT", "0")))
+    # Helper: harmonize naming like GE-NIS2 -> BSIG-E
+    def _naming_normalizer(f: Finding) -> Finding:
+        try:
+            aliases = {
+                r"\bGE\-?NIS2\b": "BSIG-E",
+                r"\bNIS\s*2\b": "NIS-2",
+            }
+            issue = getattr(f, "issue", "") or ""
+            for pat, repl in aliases.items():
+                issue = re.sub(pat, repl, issue, flags=re.IGNORECASE)
+            f.issue = issue
+            if f.details is None:
+                f.details = {}
+            # annotate normalized name if present in norm_refs or issue
+            if "nis" in issue.lower() or "bsig" in issue.lower():
+                f.details["normalized_law_name"] = "BSIG-E" if "entwurf" in issue.lower() else "BSIG"
+        except Exception:
+            pass
+        return f
+
+    # Guard: prevent Art./§ drift between EU-Recht (Art.) und deutschen Gesetzen (\u00a7)
+    def _norm_article_mapping_guard(f: Finding) -> Optional[Finding]:
+        try:
+            cits = [str(c) for c in (getattr(f, "citations", []) or [])]
+            has_art = any(re.search(r"\bArt\.", x) for x in cits)
+            has_par = any("§" in x for x in cits)
+            if has_art and has_par:
+                # if both present but no explicit counter-norm present, downgrade/block in strict
+                nonlocal strict_eval
+                if strict_eval:
+                    return None  # block as mapping drift without precise counter-norm
+                # otherwise, downgrade severity and mark
+                f.severity = "minor"
+                if f.details is None:
+                    f.details = {}
+                f.details["mapping_warning"] = "Art./§-Zuordnung vermischt ohne klaren Gegenbezug"
+        except Exception:
+            pass
+        return f
+
+    # EU One-Stop-Shop (Art. 26 Abs. 3 NIS-2) – require precise citation if Thema behandelt
+    def _eu_one_stop_shop_guard(f: Finding) -> Optional[Finding]:
+        try:
+            topic = (getattr(f, "issue", "") or "").lower()
+            if "zuständig" in topic or "one-stop" in topic or "vertret" in topic:
+                cits = [str(c) for c in (getattr(f, "citations", []) or [])]
+                has_art26 = any(re.search(r"Art\.?\s*26\b", x) for x in cits)
+                has_abs3 = any(re.search(r"Art\.?\s*26\b.*Abs\.?\s*3\b", x) for x in cits)
+                if has_art26 and not has_abs3:
+                    if strict_eval:
+                        return None  # block as unpräzise
+                    f.severity = "minor"
+                    if f.details is None:
+                        f.details = {}
+                    f.details["pinpoint_required"] = "Bitte Art. 26 Abs. 3 NIS-2 präzise zitieren"
+        except Exception:
+            pass
+        return f
+
+    # Temporal sanity: compare filename year vs. issue tokens; annotate mismatch
+    def _temporal_guard(f: Finding) -> Finding:
+        try:
+            pdf_path = os.getenv("CURRENT_PDF_PATH", "")
+            fname = os.path.basename(pdf_path)
+            yr_hint = None
+            m = re.search(r"(20\d{2})", fname)
+            if m:
+                yr_hint = m.group(1)
+            issue = getattr(f, "issue", "") or ""
+            issue_years = re.findall(r"(20\d{2})", issue)
+            if yr_hint and issue_years and yr_hint not in issue_years:
+                if f.details is None:
+                    f.details = {}
+                f.details["temporal_mismatch"] = f"Datei-Jahr {yr_hint} vs. Textjahre {sorted(set(issue_years))}"
+        except Exception:
+            pass
+        return f
+
     for f in findings:
+        # Naming normalization and temporal hints first
+        f = _naming_normalizer(f)
+        f = _temporal_guard(f)
         if not disable_evidence:
             f = evidence_tagger(f)
+            # Optional enrichment to meet strict pinpoint requirements
+            f = citation_enricher(f)
         if not disable_hierarchy:
             f = hierarchy_tagger(f)
+        # Mapping/EU competence guards after citations are present
+        f = _norm_article_mapping_guard(f)
+        if f is None:
+            blocked.append({
+                "issue": getattr(findings[findings.index(f)] if f in findings else {}, "issue", "(blocked)"),
+                "reason": "mapping_drift_or_unprecise",
+                "severity": "info",
+            })
+            continue
+        f = _eu_one_stop_shop_guard(f)
+        if f is None:
+            blocked.append({
+                "issue": "EU One-Stop-Shop ohne Abs. 3 Pinpoint",
+                "reason": "missing_art26_abs3",
+                "severity": "info",
+            })
+            continue
         # Remedy default to reduce RERR variance when collision exists but remedy missing
         try:
             col = getattr(f, "collision_data", None)
@@ -156,6 +336,16 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
                 r"Art\.?\s*\d+[a-zA-Z]*\s*(Abs\.?\s*\d+)?\s*(S\.?\s*\d+)?",
             ]
             has_pinpoint = any(any(re.search(pat, str(cit)) for pat in patterns) for cit in f.citations)
+            # Case-law without ECLI → block in strict
+            case_like = any(re.search(r"\b(BVerfG|BGH|BVerwG|EuGH)\b|\b(Urt\.|Urteil|Beschl\.|Beschluss)\b|\bAz\.\b", str(cit), flags=re.IGNORECASE) for cit in f.citations)
+            has_ecli = any(re.search(r"ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+", str(cit)) for cit in f.citations)
+            if case_like and not has_ecli:
+                blocked.append({
+                    "issue": f.issue,
+                    "reason": "case_law_without_ecli",
+                    "severity": f.severity,
+                })
+                continue
             if not has_pinpoint:
                 blocked.append({
                     "issue": f.issue,

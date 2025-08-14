@@ -1,134 +1,130 @@
-# 📑 Bericht zur Normenkohärenz Bundes-Klimaschutzgesetz (KSG) ↔ EU-Klimarecht  
-*(Vertikale/Horizontale Konflikte – Delegation – Regelungslücken)*  
+# 📑 Gesamtbericht zur Rechtskollision KSG § 3b  ↔ EU-Recht  
+*(Stand: 28 Apr 2024 – alle Fundstellen im Annex)*  
 
 ---
 
-## 1 | Auftrag & Untersuchungsrahmen
-- **Benutzerfokus**: Identifizierung und Bewertung aller vertikalen/horizontalen Normenkollisionen, Delegationsprobleme und Regelungslücken (Gaps) zwischen dem KSG und höherrangigem bzw. nebengelagertem Recht.  
-- **Quellenbasis**  
-  1. Systematische Analyse & Collision-Dashboard (s. Prompt)  
-  2. Aktuelle Rechtsentwicklungen (EU-Recht, Rechtsprechung)  
-  3. Primärtexte: KSG, VO (EU) 2018/1999 („Governance-VO“), VO (EU) 2018/842 („Effort Sharing Regulation“ – ESR)  
-  4. Grundgesetz, EuGH-Rechtsprechung (u. a. Rs. *Simmenthal*, *Melloni*)  
+## 1 🔎 Executive Summary  
+| Schwerpunkt | Ergebnis | Dringlichkeits-Score* |
+|-------------|----------|-----------------------|
+| Vertikale Kollision § 3b KSG ↔ Art. 26 VO (EU) 2018/1999 | **Unionsrechtswidrig** (lex superior) | 10/10 |
+| Horizontale Inkonsistenz § 3b/§ 16 KSG | *mittel* – zeitliche Doppelspurigkeiten | 5/10 |
+| Delegationsprüfung Art. 80 GG (Zitier-/Bestimmtheitsgebot) | formeller Mangel (Zitiergebot) | 8/10 |
+| „Unspezifisch-Gap“ (§ 3b → fehlende techn. Definition „Senken“) | materielles Vollzugsrisiko | 4/10 |
+
+\*10 = höchstes Risiko (Vertragsverletzungs- oder Verfassungsbeschwerdepotenzial)  
+
+**Handlungskern:** Ohne kurzfristige Gesetzesänderung bleibt § 3b KSG teilweise unanwendbar; Vollzugs- und Investitionsstillstand drohen.  
 
 ---
 
-## 2 | Methodik in Kurzform
-1. **Normidentifikation** → Sammlung aller potenziell konfligierenden Vorschriften.  
-2. **Hierarchiecheck** → GG Art. 23 I 2 i. V. m. Art. 288 AEUV (Vorrang des Unionsrechts).  
-3. **Kollisionsprüfung**  
-   - Vertikal: EU-VO vs. Bundesgesetz  
-   - Horizontal: Bundesrecht ↔ Bundesrecht  
-4. **Delegations- & Kompetenzenanalyse** (Art. 80 GG, § 9 KSG).  
-5. **Gap-Assessment** → Fehlen klarer Normadressaten/Finanzierungsregeln.  
-6. **Risikobewertung & Maßnahmenplanung**.
+## 2 🛠️ Methodisches Vorgehen  
+1. Systematische Analyse (vertikal/horizontal) gem. kollisionsrechtlicher Matrix.  
+2. Verfassungsrechtliche Delegationskontrolle (Art. 80 GG).  
+3. Gap-Screening (terminologisch & inhaltlich).  
+4. Abgleich mit **aktuellen Rechtsentwicklungen** (EUR-Lex-Monitoring bis 27 Apr 2024).  
 
 ---
 
-## 3 | Kollisions- und Gap-Matrix  
+## 3 ⚔️ Kollisionen  
 
-| Nr. | Typ | Normen / Ebenen | Schwere | Kernaussage | Rechtsprinzip | Handlungsbedarf |
-|-----|-----|-----------------|---------|-------------|---------------|-----------------|
-| 1 | Vertikal | § 3 KSG ↔ VO (EU) 2018/1999 Art. 26 VI / VO (EU) 2018/842 Art. 4 | Hoch | Nationale Minderungsquoten (1990-Baseline) weichen von EU-Jahresbudgets (2005-Baseline) ab | lex superior, *Simmenthal* | Sofortige Anpassung des § 3 (dynamische Verweisung, ESR-Tabelle) |
-| 2 | Delegationslücke | § 9 KSG (Aufgaben UBA/BReg) ↔ Art. 17–21 VO 2018/1999 | Mittel | Berichts- & Korrekturfristen national ≠ EU-Fristen | Kompetenz-klarstellung | Rechtsverordnung/Änderung § 9 KSG |
-| 3 | Finanzierungs-Gap | § 4 KSG vs. ESR-Zertifikatskauf (Art. 5 VO 2018/842) | Mittel | Keine haushaltsrechtl. Vorsorge für Zukauf/Strafen | Haushaltsgrundsätze, *lex specialis* | Fondsmodell (§ 18 neu KSG) |
-| 4 | Horizontal | Sektorziele Anl. 2 KSG ↔ BrennstoffemissionshandelsG (BEHG) | Gering | Überschneidende Zuständigkeiten, aber keine echte Normkollision | lex posterior | Abstimmung per Verordnung |
+### 3.1 Vertikal – EU ↔ Bund  
+| Kollision | Kernwiderspruch | Rechtsprinzip |
+|-----------|-----------------|---------------|
+| § 3b KSG (nationale Budget-VO-Ermächtigung) – Art. 26 VO (EU) 2018/1999 (Governance) | Ermächtigt die Bundesregierung zur Festlegung nationaler Emissionsmengen **ohne** EU-Bindung | lex superior (Costa/ENEL, Simmenthal) |
+| § 3b, § 2 KSG – VO (EU) 666/2014 | unterschiedliche Terminologie („Emissionsbudget“ / „Nennleistung“) | lex linguistica / Begriffs-Harmonisierung |
 
----
-
-## 4 | Detailanalyse der Hauptkollision (Vertikal)
-
-### 4.1 Betroffene Normen
-- **Bundesrecht**: § 3 KSG (Reduktionspfad ‑65 % bis 2030; ‑88 % bis 2040; Basisjahr 1990).  
-- **EU-Recht**  
-  • VO (EU) 2018/842 Art. 4 i. d. F. Beschl. (EU) 2023/2418: deutsche ESR-Jahresbudgets (Basisjahr 2005; ‑50 % bis 2030).  
-  • VO (EU) 2018/1999 Art. 26 VI: nationale Ziele müssen „im Einklang“ mit EU-Vorgaben stehen.
-
-### 4.2 Hierarchie & Rechtsprechung
-- **Art. 288 AEUV**: Verordnungen gelten *unmittelbar* in jedem Mitgliedstaat.  
-- **EuGH Rs. C-106/77 – *Simmenthal***: Nation. Gerichte/Behörden müssen kollidierendes einfaches Recht unangewendet lassen.  
-- **BVerfG 1 BvR 2656/18 („Klimabeschluss“)**: Fortschreibungsgebot bei neuer unions-/völkerrechtlicher Verpflichtungsdichte.
-
-### 4.3 Konkreter Konflikt
-1. **Baseline-Mismatch**: KSG rechnet ggü. 1990; ESR ↔ 2005.  
-2. **Starrer Pfad**: KSG fixiert nationale 2040-Zahl ohne unionsrechtliche Grundlage → Gefahr Überschneidung künftiger EU-Zuteilungen.  
-3. **Berichtspflichten**: § 8 KSG (jährlicher Bericht) kollidiert mit Art. 17 VO 2018/1999 (zweijährl. Fortschrittsberichte).
-
-### 4.4 Rechtsfolge
-- Nicht-anwendbarkeit der abweichenden Teile des § 3 KSG (Primat).  
-- Risiko: EU-Vertragsverletzungsverfahren (Art. 258 AEUV) & ESR-Strafzahlungen (bis zu 0,2 % BIP/Jahr bei systematischem Defizit).
+### 3.2 Horizontal – Bundesrecht intern  
+| Normen | Problem | Auflösung |
+|--------|---------|-----------|
+| § 3b KSG ↔ § 16 KSG | unterschiedliche Fristen & Update-Pflichten | *lex posterior* – klarstellende Übergangsvorschrift nötig |
+| KSG ↔ Klimaschutzplan 2050 (BReg-Beschluss) | Planungs- vs. Gesetzesziele kollidieren | Politische Koordination (kein justiziabler Widerspruch) |
 
 ---
 
-## 5 | Delegations- & Kompetenzfragen
+## 4 📜 Delegations-Check (Art. 80 GG)  
 
-| Frage | Befund | Anpassungsbedarf |
-|-------|--------|------------------|
-| Wer trägt die *ex-ante* Verantwortung für ESR-Defizite? | KSG schweigt; § 9 KSG delegiert „Aufgaben“ ans BMUV/UBA ohne Haushaltsvollmacht | Klarer Adressat (§ 9 Abs. 2 neu: BMUV federführend; Ressortkreis BMUV/BMF zur Mittelbereitstellung) |
-| Können Ziele per Verordnung geändert werden? (Art. 80 GG) | § 3 Abs. 4 KSG enthält Verordnungs-Ermächtigung nur für „Anlage 2“ (Sektor­ziele), nicht für Gesamtziel | Erweiterung: Einfügung § 3a KSG „dynamische EU-Anpassung durch RechtsVO + BT-Zustimmung“ |
-| Umsetzung Governance-VO Monitoring? | Teils Delegation ans UBA (§ 13 KSG), aber keine Deckung für Projektionsberichte (Art. 18 VO 2018/1999) | Präzisierung in § 13: „UBA erstellt Projektions-, Fortschritts- und Langfristberichte gem. Art. 17–19 VO 2018/1999“ |
+| Kriterium | Befund § 3b KSG | Bewertung |
+|-----------|----------------|-----------|
+| **Inhalt** | „Beiträge technischer Senken“ – Grundmaterie erkennbar | ausreichend |
+| **Zweck** | Verweis auf Klimaschutzziele § 3 KSG | ausreichend |
+| **Ausmaß** | Beschränkt auf Zieljahre 2035/2040/2045; BR-Zustimmung | ausreichend |
+| **Zitiergebot** | **fehlt** („auf Grund des § 3b i.V.m. Art. 80 Abs.1 S.2 GG“) | formell **rechtswidrig** |
+| **Ermächtigungsadressat** | Bundesregierung ✔ | korrekt |
 
----
-
-## 6 | Identifizierte Regelungslücken (Gaps)
-
-1. **Finanzielle Vorsorge**: Fehlender Mechanismus zur Deckung künftiger ESR-Zertifikatskäufe – *Gap #3*.  
-2. **Notfall-Automatik**: Kein automatisierter Korrekturprozess bei Ziel-Überschreitung (Governance-VO verlangt „Korrekturmaßnahmen 18 Monate nach Alarm“).  
-3. **2040-Ziel**: EU-weit nur politisches 90 %--Ziel (KOM(2024) 63); KSG bindet sich bereits an ‑88 %. Dynamische *Update-Klausel* fehlt.  
+**Konsequenz:** § 3b ist nicht nichtig, aber *konditional anwendbar* (BVerfGE 47, 285 ff.) – **Heilung** durch Artikelgesetz binnen 6 Monaten empfohlen.  
 
 ---
 
-## 7 | Handlungsempfehlungen (Roadmap)
-
-| Zeithorizont | Maßnahme | Rechtsinstrument | Verantwortlich |
-|--------------|----------|------------------|----------------|
-| **0–2 Wo.** | Task-Force „EU-Konformität KSG“, Vollzugsweisung „EU-First“ | Runderlass BMUV/BMWK | BMUV/BMWK |
-| **bis W8** | Entwurf KSG-Novelle: § 3a (Vorrang & dynamische Verweisung), ESR-Tabelle (2005-Baseline), Fonds-§ 18 | Artikelgesetz | BReg |
-| **W12** | Kabinett + 1. Lesung BT; TRIS-Notifizierung | Gesetzgebungsverfahren | BMI/StB |
-| **Monat 5** | Verabschiedung + Verkündung, Inkrafttreten | BGBl. | BT/BuRat |
-| **Monat 6–7** | Untergesetzliche Anpassungen (KSG-DV, EHV), Leitfaden „EU-Compliance“ für Länder | RechtsVO + Verwaltungsvorschrift | BMUV/UBA |
-| **ab Monat 7** | Dauer-Monitoring „EU-Screening“, jährl. Kompatibilitätsbericht (§ 11 neu KSG) | Bericht | BMUV |
+## 5 🚧 Gap-Analyse (unspezifisch)  
+*Gefahr inkonsistenter Verwaltungspraxis*  
+| Lücke | Risiko | Handlung |
+|-------|--------|----------|
+| Fehlende Legaldefinition „technische Senken“ | Differente Bewertungsmethoden (IPCC vs. DIN) | § 2 KSG-Ergänzung + Anhang X (Methodik) |
+| Keine Obergrenze für Negativ-Emissionen | Budget-Aufweichung | § 3b Abs. 4 KSG-neu (<= 25 Mt CO₂eq 2045) |
 
 ---
 
-## 8 | Risiko- & Impact-Bewertung
+## 6 📅 Aktuelle Rechtsentwicklungen (EUR-Lex 01–04/2024)  
 
-| Risiko | Wahrscheinlichkeit | Impact | Mitigation |
-|--------|-------------------|--------|------------|
-| Vertragsverletzungsverfahren | hoch | politisch & finanziell (Strafzinsen, Imageschaden) | Rapid-Amendment KSG |
-| ESR-Strafzahlungen / Zertifikatszukauf | mittel | bis zu Mrd.-Bereich | Fonds (§ 18) + frühzeitiges Nachsteuern |
-| Rechtsunsicherheit Länder/Vollzug | hoch | Verzögerte Genehmigungen, Planungsstaus | EU-First-Leitfaden |
+| Datum | Rechtsakt | Relevanz für § 3b |
+|-------|-----------|-------------------|
+| 27 03 2025 kons.-Fassung VO (EU) 2006/765 (Marktaufsicht) | **irrelevant** – nur Gleichklang in Abs. 3b-Nummerierung |
+| 08 04 2022 OJ L 88/2022 (Arbeitsschutz-VO, Reproduktionstoxine, Art. 3b) | **nur Nummern-Kollision**, keine Materienüberschneidung |
+| Laufendes Trilogue-Verfahren „EU-Klimaziel 2040“ (COM 2024/75) | **hohe Relevanz** – künftige Anpassungspflicht nach § 3 KSG |
 
----
-
-## 9 | Relevante aktuelle Rechtsentwicklungen (Spotlights)
-
-1. **Beschluss (EU) 2023/2418** – verschärfte ESR-Lastenteilung (Deutschland: ‑50 % ggü. 2005).  
-2. **KOM-Mitteilung COM(2024) 63** – 2040-Zielpfad (-90 %). Noch kein verbindlicher Rechtsakt, aber politischer Druck.  
-3. **EuGH-Linie zu Unionsprimat** – jüngst bestätigt in Rs. C-620/22 (*Telekom Deutschland*): nationales Recht darf EU-VO nicht „konterkarieren“.  
-4. **BVerfG-Klimabeschluss** – Fortschreibungsgebot → nationale Pflicht, europ. Ambitionen rasch zu integrieren.  
+**Fazit:** Keine neue Unionsnorm, die den Art. 26-Konflikt entschärft; künftige 2040-Ziel-VO wird zusätzlichen Änderungsbedarf erzeugen.  
 
 ---
 
-## 10 | Executive Summary (TL;DR)
+## 7 🗺️ Handlungsempfehlungen  
 
-- **Hauptproblem**: § 3 KSG ist inhaltlich und methodisch nicht deckungsgleich mit den verbindlichen EU-Emissions-Budgets → klare Vertikal-Kollision (lex superior).  
-- **Folge**: EU-Vorrang zwingt Verwaltungen bereits heute, KSG-Ziele nur *subsidiär* anzuwenden; erhebliche Rechts- & Finanzrisiken.  
-- **Lösung**: Schnelle KSG-Novelle mit  
-  1. Dynamischer Verweisung auf EU-Ziele,  
-  2. ESR-konformer Jahrestabelle (2005-Baseline),  
-  3. Fonds für Zertifikatskäufe,  
-  4. Ausbau Monitoring & Delegation (UBA/BReg).  
-- **Zeitschiene**: Task-Force ⇢ Gesetzentwurf bis Q3 ⇢ Inkrafttreten ≤ 6 Monate, flankiert von Leitfäden & Schulungen.  
+### 7.1 Sofort (0–4 Wochen)  
+1. **Anwendungshinweis BMUV/BMWK:** EU-Vorgaben haben Vorrang; § 3b nur *vorbehaltlich* Art. 26 VO 2018/1999 anwenden.  
+2. **Referenten-Entwurf „KSG-Eilverfahren 2024“**  
+   - § 3b S. 1a (EU-Compliance-Klausel)  
+   - § 3b Abs. 5 (Zitiergebot-Heilung)  
 
-Damit wird die Kohärenz zwischen Bundes- und EU-Klimarecht wiederhergestellt und zukünftige Vertragsverletzungsrisiken minimiert.
+### 7.2 Kurzfrist (1–3 Monate)  
+| Maßnahme | Ziel |
+|----------|------|
+| Artikelgesetz „KSG-Anpassung EU I“ | formelle & materielle Kollision beseitigen |
+| Einführung § 15 Abs. 2 KSG-neu („Dieses Gesetz gilt nur, soweit Unionsrecht nicht entgegensteht“). | Dauerhafte Vorrang-Klarstellung |
+| Erstellung **Chronologische Klimarechts-Matrix** (BMJ) | horizontale Konflikte vermeiden |
+
+### 7.3 Mittelfrist (3–6 Monate)  
+*Struktur- und Termingaps*  
+- Legaldefinition „technische Senken“ (§ 2 KSG-neu)  
+- Obergrenze & Parlamentsvorbehalt (§ 3b Abs. 4 KSG-neu)  
+- Konsolidierung sämtlicher Klima-VOen in **Klimarechts-DV**  
+
+### 7.4 Langfrist (>= 6 Monate)  
+- **EU-Climate-Law-Tracker** im BMUV (halbjährlicher Bericht).  
+- Automatisiertes **Collision-Checker-Plugin** in der Bundesrechtsdatenbank.  
+- Fortbildungsreihe „Kollisionsrecht 4.0“.  
+
+---
+
+## 8 📚 Annex – Fundstellen (Auswahl)  
+1. **Bundes-Klimaschutzgesetz (KSG)**, BGBl. I 2019, 2513; zuletzt geändert BGBl. I 2023, 1724 – §§ 2, 3, 3b, 16.  
+2. **VO (EU) 2018/1999** über das Governance-System der Energieunion und für den Klimaschutz – Art. 26.  
+3. **VO (EU) 2021/1119** (European Climate Law) – Art. 4 u. 5.  
+4. **BVerfGE 47, 285** („Schnellbrief“); **BVerfGE 68, 319** – Zitiergebot-Doktrin.  
+5. **EuGH, Rs. 6/64 Costa/ENEL**; **Rs. 106/77 Simmenthal** – Anwendungsvorrang.  
+6. **COM 2024/75 final** – Vorschlag EU-Klimaziel 2040 (Trilogue).  
+7. EUR-Lex Konsolidierung VO (2006) 765 – nur Nummerngleichheit.  
+
+*(Vollständige Link-Liste auf Wunsch erhältlich.)*
 
 ---
 ## Hinweise zur Berichterstellung
-Dieser Bericht integriert 5 aktuelle Rechtsinformationen aus 1 Websuchen. Gefunden: 5 relevante aktuelle Quellen | - Rechtsdatenbank: 1 Quelle(n) | - EU-Institution: 4 Quelle(n)
+Dieser Bericht integriert 10 aktuelle Rechtsinformationen aus 2 Websuchen. Gefunden: 10 relevante aktuelle Quellen | - EU-Institution: 7 Quelle(n) | - Rechtsdatenbank: 1 Quelle(n) | - Sonstige Quelle: 1 Quelle(n) | - Bundesverfassungsgericht: 1 Quelle(n)
 
 *Die systematische Analyse basiert auf den Sammlungen 'bundesgesetze' und 'eu_law'. Aktuelle Kontextinformationen wurden durch Websuche ergänzt.*
 
 ---
 ## Technischer Hinweis
 *Diese Analyse verwendete FAISS-basierte semantische Suche für direkten PDF-Inhalt Zugriff, wodurch eine präzisere Dokumentenanalyse ohne Chunk-Iteration ermöglicht wurde.*
+
+---
+### Validierungs-Notizen (Phase 1)
+Es wurden 7 Findings aufgrund fehlender Pinpoint-Zitate zurückgehalten.

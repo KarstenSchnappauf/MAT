@@ -244,9 +244,9 @@ def build_faiss_graph():
     # --- Router-based per-agent visualization for LangGraph Studio ---
     def _init_scratchpad(state):
         """Initialize scratchpad and analysis context (return partial updates only)."""
-        custom_prompt = state.get("custom_prompt", "")
+        custom_prompt = state.get("custom_prompt") or ""
         collections = state.get("collections", ["bundesgesetze"])
-        
+
         planning_result = state.get("planning_result", {})
         if "research_mode" not in planning_result:
             planning_result = {
@@ -255,7 +255,7 @@ def build_faiss_graph():
                 "agent_sequence": state["sequence"],
                 "expected_complexity": "high",
             }
-        
+
         scratchpad = AgentScratchpad(
             research_mode=planning_result.get("research_mode", "deep"),
             custom_prompt=custom_prompt,
@@ -266,15 +266,15 @@ def build_faiss_graph():
                 "analysis_type": "enhanced_collision_detection",
             },
         )
-        
+
         logger.log_agent_start(
             "WORKFLOW",
             "enhanced_collision_analysis",
             {
-            "scratchpad_initialized": True,
-            "research_mode": scratchpad.research_mode,
-            "collections": collections,
-            "agents_planned": state["sequence"],
+                "scratchpad_initialized": True,
+                "research_mode": scratchpad.research_mode,
+                "collections": collections,
+                "agents_planned": state["sequence"],
                 "custom_prompt_provided": bool(custom_prompt),
             },
         )
@@ -718,6 +718,69 @@ def build_faiss_graph():
                 vf_json_list.append(vf)
         findings_json = json.dumps(vf_json_list, ensure_ascii=False, indent=2)
 
+        # Helper: append authoritative links footer for all pinpoint citations
+        def _append_sources_footer(md: str, vf: List[Dict[str, Any]]) -> str:
+            try:
+                from mas_legislative.tools.link_resolver import resolve_links_for_citations
+            except Exception:
+                resolve_links_for_citations = None  # type: ignore
+            tokens: List[str] = []
+            import re as _re
+            for f in vf:
+                arr = f.get("citations") if isinstance(f, dict) else []
+                if isinstance(arr, list):
+                    for c in arr:
+                        if isinstance(c, str) and ("Art." in c or "§" in c or "ECLI:" in c):
+                            tokens.append(c)
+            # Also parse details fields for embedded citations
+            for f in vf:
+                det = f.get("details") if isinstance(f, dict) else None
+                if isinstance(det, dict):
+                    for key in ("citations", "enhanced_citations"):
+                        val = det.get(key)
+                        if isinstance(val, list):
+                            for c in val:
+                                if isinstance(c, str):
+                                    tokens.append(c)
+            uniq: List[str] = []
+            seen = set()
+            for t in tokens:
+                k = _re.sub(r"\s+", " ", t).strip()
+                if k and k not in seen:
+                    seen.add(k)
+                    uniq.append(k)
+            # Fallback: scan the markdown body when citations are sparse
+            if len(uniq) < 2 and isinstance(md, str):
+                md_tokens: List[str] = []
+                patterns = [
+                    r"ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+",
+                    r"Art\.?\s*\d+[a-zA-Z]*\s*(Abs\.?\s*\d+)?\s*(Satz|S\.)?\s*\d*\b(?:\s*(GG|AEUV|TFEU))?",
+                    r"§\s*\d+[a-zA-Z\-]*\s*(Abs\.?\s*\d+)?\s*(Satz|S\.)?\s*\d*",
+                    r"Richtlinie\s*\(EU\)\s*2022/2555",
+                    r"\bBSIG\-E\b|\bBSIG\b",
+                ]
+                for pat in patterns:
+                    for m in _re.finditer(pat, md, flags=_re.IGNORECASE):
+                        md_tokens.append(_re.sub(r"\s+", " ", m.group(0)).strip())
+                for t in md_tokens:
+                    k = _re.sub(r"\s+", " ", t).strip()
+                    if k and k not in seen:
+                        seen.add(k)
+                        uniq.append(k)
+            lines = ["\n\n---\n### Verwendete Normen und Quellen (autoritative Links)\n"]
+            try:
+                if resolve_links_for_citations:
+                    link_rows = resolve_links_for_citations(uniq[:40])
+                    for row in link_rows:
+                        lines.append(f"- {row['token']}: {row['primary_url']} | Zweitcheck: {row['secondary_url']}")
+                else:
+                    for t in uniq[:40]:
+                        lines.append(f"- {t}: https://eur-lex.europa.eu/ | Zweitcheck: https://eur-lex.europa.eu/")
+            except Exception:
+                for t in uniq[:40]:
+                    lines.append(f"- {t}: https://eur-lex.europa.eu/ | Zweitcheck: https://eur-lex.europa.eu/")
+            return md + "\n".join(lines)
+
         # Generate collision dashboard if scratchpad available
         dashboard_report = ""
         scratchpad = state.get("scratchpad")
@@ -777,11 +840,18 @@ def build_faiss_graph():
             if blocked:
                 report_md += "\n\n---\n### Validierungs-Notizen (Phase 1)\n"
                 report_md += f"Es wurden {len(blocked)} Findings aufgrund fehlender Pinpoint-Zitate zurückgehalten.\n"
+
             updates = {
                 "report_md": report_md,
                 "validated_findings": validated_findings,
                 "blocked_findings": blocked_findings,
             }
+
+            # Append sources footer
+            try:
+                updates["report_md"] = _append_sources_footer(report_md, validated_findings)
+            except Exception:
+                pass
             
             logger.log_agent_output("EXPLAINER", "faiss_enhanced_report", {
                 "report_generated": True,

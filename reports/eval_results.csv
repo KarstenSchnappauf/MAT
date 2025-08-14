@@ -49,3 +49,5 @@ timestamp,pdf_path,report_path,gold_path,LCGS,LCGS_raw,SCOPE_penalty,HERR_penalt
 2025-08-13T10:05:22,/Users/karsten/MAT_Testing/KSG.pdf,/Users/karsten/MAT/reports/klimagesetz_analyse_eval_fix.md,/Users/karsten/MAT_Testing/BVerfG_Klimaschutz_2021_Urteil.pdf,1.0,1.0,,,,2,2,2,25,,1 BvR 2656/18
 2025-08-13T10:45:30,/Users/karsten/MAT_Testing/KSG.pdf,/Users/karsten/MAT/reports/klimagesetz_analyse_eval_fix.md,/Users/karsten/MAT_Testing/BVerfG_Klimaschutz_2021_Urteil.pdf,1.0,1.0,,,,1,1,1,2,,1 BvR 2656/18
 2025-08-13T14:36:12,/Users/karsten/MAT_Testing/KSG.pdf,/Users/karsten/MAT/reports/klimagesetz_analyse_eval_2.md,/Users/karsten/MAT_Testing/BVerfG_Klimaschutz_2021_Urteil.pdf,1.0,1.0,,,,1,1,1,2,,1 BvR 2656/18
+2025-08-13T16:57:13,/Users/karsten/MAT_Testing/KSG.pdf,/Users/karsten/MAT/reports/klimagesetz_analyse_eval_fix.md,/Users/karsten/MAT_Testing/BVerfG_Klimaschutz_2021_Urteil.pdf,1.0,1.0,,,,2,2,2,41,,1 BvR 2656/18
+2025-08-13T20:45:07,/Users/karsten/MAT_Testing/KSG.pdf,/Users/karsten/MAT/reports/rl01_eval.md,/Users/karsten/MAT_Testing/BVerfG_Klimaschutz_2021_Urteil.pdf,1.0,1.0,,,,3,3,3,45,,1 BvR 2656/18

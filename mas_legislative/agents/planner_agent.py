@@ -400,7 +400,7 @@ Analysiere die gegebene Aufgabe und erstelle einen optimalen Analyse-Plan mit de
         
         scratchpad = AgentScratchpad(
             research_mode=research_mode,
-            custom_prompt=custom_prompt,
+            custom_prompt=(custom_prompt or ""),
             shared_context={
                 "collections": planning_result.get("collections", []),
                 "expected_complexity": planning_result.get("expected_complexity", "medium"),

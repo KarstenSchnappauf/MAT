@@ -59,6 +59,7 @@ class AdvancedLanguageReviewer(BaseAgent):
             "- Relevante Sprachrichtlinien und -standards\n\n"
             
             "Nutze verfügbare METADATEN (legal_terms, law_title) für präzise Sprachanalyse.\n\n"
+            "VERPFLICHTEND: Mindestens EIN Pinpoint-Zitat im Feld 'citations' (ECLI+Rn. bei Rechtsprechung ODER Art./§ mit Abs./Satz bei Normen).\n\n"
             
             "Antworte als JSON (inkl. remedy/hierarchy/citations bei Kollisionen):\n"
             "{{\n"

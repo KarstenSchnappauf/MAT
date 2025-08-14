@@ -718,6 +718,29 @@ Wie: Alle Metriken werden aus bereits vorliegenden Findings/Golds berechnet und 
 Hinweise
 - **ECE‑Proxy**: Zur einfachen Integration wird Pinpoint‑Vorliegen als Korrektheits‑Proxy genutzt. Das ermöglicht Kalibrierungs‑Monitoring ohne zusätzliche Annotation und genügt für Trend‑Analysen. Die Reliability‑Kurve wird als JSON (`reliability_bins_path`) gespeichert und kann im Dashboard visualisiert werden.
 
+(CE-Proxy: Normalerweise braucht man „wahr/falsch“-Labels, um Expected Calibration Error (ECE) zu messen. Statt teurer Human-Labels nehmen wir ein leicht verfügbares Surrogat: Ein Finding gilt als „korrekt“ (für die Kalibrierung), wenn es einen Pinpoint trägt. So können wir ECE und eine Reliability-Kurve berechnen, ohne zusätzliche Annotationen. Das ist gut für Trends/Regressions, nicht für absolute Qualitätsurteile.
+Was ist „Pinpoint“ hier?
+
+Ein präziser Nachweis auf Quellen‑Ebene, z. B.:
+Gericht: ECLI/ Aktenzeichen + Randnummer (z. B. „ECLI:DE:BVerfG:2021:… Rn. 183“)
+EU/Gesetz: Artikel mit Absatz/Satz (z. B. „Art. 23(1)“, „§ 24 Abs. 2 S. 2“)
+Kurz: kein vager Verweis, sondern eine konkret ansteuerbare Stelle (Art./§/Abs./Satz/Rn./ECLI).
+
+Wie wird ECE berechnet?
+
+Wir „bucken“ die Modell‑Confidences (z. B. 10 Bins) und vergleichen je Bin die mittlere Confidence mit der beobachteten „Trefferquote“, wobei „Treffer“ = „Pinpoint vorhanden“ ist.
+ECE ist die gewichtete Abweichung (kleiner ist besser). Zusätzlich speichern wir die Reliability‑Kurve (Accuracy vs. Confidence) als JSON unter reliability_bins_path.
+
+Wofür gut?
+
+Schnelles Kalibrierungs‑Monitoring (über Zeit/Commits/Ablationen).
+Dashboard‑Plot der Kurve hilft, Over‑/Underconfidence zu erkennen.
+
+Einschränkung:
+Pinpoint≠garantiert „dogmatisch korrekt“; es ist ein praktischer Proxy. Gut für Trends, nicht als alleinige Qualitätsmetrik.)
+
+
+
 #### Quellen (Auswahl)
 
 ```bibtex
