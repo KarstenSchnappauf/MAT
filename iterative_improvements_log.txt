@@ -1,3 +1,4 @@
+2025-08-14: Rigor Loop 2 (Ingestion-Sanitisierung) – PDF-OCR-Clean (Doppel-Glyphen entfernen), härtere Spaltenerkennung, konsequente Anchor/page_id-Propagation; A/B-Toggles BASELINE_NO_OVERLAY_FIX & PDF_COLUMN_MODE hinzugefügt.
 2025-08-11 13:40  Init LangGraph Studio integration; per-agent nodes + router; fixed env and imports.
 2025-08-11 13:55  Added validate node before report; report uses validated_findings; eval now uses validated_findings and filters error.
 2025-08-11 14:05  Forced full reference run (skip_report=False) to produce validated findings; observed LCGS=12.78 (raw=36.78).

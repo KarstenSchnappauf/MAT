@@ -2,6 +2,7 @@ import pdfplumber
 from typing import List
 import os
 from mas_legislative.utils.text_sanitizer import sanitize_pdf_text
+import os
 from mas_legislative.utils.logger import logger
 
 def _extract_page_text_with_columns(page) -> str:
@@ -10,7 +11,10 @@ def _extract_page_text_with_columns(page) -> str:
     Strategy: split words by page midline; sort by y0 then x0; rebuild lines.
     Falls back to page.extract_text() if words missing.
     """
+    # Allow toggling of column reconstruction aggressiveness via env for A/B tests
+    column_mode = os.getenv("PDF_COLUMN_MODE", "auto")  # "auto" | "simple" | "off"
     try:
+        # Prefer structured words for robust column handling
         words = page.extract_words(use_text_flow=True, keep_blank_chars=False) or []
     except Exception:
         words = []
@@ -25,7 +29,13 @@ def _extract_page_text_with_columns(page) -> str:
 
     left_words: List[dict] = []
     right_words: List[dict] = []
-    if mid_x:
+    if column_mode == "off":
+        try:
+            return page.extract_text() or ""
+        except Exception:
+            pass
+    
+    if mid_x and column_mode in ("auto", "simple"):
         for w in words:
             try:
                 (left_words if float(w.get("x0", 0)) <= mid_x else right_words).append(w)
@@ -60,7 +70,16 @@ def _extract_page_text_with_columns(page) -> str:
     left_text = _rebuild(left_words) if left_words else ""
     right_text = _rebuild(right_words) if right_words else ""
     # Return left column then right column to preserve typical reading order
-    return (left_text + ("\n" if left_text and right_text else "") + right_text).strip()
+    combined = (left_text + ("\n" if left_text and right_text else "") + right_text).strip()
+    # If simple mode produced an imbalanced result (e.g., all text in one column), fallback
+    if column_mode == "auto":
+        if (not left_text and right_text) or (not right_text and left_text):
+            try:
+                fallback = page.extract_text() or combined
+                return fallback.strip()
+            except Exception:
+                return combined
+    return combined
 
 
 def _needs_ocr(text: str) -> bool:

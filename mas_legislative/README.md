@@ -1336,6 +1336,42 @@ Inspect:
 ### Phase‑1 conclusion
 Phase 1 enforces citation completeness and explicit hierarchy, turning quality from “best effort” into “by contract”. It is transparent (blocked counts in the report), reproducible (seeds, config hash), and minimally invasive (no change to agent reasoning), thereby strengthening scientific validity of the system’s outputs.
 
+## 🔬 Research‑aligned features already implemented (from the attached papers)
+
+- **Can Large Language Models Enhance Legal Reasoning with Insights from Multi‑Agent Collaboration? (Findings of EMNLP 2024)** — Weikang Yuan, Junjie Cao, Zhuoren Jiang, Yangyang Kang, Jun Lin, Kaisong Song, Tianqianjin Lin, Pengwei Yan, Changlong Sun, Xiaozhong Liu
+  - **Übernommene Maßnahmen**:
+    - Multi‑Agent‑Architektur mit planungsgeführter Orchestrierung und Scratchpad‑Kommunikation (siehe `agents/*`, `graph/mas_graph_faiss.py`, O3‑Planner [[memory:5445979]]).
+    - „Insight‑first“ Evidenzfluss: Anker/Pinpoints aus FAISS‑PDF‑Suche werden in Findings gespiegelt (`details.anchors`, `pdf_section_matches.similarities`) und durch Evidence‑/Citation‑Gates verpflichtend gemacht (`tools/quality_gates.py`).
+    - Deterministische Sequenzierung und erzwungene Felder in EU/GG‑Pfaden (Remedy/Hierarchy/Citations) zur Stabilisierung der Reasoning‑Konsistenz.
+  - **Beobachtetes Ergebnis**:
+    - **Weniger unsupported claims** durch harte Evidence‑Gates (mehr Block/Abstention bei fehlenden Pinpoints); **TR** steigt typischerweise auf hohe Werte.
+    - In A/B‑Runs mit/ohne FAISS‑PDF‑Kontext zeigen die Proxies in `tools/rigor_loop2_eval.py` bessere Pinpoint‑Rate und Evidence‑F1@Paragraph; Details in `reports/eval_results.csv` [[memory:5659861]].
+
+- **HyPA‑RAG: A Hybrid Parameter‑Adaptive RAG System for AI Legal and Policy Applications (NAACL 2025 Industry Track)** — Rishi Kalra, Zekun Wu, Ayesha Gulley, Airlie Hilliard, Xin Guan, Adriano Koshiyama, Philip Treleaven
+  - **Übernommene Maßnahmen**:
+    - Hybrides Retrieval bereits produktiv: Dense (OpenAI Embeddings) + Sparse (lexikalisch) in Qdrant pro Collection mit Fusions‑Re‑Ranking (`tools/retrieval.py`), sowie FAISS+TF‑IDF Hybrid innerhalb der PDF (`tools/faiss_pdf_store.py`). Qdrant‑Collections `bundesgesetze`/`eu_law` sind Primärquellen [[memory:5381401]].
+    - Kontext‑adaptive Gewichtung/Selektion der Collections (EU‑Gewicht/Heuristik) und Confidence‑basierte Zusatzrecherche (Web) entsprechend Systemkonfiguration `.env` [[memory:5444847]].
+  - **Beobachtetes Ergebnis**:
+    - **Stabilere Treffer** bei Artikel/§‑Pinpoints im Vergleich zu Single‑Signal‑Retrieval; A/B‑Messungen (Baseline vs. Hybrid/FAISS) zeigen positive `delta_pinpoint` und `delta_evidence_f1` in `reports/eval_results.csv` [[memory:5659861]].
+
+- **LRAGE: Legal Retrieval Augmented Generation Evaluation (arXiv:2504.01840)** — Minhu Park, Hongseok Oh, Eunkyung Choi, Wonseok Hwang
+  - **Übernommene Maßnahmen**:
+    - Holistische, komponentennahe Evaluation: Content‑only LCGS (`Eval/lcgs.py`) plus leichte Zusatzmetriken (Pinpoint‑Accuracy, Evidence‑F1‑Proxy) und einfache Ablations/A‑B‑Vergleiche in `tools/rigor_loop2_eval.py`.
+    - Reproduzierbares CSV‑Logging mit Konfig‑Parametern; Reports standardmäßig unter `reports/` [[memory:5659861]].
+  - **Beobachtetes Ergebnis**:
+    - **Transparente Qualitätsdiagnostik** über Submetriken (Pinpoint/Evidence‑Proxy) ermöglicht klare Trendanalysen je Konfiguration (z. B. Spalten‑Rekonstruktion/OCR‑Fallback/FAISS‑PDF).
+
+- **Mitigating Manipulation and Enhancing Persuasion: A Reflective Multi‑Agent Approach for Legal Argument Generation (ICAIL 2025 Workshop)** — Li Zhang, Kevin D. Ashley
+  - **Übernommene Maßnahmen**:
+    - „Abstention by design“ durch Strict‑Evidence‑Gates: Findings ohne Pinpoint‑Zitate oder ohne ECLI bei Rechtsprechung werden geblockt oder zu `policy_note` herabgestuft (`tools/quality_gates.py`).
+    - Report führt blockierte Findings transparent in „Validation Notes (Phase 1)“; unterstützt verantwortungsvolle Zurückhaltung statt halluzinierter Begründungen.
+  - **Beobachtetes Ergebnis**:
+    - **Reduktion von Halluzination/Manipulation** durch erhöhte Block‑Rate bei nicht belegten Thesen; **Unsupported‑Claim‑Rate** sinkt in strengen Läufen; Auswirkungen sichtbar in den Validierungs‑Zählungen und CSV‑Feldern.
+
+Hinweise zur Reproduzierbarkeit und Speicherung:
+- Ergebnisse und A/B‑Vergleiche werden standardmäßig unter `reports/` abgelegt (CSV/Markdown/PDF) [[memory:5659861]].
+- Planung nutzt regulär das O3‑Modell mit Trace‑Aktivierung gemäß `.env` [[memory:5445979], [memory:5444847]].
+
 ## 📈 Improvements — Phase 2: Robust Retrieval, Structured Gaps, and Deterministic Planning
 
 ### What changed in Phase 2 (implemented)

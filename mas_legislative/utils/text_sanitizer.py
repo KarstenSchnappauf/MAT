@@ -1,5 +1,6 @@
 import re
 import unicodedata
+import os
 from typing import Tuple
 
 
@@ -129,19 +130,29 @@ def sanitize_pdf_text(text: str) -> str:
         return text
     # Normalize and handle hyphenation first
     t = unicodedata.normalize("NFKC", text)
+    # Remove hard hyphenation line breaks
     t = re.sub(r"-\s*\n", "", t)
-    t = re.sub(r"\u00AC\s*\n", "", t)  # soft hyphen-like
+    # Remove soft hyphen U+00AD (often inserted by OCR) at or before line breaks
+    t = t.replace("\u00AD", "")
+    # Also guard against the NOT SIGN U+00AC erroneously used as hyphenation marker
+    t = re.sub(r"\u00AC\s*\n", "", t)
+    # Strip zero-width characters that break tokenization
+    t = t.replace("\u200B", "").replace("\u200C", "").replace("\u200D", "").replace("\uFEFF", "")
 
     lines = t.splitlines()
     cleaned_lines = []
+    # Optional baseline toggle to disable aggressive overlay handling for experiments
+    baseline_no_overlay_fix = os.getenv("BASELINE_NO_OVERLAY_FIX", "0") == "1"
+
     for line in lines:
         rate = _line_doubled_rate(line)
-        if rate > 0.6:
-            # Strong indicator of overlay doubling → halve pairs
-            line = _halve_overlay_pairs(line)
-        elif rate > 0.2:
-            # Moderate duplication → collapse repeated letters
-            line = dedupe_repeated_characters(line)
+        if not baseline_no_overlay_fix:
+            if rate > 0.6:
+                # Strong indicator of overlay doubling → halve pairs
+                line = _halve_overlay_pairs(line)
+            elif rate > 0.2:
+                # Moderate duplication → collapse repeated letters
+                line = dedupe_repeated_characters(line)
         cleaned_lines.append(line)
     out = "\n".join(cleaned_lines)
     # Final whitespace normalization (preserve paragraph breaks lightly)

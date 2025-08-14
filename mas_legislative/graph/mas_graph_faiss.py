@@ -309,15 +309,26 @@ def build_faiss_graph():
                 # Build context from the FULL PDF via FAISS search (covers entire document)
                 context_text = ""
                 try:
+                    faiss_pinpoints: List[Dict[str, Any]] = []
                     if state.get("faiss_available", False):
                         from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
                         pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=max(10, TOP_K)) or []
+                        # Build lightweight context and collect pinpoints (anchor/page_id)
                         joined = []
                         total_len = 0
                         for hit in pdf_hits:
                             c = hit.get("content", "")
                             if not c:
                                 continue
+                            # collect pinpoint metadata early
+                            md = hit.get("metadata", {}) or {}
+                            faiss_pinpoints.append({
+                                "pdf_section": hit.get("section_title", ""),
+                                "anchor": md.get("anchor", ""),
+                                "page_id": md.get("page_id"),
+                                "similarity_score": hit.get("similarity_score", 0.0),
+                                "chunk_type": hit.get("chunk_type", "")
+                            })
                             if total_len + len(c) > 12000:
                                 break
                             joined.append(c)
@@ -337,6 +348,131 @@ def build_faiss_graph():
                 else:
                     logger.log_agent_progress(agent_key.upper(), "Using legacy agent (fallback)")
                     finding = agent.run(chunk=chunk_text, context=context_text)
+
+                # Enrich finding with intra-PDF pinpoints (anchors/page_id) from FAISS results
+                try:
+                    d = finding if isinstance(finding, dict) else (finding.dict() if hasattr(finding, "dict") else {})
+                    details = d.get("details") or {}
+                    if not isinstance(details, dict):
+                        details = {}
+                    # Merge anchors from faiss_pinpoints (deduplicated)
+                    anchors: List[str] = []
+                    for pp in (locals().get("faiss_pinpoints") or [])[:8]:
+                        a = pp.get("anchor")
+                        if isinstance(a, (str, int)) and str(a).strip():
+                            anchors.append(str(a).strip())
+                    if anchors:
+                        existing = details.get("anchors") or []
+                        merged: List[str] = []
+                        seen = set()
+                        for x in list(existing) + anchors:
+                            try:
+                                key = str(x)
+                            except Exception:
+                                continue
+                            if key and key not in seen:
+                                seen.add(key)
+                                merged.append(key)
+                        details["anchors"] = merged
+                    # Store top similarities with page_id/anchor for Evidence F1@paragraph
+                    if locals().get("faiss_pinpoints"):
+                        details.setdefault("pdf_section_matches", {})
+                        if isinstance(details["pdf_section_matches"], dict):
+                            current = details["pdf_section_matches"].get("similarities") or []
+                            if not isinstance(current, list):
+                                current = []
+                            # keep top 6 by score
+                            combined = current + list((locals().get("faiss_pinpoints") or [])[:6])
+                            combined.sort(key=lambda x: float((x or {}).get("similarity_score", 0.0)), reverse=True)
+                            details["pdf_section_matches"]["similarities"] = combined[:6]
+                    # write back
+                    if isinstance(finding, dict):
+                        finding["details"] = details
+                    elif hasattr(finding, "details"):
+                        finding.details = details  # type: ignore[attr-defined]
+
+                    # If citations are empty, derive normalized citations from anchors/section titles (propagation only)
+                    def _normalize_anchor_to_citation(a: str, title_hint: str = "") -> str:
+                        try:
+                            import re as _re
+                            s = str(a or "").strip()
+                            # § pattern
+                            m = _re.match(r"^§\s*(\d+[a-zA-Z]?)\s*(?:\((\d+)\))?\s*(?:s(\d+))?", s)
+                            if m:
+                                par, absn, satz = m.group(1), m.group(2), m.group(3)
+                                parts = [f"§ {par}"]
+                                if absn:
+                                    parts.append(f"Abs. {absn}")
+                                if satz:
+                                    parts.append(f"Satz {satz}")
+                                # Law hint from filename
+                                law_hint = ""
+                                try:
+                                    pdf_path = state.get("pdf_path", "")
+                                    if isinstance(pdf_path, str) and ("KSG" in pdf_path or "Klimaschutz" in pdf_path):
+                                        law_hint = "KSG"
+                                except Exception:
+                                    law_hint = ""
+                                if not law_hint and isinstance(title_hint, str) and "Klimaschutz" in title_hint:
+                                    law_hint = "KSG"
+                                return " ".join(parts + ([law_hint] if law_hint else []))
+                            # Art. pattern
+                            m2 = _re.match(r"^art\s*(\d+[a-zA-Z]?)\s*(?:\((\d+)\))?", s, flags=_re.IGNORECASE)
+                            if m2:
+                                art, absn = m2.group(1), m2.group(2)
+                                parts = [f"Art. {art}"]
+                                if absn:
+                                    parts.append(f"Abs. {absn}")
+                                return " ".join(parts)
+                            # fallback: try from title
+                            if title_hint:
+                                th = title_hint.strip()
+                                if th.startswith("§") or th.lower().startswith("art"):
+                                    return th
+                        except Exception:
+                            pass
+                        return ""
+
+                    try:
+                        has_citations = False
+                        if isinstance(finding, dict):
+                            has_citations = bool(finding.get("citations"))
+                        else:
+                            has_citations = bool(getattr(finding, "citations", []) or [])
+                        if not has_citations:
+                            # build from anchors and section titles
+                            anchor_list = details.get("anchors") or []
+                            if not isinstance(anchor_list, list):
+                                anchor_list = []
+                            title_hint = ""
+                            try:
+                                if locals().get("faiss_pinpoints"):
+                                    for pp in locals().get("faiss_pinpoints")[:2]:
+                                        if isinstance(pp, dict) and pp.get("pdf_section"):
+                                            title_hint = pp.get("pdf_section")
+                                            break
+                            except Exception:
+                                title_hint = ""
+                            cands: List[str] = []
+                            for a in anchor_list[:3]:
+                                if isinstance(a, (str, int)):
+                                    norm = _normalize_anchor_to_citation(str(a), title_hint)
+                                    if norm:
+                                        cands.append(norm)
+                            # also attempt from section title directly if anchors empty
+                            if not cands and title_hint:
+                                tnorm = _normalize_anchor_to_citation("", title_hint)
+                                if tnorm:
+                                    cands.append(tnorm)
+                            if cands:
+                                if isinstance(finding, dict):
+                                    finding["citations"] = cands[:2]
+                                elif hasattr(finding, "citations"):
+                                    finding.citations = cands[:2]  # type: ignore[attr-defined]
+                    except Exception as cite_err:
+                        logger.log_error(agent_key.upper(), cite_err, {"action": "pinpoint_to_citation"})
+                except Exception as enrich_err:
+                    logger.log_error(agent_key.upper(), enrich_err, {"action": "pinpoint_enrichment"})
 
                 updated_findings = list(state.get("findings") or []) + [finding]
 

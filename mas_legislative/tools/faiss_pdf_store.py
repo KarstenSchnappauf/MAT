@@ -95,7 +95,9 @@ class PDFVectorStore:
             return True
         
         # Sanitize incoming content to mitigate duplicated glyph overlays
-        pdf_text = sanitize_pdf_text(pdf_text)
+        # Allow baseline toggle to disable overlay-specific cleanup for A/B tests
+        if os.getenv("BASELINE_NO_OVERLAY_FIX", "0") != "1":
+            pdf_text = sanitize_pdf_text(pdf_text)
 
         logger.log_agent_start("FAISS_PDF", "pdf_content_loading", {
             "pdf_path": pdf_path,
@@ -281,7 +283,9 @@ class PDFVectorStore:
                 "title": doc.metadata.get("section_title", ""),
                 "chunk_id": doc.metadata.get("chunk_id", 0),
                 "start_pos": doc.metadata.get("start_pos", 0),
-                "end_pos": doc.metadata.get("end_pos", 0)
+                "end_pos": doc.metadata.get("end_pos", 0),
+                "page_id": doc.metadata.get("page_id"),
+                "anchor": doc.metadata.get("anchor", "")
             }
             sections.append(section)
         
@@ -393,7 +397,10 @@ class PDFVectorStore:
             return pid
 
         def _strip_page_markers(s: str) -> str:
-            return re.sub(r"^__PAGE_\d+__$", "", s, flags=re.MULTILINE).strip()
+            # Strip standalone page marker lines and inline tokens
+            s = re.sub(r"^__PAGE_\d+__$", "", s, flags=re.MULTILINE)
+            s = re.sub(r"\s*__PAGE_\d+__\s*", "\n", s)
+            return s.strip()
 
         # Legal section patterns (German/EU law) with anchors
         section_patterns = [
@@ -467,6 +474,20 @@ class PDFVectorStore:
         # If no legal sections found, create semantic chunks
         if not chunks:
             chunks = self._create_semantic_chunks(text)
+
+        # Propagate page_id and anchors for all chunks
+        for ch in chunks:
+            if ch.get("page_id") is None:
+                ch["page_id"] = _page_id_for_offset(ch.get("start_pos", 0))
+            if not ch.get("anchor"):
+                # Derive a weak anchor from the first line when possible
+                first_line = (ch.get("text", "").split("\n", 1)[0] or "").strip()
+                m1 = re.search(r"^§\s*\d+[a-zA-Z]?", first_line)
+                m2 = re.search(r"^Art\.?\s*\d+[a-zA-Z]?", first_line, flags=re.IGNORECASE)
+                if m1:
+                    ch["anchor"] = re.sub(r"\s+", "", m1.group(0))
+                elif m2:
+                    ch["anchor"] = re.sub(r"\s+", "", m2.group(0)).lower()
 
         # Sort by position in document
         chunks.sort(key=lambda x: x.get("start_pos", 0))
