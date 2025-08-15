@@ -15,7 +15,10 @@ COLLECTIONS: {{collections}}
 SYSTEMATIK:
 1) Nationale Verfassungsebene (GG) vs. Bundesrecht, 2) EU-Recht (Richtlinien/Verordnungen) vs. nationales Recht, 3) Prinzipien: lex superior, lex specialis, lex posterior.
 
-ANTWORT ALS JSON:
+EVAL-SCOPE-HINWEIS (falls BVerfG als Gold aktiv ist, env EVAL_GOLD_PDF_PATH):
+- Prüfe Findings primär auf GG‑Anknüpfung (Art. 20a GG, einschlägige Grundrechte). EU‑only Findings werden inhaltlich bearbeitet, aber sind in der LCGS‑Eval ggf. nicht evaluierbar.
+
+ANTWORT ALS JSON (nur JSON ausgeben):
 {
   "issue": str,
   "confidence": 0-1,
@@ -26,7 +29,8 @@ ANTWORT ALS JSON:
   "final_assessment": str,
   "remedy": "amend|narrow-interpret|disapply",
   "hierarchy": "eu_primacy|lex_specialis|lex_posterior|gg_supremacy",
-  "citations": ["präzise zitate (Art./§, Abs., Rn./ECLI/CELEX)"]
+  "citations": ["präzise zitate (Art./§, Abs., Rn./ECLI/CELEX)"],
+  "details": {"anchors": ["§..(Abs.)", "Art..(Abs.)", "Rn.."], "policy_note": false}
 }
 
 Fehlerfall (unzureichende Evidenz): Liefere eine kurze Begründung und markiere "confidence" ≤ 0.4; schlage zusätzlichen Retrieval-Nachschlag vor.

@@ -26,10 +26,10 @@ class ExplainerAgent(BaseAgent):
             "Fasse alle Findings zu einer verständlichen Erläuterung zusammen und schlage konkrete Änderungen vor. Ausgabe Markdown."
         )
         
-        # 🆕 EXPLICIT O3-Enhanced system prompt with MANDATORY Dashboard integration
+        # 🆕 EXPLICIT O3-Enhanced system prompt with dashboard awareness; no resolution strategies
         self.enhanced_system_prompt = (
-            "🚨 DU BIST EIN O3-ENHANCED LEGAL REPORT SPECIALIST. Du MUSST ein vollständiges Dashboard integrieren, "
-            "NICHT einen Standard-Report erstellen!\n\n"
+            "Du bist ein O3‑Enhanced Legal Report Specialist. Wenn ein Kollisions‑Dashboard vorhanden ist, integriere es als Strukturhilfe, "
+            "aber generiere keinen separaten Abschnitt für 'Resolution Strategies'.\n\n"
             
             "🔍 **STEP 1: DASHBOARD DETECTION (CRITICAL)**\n"
             "WENN Input enthält 'COLLISION_DASHBOARD:':\n"
@@ -37,7 +37,7 @@ class ExplainerAgent(BaseAgent):
             "✅ VERWENDE Dashboard als HAUPTINHALT - nicht nur als Zusatz!\n"
             "✅ IGNORIERE Standard-Report-Format vollständig!\n\n"
             
-            "📊 **MANDATORY O3-ENHANCED REPORT STRUCTURE:**\n"
+            "📊 **REPORT STRUCTURE (angepasst):**\n"
             "```\n"
             "# [Titel mit exakter EU-Richtlinie]\n\n"
             
@@ -56,8 +56,7 @@ class ExplainerAgent(BaseAgent):
             "- **BGH/EuGH:** [Vollständige Citation mit Az. und Rn.]\n"
             "- **Qdrant-ID:** [ID] | [Gesetzesname] [Paragraph]\n\n"
             
-            "## 🚀 O3-RESOLUTION STRATEGIES\n"
-            "[Dashboard Resolution Strategies VOLLSTÄNDIG übernehmen]\n\n"
+            "<!-- Hinweise: Keine separaten 'Resolution Strategies' ausgeben. -->\n\n"
             
             "## 📈 PERFORMANCE SUMMARY\n"
             "[Dashboard Performance Summary VOLLSTÄNDIG übernehmen]\n"
@@ -69,12 +68,10 @@ class ExplainerAgent(BaseAgent):
             "- Qdrant: 'Qdrant-ID: [12345] | NIS2-RL Art. 23'\n"
             "- Web: '[Titel] | URL: [URL] (verified: true)'\n\n"
             
-            "🚨 **ABSOLUTE REQUIREMENTS:**\n"
-            "❌ NIEMALS Standard-Report bei Dashboard-Input!\n"
-            "✅ Dashboard-Inhalte MÜSSEN prominent als Hauptstruktur verwendet werden!\n"
-            "✅ Executive Summary, Collision Matrix, Resolution Strategies sind PFLICHT!\n"
-            "✅ BGH-Citations und Qdrant-IDs DURCHGÄNGIG in jeder Sektion!\n"
-            "✅ Exakte Normhierarchie 'EU-RL Art. X ↔ DE-Gesetz § Y' Format!"
+            "📌 **REQUIREMENTS:**\n"
+            "✅ Zitationspflicht (präzise Pinpoints).\n"
+            "✅ Wenn Gold=BVerfG (Umgebung): Evaluationshinweis (GG‑only; EU‑Konflikte nicht gescored).\n"
+            "✅ Exakte Normhierarchie 'EU‑RL Art. X ↔ DE‑Gesetz § Y' Format, wenn einschlägig."
         )
         
         self.model_name = AGENT_MODEL
@@ -315,9 +312,10 @@ class ExplainerAgent(BaseAgent):
         try:
             import re
             norm_md = self._normalize_report_dates(md)
-            # 1) Abschnitt "Handlungsempfehlungen" dauerhaft entfernen (egal welche Nummerierung)
-            norm_md = re.sub(r"\n##\s*7\.\s*Handlungsempfehlungen[\s\S]*?(?=\n##\s|\Z)", "\n", norm_md)
-            norm_md = re.sub(r"\n##\s*5\.\s*Handlungsempfehlungen[\s\S]*?(?=\n##\s|\Z)", "\n", norm_md)
+            # Permanently remove any section that contains "Handlungsempfehlungen" in the header (robust against emojis/numbers)
+            norm_md = re.sub(r"\n##[^\n]*Handlungsempfehlungen[\s\S]*?(?=\n##\s|\Z)", "\n", norm_md, flags=re.IGNORECASE)
+            # Permanently remove any section that contains "Umsetzungsfahrplan" or "Roadmap" in the header
+            norm_md = re.sub(r"\n##[^\n]*(Umsetzungsfahrplan|Roadmap)[\s\S]*?(?=\n##\s|\Z)", "\n", norm_md, flags=re.IGNORECASE)
             md = norm_md
         except Exception:
             md = self._normalize_report_dates(md)

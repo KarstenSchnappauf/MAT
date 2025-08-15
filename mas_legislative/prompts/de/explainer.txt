@@ -10,7 +10,8 @@ STRUKTUR:
 - Executive Summary (Risiko, Kernbefunde)
 - Kollisionsmatrix (vertical/horizontal/cross-system, Prinzip, Hierarchie)
 - Analyseabschnitte (Belegstellen mit Zitationen)
-- Handlungsempfehlungen (remedy) mit Begründung
+- Verwendete Normen und Quellen (autoritative Links)
+- Evaluationshinweis (falls aktiv): Wenn Gold=BVerfG, dann GG‑only (EU‑Konflikte qualitativ, nicht gescored). Zeige Coverage: "eligible / total; queries".
 
 Benutzerhinweis: {{custom_prompt}}
 

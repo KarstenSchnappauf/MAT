@@ -270,15 +270,34 @@ def compute_lcgs_from_pred_and_gold_findings(preds_findings: List[Any], gold_fin
     return compute_lcgs_from_findings(preds, golds)
 
 
-def _pred_findings_to_section_checks(preds_findings: List[Any], gold_index: Dict[str, Any] = None) -> List[Dict[str, Any]]:
-    """Convert MAS predictions to simple section check items for content-only gold.
+def _pred_findings_to_section_checks(preds_findings: List[Any], gold_index: Dict[str, Any] = None) -> Dict[str, Any]:
+    """Build query items for content-only gold and provide coverage counters.
 
-    Each item keeps refs/citations/issue text to query FAISS on gold PDF.
-    If a gold_index is provided (BVerfG judgment), we enrich queries with
-    case-law bridge tokens (ECLI, case numbers, Art. 20a GG cues, Rn.).
+    Returns a dict with keys:
+      - items: List[query-items]
+      - eligible_findings: int (in-scope findings that produced queries)
+      - total_findings: int (predictions considered)
+      - total_queries: int (generated queries)
     """
     items: List[Dict[str, Any]] = []
-    seen_queries = set()
+    # Per requirement: no global de-duplication across findings; only within each finding
+    eligible_findings = 0
+    total_findings = 0
+
+    # Detect if the gold is a BVerfG judgment (German Constitutional Court)
+    gold_meta = (gold_index or {}).get("meta", {}) if isinstance(gold_index, dict) else {}
+    ecli = (gold_meta.get("ecli") or "").upper()
+    is_bverfg = "BVERFG" in ecli or "ECLI:DE:BVERFG" in ecli
+
+    # Helper: determine if a finding is purely EU‑law oriented (no GG cues)
+    def _is_pure_eu(refs: List[str], cits: List[str], issue: str) -> bool:
+        txt = " ".join((refs or []) + (cits or []) + [issue or ""]).lower()
+        eu_tokens = ["vo (eu)", "verordnung (eu)", "richtlinie (eu)", "celex", "aeuv", "tfeu", "charta der grundrechte", "cfr"]
+        gg_tokens = ["grundgesetz", " art.", "art.", "gg", "artikel"]
+        has_eu = any(tok in txt for tok in eu_tokens)
+        has_gg = any(tok in txt for tok in gg_tokens)
+        # treat as pure EU if it has EU tokens and lacks GG cues
+        return has_eu and not has_gg
 
     def _bridge_tokens_for_case_law(cits: List[str], refs: List[str], issue: str) -> List[str]:
         bridge: List[str] = []
@@ -314,13 +333,22 @@ def _pred_findings_to_section_checks(preds_findings: List[Any], gold_index: Dict
                 out.append(key)
         return out[:4]
 
+    # Minimum query budget per finding (configurable; default 8, cap 12)
+    min_queries_per_finding = int(os.getenv("MIN_QUERIES_PER_FINDING", "8"))
+    max_queries_per_finding = int(os.getenv("MAX_QUERIES_PER_FINDING", "12"))
+
     for f in preds_findings:
         d = _to_dict(f)
         # Skip gap-only items to avoid noisy queries
         if (d.get("type") or "").lower() == "gap":
             continue
+        total_findings += 1
         refs = _extract_refs(d)
         citations = _extract_citations(d, refs)
+        # If gold is BVerfG and finding is purely EU‑oriented, skip it to avoid false negatives,
+        # because BVerfG reviews only against the German Constitution (GG).
+        if is_bverfg and _is_pure_eu(refs, citations, d.get("issue", "")):
+            continue
         # Extract additional anchors to use as precise query tokens
         anchors: List[str] = []
         details = d.get("details", {}) or {}
@@ -398,7 +426,7 @@ def _pred_findings_to_section_checks(preds_findings: List[Any], gold_index: Dict
             pass
         if key_terms:
             base_tokens.append((key_terms[:2] + bridge)[:3])
-        # Deduplicate token sets and expand to queries
+        # Deduplicate token sets and expand to queries (per finding only)
         query_set: List[str] = []
         for toks in base_tokens:
             q = " ".join(toks).strip()
@@ -407,11 +435,32 @@ def _pred_findings_to_section_checks(preds_findings: List[Any], gold_index: Dict
         # If still too few, add fallbacks
         if not query_set and (refs or citations or anchors):
             query_set = [" ".join((citations or anchors or refs)[:2]).strip()]
+        # Ensure minimum query budget per finding by creating lightweight variants
+        # Prefer adding case-law bridge tokens or generic RN cues to reach the budget
+        while len(query_set) < min_queries_per_finding:
+            variant = None
+            if bridge:
+                # rotate bridge tokens to form slight variations
+                idx = len(query_set) % len(bridge)
+                base = (pin or anchors or refs or key_terms or [issue])
+                base_tok = base[0] if base else ""
+                variant = " ".join([base_tok, bridge[idx]]).strip()
+            else:
+                # fallback generic RN/ECLI hints
+                variant = (query_set[0] + " Rn.") if query_set else (issue + " Rn.")
+            if variant and variant not in query_set:
+                query_set.append(variant)
+            else:
+                break
         # Cap per finding
-        for query in query_set[:10]:
-            if not query or query in seen_queries:
+        if len(query_set) > max_queries_per_finding:
+            query_set = query_set[:max_queries_per_finding]
+        # Count eligibility
+        if query_set:
+            eligible_findings += 1
+        for query in query_set:
+            if not query:
                 continue
-            seen_queries.add(query)
             items.append({
                 "query": query,
                 "refs": refs,
@@ -420,7 +469,7 @@ def _pred_findings_to_section_checks(preds_findings: List[Any], gold_index: Dict
                 "severity": _map_severity(d),
                 "hierarchy": _infer_hierarchy_from_refs(refs, d)
             })
-    return items
+    return {"items": items, "eligible_findings": eligible_findings, "total_findings": total_findings, "total_queries": len(items)}
 
 
 def run_lcgs_evaluation_content_only(preds_findings: List[Any], csv_path: str,
@@ -442,7 +491,8 @@ def run_lcgs_evaluation_content_only(preds_findings: List[Any], csv_path: str,
     gold_idx = load_gold_index(gold_pdf_path)
     _ensure_gold_faiss(gold_idx["text"], gold_pdf_path)
 
-    checks = _pred_findings_to_section_checks(preds_findings, gold_idx)
+    checks_pack = _pred_findings_to_section_checks(preds_findings, gold_idx)
+    checks = checks_pack["items"]
 
     # Anchor-first direct match scoring
     confirmed = 0
@@ -456,33 +506,52 @@ def run_lcgs_evaluation_content_only(preds_findings: List[Any], csv_path: str,
         res_hybrid = _search_gold_sections(q, top_k=12) or []
         res_para = find_matches(gold_idx, q, max_hits=5)
         matched = False
+        # Pinpoint requirement: explicit token in query (ECLI/Rn/§/Art.+Abs.)
+        ql = q.lower()
+        has_pinpoint = bool(re.search(r"ecli:|\brn\.?|rdnr|randnummer|§\s*\d+|art\.?\s*\d+", ql))
         # Accept match if any randnummer/article/paragraph with sufficient score or anchor substring
         for r in res_hybrid:
             ctype = r.get("chunk_type") or (r.get("metadata", {}) or {}).get("chunk_type", "")
             score = float(r.get("normalized_score", r.get("similarity_score", 0.0)) or 0.0)
             content_l = (r.get("content", "").lower())
-            # Accept if:
-            #  - explicit legal section
-            #  - sufficient score (lower if ctype hints a numbered paragraph)
-            #  - substring evidence
-            if (ctype in ("randnummer", "article", "paragraph")) or score >= (0.42 if ctype == "randnummer" else 0.48) or (q and q.lower() in content_l):
+            # Tightened acceptance: require pinpoint AND score threshold; optionally anchor corroboration
+            score_ok = score >= (0.46 if ctype == "randnummer" else 0.52)
+            anchor_hit = bool(q and ql in content_l)
+            if has_pinpoint and score_ok and (ctype in ("randnummer", "article", "paragraph") or anchor_hit):
                 matched = True
                 break
         # Weight paragraph heuristic higher: if it finds a hit with bias tokens, treat as confirmed
-        if not matched and res_para:
+        if not matched and res_para and has_pinpoint:
             matched = True
         if matched:
             confirmed += 1
 
-    # Simple content match score (0–1); raw mirrors the same for transparency
-    lcgs_score = (confirmed / total) if total else 0.0
-    result = {
-        "LCGS": lcgs_score,
-        "LCGS_raw": lcgs_score,
-        "submetrics": {"confirmed": confirmed, "total": total},
-    }
+    # Simple content match score (0–1); when no evaluable items, mark as not-evaluable
+    if total == 0:
+        result = {
+            "LCGS": None,
+            "LCGS_raw": None,
+            "LCGS_note": "N/E (no evaluable items)",
+            "submetrics": {"confirmed": confirmed, "total": total},
+        }
+    else:
+        lcgs_score = (confirmed / total)
+        result = {
+            "LCGS": lcgs_score,
+            "LCGS_raw": lcgs_score,
+            "submetrics": {"confirmed": confirmed, "total": total},
+        }
     # Log minimal meta
     from datetime import datetime
+    # Ensure ECLI present; try to parse from text if missing
+    try:
+        if not gold_idx.get("meta", {}).get("ecli"):
+            m = re.search(r"ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+", gold_idx.get("text", ""))
+            if m:
+                gold_idx.setdefault("meta", {})["ecli"] = m.group(0)
+    except Exception:
+        pass
+
     meta = {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "pdf_path": pdf_path,
@@ -493,8 +562,23 @@ def run_lcgs_evaluation_content_only(preds_findings: List[Any], csv_path: str,
             "preds": len(preds_findings),
             "gold_ecli": gold_idx.get("meta", {}).get("ecli", ""),
             "gold_case": gold_idx.get("meta", {}).get("case_numbers", ""),
+            "eligible_findings": checks_pack.get("eligible_findings", 0),
+            "total_findings": checks_pack.get("total_findings", 0),
+            "total_queries": checks_pack.get("total_queries", 0),
         }
     }
+    # Coverage annotation in note (eligible findings / total; queries)
+    try:
+        elig = checks_pack.get("eligible_findings", 0)
+        totf = checks_pack.get("total_findings", 0)
+        tq = checks_pack.get("total_queries", 0)
+        note = result.get("LCGS_note", "")
+        suffix = f"coverage: eligible={elig}/{totf}; queries={tq}"
+        if (elig < 3) or (tq < 8):
+            suffix = f"low {suffix}"
+        result["LCGS_note"] = (f"{note} | {suffix}" if note else suffix)
+    except Exception:
+        pass
     append_result_to_csv(csv_path, result, meta)
     return result
 
@@ -502,13 +586,16 @@ def run_lcgs_evaluation_content_only(preds_findings: List[Any], csv_path: str,
 def append_result_to_csv(csv_path: str, result: Dict[str, Any], meta: Dict[str, Any]) -> None:
     """Append evaluation result as a new row to csv (create with header if missing)."""
     os.makedirs(os.path.dirname(csv_path), exist_ok=True)
+    # Base fields (stable order)
     flat = {
         "timestamp": meta.get("timestamp"),
         "pdf_path": meta.get("pdf_path"),
         "report_path": meta.get("report_path"),
         "gold_path": meta.get("gold_path"),
-        "LCGS": result.get("LCGS"),
-        "LCGS_raw": result.get("LCGS_raw"),
+        # Write numeric scores or empty when not-evaluable; add note separately
+        "LCGS": ("" if result.get("LCGS") is None else result.get("LCGS")),
+        "LCGS_raw": ("" if result.get("LCGS_raw") is None else result.get("LCGS_raw")),
+        "LCGS_note": result.get("LCGS_note", ""),
         "SCOPE_penalty": result.get("SCOPE_penalty"),
         "HERR_penalty": result.get("HERR_penalty"),
         "RERR_penalty": result.get("RERR_penalty"),
@@ -531,7 +618,17 @@ def append_result_to_csv(csv_path: str, result: Dict[str, Any], meta: Dict[str, 
         flat["config_hash"] = hashlib.sha256(s.encode("utf-8")).hexdigest()[:12]
 
     write_header = not os.path.exists(csv_path) or os.path.getsize(csv_path) == 0
-    fieldnames = list(flat.keys())
+    # Stable header order: base keys first, then sub_*, diag_*, ablation_*, and config_hash if present
+    base_keys = [
+        "timestamp","pdf_path","report_path","gold_path",
+        "LCGS","LCGS_raw","LCGS_note",
+        "SCOPE_penalty","HERR_penalty","RERR_penalty"
+    ]
+    sub_keys = sorted([k for k in flat.keys() if k.startswith("sub_")])
+    diag_keys = sorted([k for k in flat.keys() if k.startswith("diag_")])
+    abl_keys = sorted([k for k in flat.keys() if k.startswith("ablation_")])
+    tail_keys = [k for k in flat.keys() if k not in set(base_keys + sub_keys + diag_keys + abl_keys)]
+    fieldnames = base_keys + sub_keys + diag_keys + abl_keys + tail_keys
     with open(csv_path, "a", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         if write_header:

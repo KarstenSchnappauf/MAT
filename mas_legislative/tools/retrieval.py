@@ -594,6 +594,14 @@ def deep_web_research(query: str, max_results: int = 6) -> List[Dict[str, Any]]:
         if len(results) >= max_results:
             break
 
+    # If still too few results, perform one broad query without site restriction
+    if len(results) < max_results:
+        try:
+            broad_res = search_legal_topic(query, context="Deep web legal research (broad)")
+            results.extend(_pack(broad_res))
+        except Exception:
+            pass
+
     return results[:max_results]
 
 # Additional utility functions for collection management

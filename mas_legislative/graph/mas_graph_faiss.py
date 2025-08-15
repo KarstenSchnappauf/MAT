@@ -970,25 +970,27 @@ def build_faiss_graph():
                 for t in uniq[:20]:
                     lines.append(f"- {t}")
             
-            # Add Gate notes: blocked findings and missing evidence hints
+            # Add Gate notes: blocked findings and missing evidence hints (deduplicated, grouped)
             if blocked_findings:
                 lines.append("\n---\n### Gate-Hinweise (Evidenz)")
-                miss = 0
-                for b in blocked_findings[:5]:
-                    issue = (b.get('issue') or '(ohne Titel)') if isinstance(b, dict) else str(b)
-                    reason = (b.get('reason') or 'unknown') if isinstance(b, dict) else 'unknown'
-                    # Menschlich verständliche Mapping der Gründe
-                    human = {
-                        'missing_citation': 'Es fehlt ein Beleg (Zitat).',
-                        'missing_pinpoint_citation': 'Es fehlt ein präziser Pinpoint (z. B. Randnummer oder Absatz/Satz).',
-                        'case_law_without_ecli': 'Gerichtsentscheidung ohne ECLI – bitte ECLI angeben.',
-                        'mapping_drift_or_unprecise': 'Unpräzise Zuordnung – bitte klare Gegenüberstellung der Normen mit Pinpoint.',
-                        'missing_fields': 'Pflichtfelder fehlen (Schema unvollständig).',
-                    }.get(reason, 'Weitere Präzisierung der Belege erforderlich.')
-                    lines.append(f"- {issue}: {human} (benötigt: ECLI/Rn. für Urteile; §/Art. mit Abs./Satz für Normen)")
-                    miss += 1
-                if len(blocked_findings) > miss:
-                    lines.append(f"- … {len(blocked_findings)-miss} weitere zurückgehaltene Findings")
+                # Aggregate by reason
+                reason_map = {}
+                for b in blocked_findings:
+                    if isinstance(b, dict):
+                        reason = b.get('reason') or 'unknown'
+                    else:
+                        reason = 'unknown'
+                    reason_map[reason] = reason_map.get(reason, 0) + 1
+                human_map = {
+                    'missing_citation': 'Es fehlt ein Beleg (Zitat).',
+                    'missing_pinpoint_citation': 'Es fehlt ein präziser Pinpoint (z. B. Randnummer oder Absatz/Satz).',
+                    'case_law_without_ecli': 'Gerichtsentscheidung ohne ECLI – bitte ECLI angeben.',
+                    'mapping_drift_or_unprecise': 'Unpräzise Zuordnung – bitte klare Gegenüberstellung der Normen mit Pinpoint.',
+                    'missing_fields': 'Pflichtfelder fehlen (Schema unvollständig).',
+                }
+                for reason, count in sorted(reason_map.items(), key=lambda x: -x[1]):
+                    human = human_map.get(reason, 'Weitere Präzisierung der Belege erforderlich.')
+                    lines.append(f"- {human} — {count} Fall(e). (benötigt: ECLI/Rn. für Urteile; §/Art. mit Abs./Satz für Normen)")
             return md + "\n".join(lines)
 
         # Generate collision dashboard if scratchpad available
@@ -1067,13 +1069,21 @@ def build_faiss_graph():
                     # 🆕 Always pass custom_prompt to allow O3-Enhanced activation
                     report_md = explainer.run(combined_input, custom_prompt=custom_prompt)
             
-            # Add FAISS architecture note
+            # Replace technical note with accurate architecture info and explicit evaluation scope when applicable
             if state.get("faiss_available", False):
                 report_md += "\n\n---\n## Technischer Hinweis\n"
-                report_md += "*Diese Analyse verwendete FAISS-basierte semantische Suche für direkten PDF-Inhalt Zugriff, "
-                report_md += "wodurch eine präzisere Dokumentenanalyse ohne Chunk-Iteration ermöglicht wurde.*"
+                report_md += "*Diese Analyse nutzte FAISS-basierte semantische Suche mit intelligentem Chunking (Artikel/Paragraph/Randnummer) "
+                report_md += "und Hybrid-Suche (dense + sparse).*"
+            # Evaluation scope: if a BVerfG gold is active, add visible scope note
+            try:
+                gold_hint = os.getenv("EVAL_GOLD_PDF_PATH", "")
+                if gold_hint and ("BVerfG" in gold_hint or "BVERFG" in gold_hint.upper()):
+                    report_md += "\n\n---\n## Evaluationshinweis\n"
+                    report_md += "*Gold = BVerfG (GG-Only). EU-Konflikte werden qualitativ berichtet, jedoch nicht gegen das Gold gescored.*"
+            except Exception:
+                pass
             
-            # Append blocked findings summary (transparency)
+            # Append blocked findings summary (transparency) and deduplicate reasons
             blocked = blocked_findings
             if blocked:
                 report_md += "\n\n---\n### Validierungs-Notizen (Phase 1)\n"

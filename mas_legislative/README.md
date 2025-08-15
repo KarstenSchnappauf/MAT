@@ -37,6 +37,27 @@ This project is the implementation artifact for a Master Thesis that follows the
   - Experiment: Parsing error rate, proportion of complete findings, Doctrine/Hierarchy‑Accuracy.
   - Abort criterion: Parsing errors < 1%; Doctrine/Hierarchy ≥ 0.7.
 
+- **RL‑04 LCGS‑Scope & Evaluation‑Hardening**
+  - Intervention:
+    - Strict GG scope when the Gold is a BVerfG judgment: EU‑only findings are considered “out of eval scope” (still reported qualitatively).
+    - Minimum per‑finding query budget (≥8–12) for the Gold search; no global de‑duplication across findings to avoid undersampling artifacts.
+    - Pinpoint enforcement in gates/prompts: ECLI/Rn for case‑law or §/Art. with Absatz/Satz for statutes; case‑law without ECLI is blocked in strict mode.
+    - Hybrid Gold retrieval: FAISS dense + sparse (TF‑IDF) fusion with optional cross‑encoder reranking (env‑toggle) and RRF‑style merging.
+    - Tightened acceptance: require (pinpoint token present in query) AND (score threshold met); substring match only as corroborator.
+    - Metric transparency: coverage is reported as “eligible findings / total; queries”, and N/E is emitted for zero evaluable items instead of artificial perfect scores.
+    - Calibration hook: Expected Calibration Error (ECE) + reliability curve available in the two‑set evaluation; design aligned with LRAGE (evidence‑level evaluation, Park et al., 2025) and HyPA‑RAG (hybrid retrieval adaptivity, Kalra et al., 2025); multi‑agent cohesion (Yuan et al., 2024) justifies the system‑level enforcement of pinpoints.
+  - Justification: Content‑only, corpus‑sensitive evaluation avoids scope mismatch artifacts (e.g., EU‑only claims against a GG‑only Gold) and stabilizes evidence coverage. Per‑finding query budgets and stricter acceptance criteria reduce small‑N volatility and reward true pinpoints.
+  - Experiment (KSG vs. BVerfG 2021):
+    - Setup: `EVAL_STRICT=1`; `MIN_QUERIES_PER_FINDING=8` (cap 12); Hybrid Gold on; optional cross‑encoder rerank toggle.
+    - Result: LCGS = 0.8974 (35/39 confirmed) at coverage 5/5 findings; queries = 39; Gold ECLI recognized (`ECLI:DE:BVerfG:2021:rs20210324.1bvr265618`). Prior “1.0 at low coverage” artifacts removed by broadened query budgets and scope filtering.
+  - Implementation notes (for reproducibility):
+    - Scope & coverage: evaluator detects BVerfG Gold via ECLI; EU‑only findings are excluded from scoring; coverage line written to CSV/notes.
+    - Query budget: env `MIN_QUERIES_PER_FINDING` (default 8), `MAX_QUERIES_PER_FINDING` (default 12); de‑dup only within a finding.
+    - Pinpoints: gates/agents must emit ECLI/Rn or §/Art.+Abs./Satz; missing pinpoints are blocked (strict) or enriched where possible; reports list blocked findings with human‑readable reasons.
+    - Hybrid Gold: FAISS dense + TF‑IDF sparse with per‑source score normalization; optional cross‑encoder reranking (`ENABLE_CROSS_ENCODER_RERANK=1`, `CROSS_ENCODER_MODEL=BAAI/bge-reranker-base`).
+    - Acceptance: require pinpoint token in the query and a normalized score threshold (more permissive for `randnummer` chunks; otherwise stricter); substring‑based anchor corroboration is secondary only.
+    - CSV: coverage and diagnostics (`diag_*`) appended; use a fresh header or regenerate to include new fields (eligible/total/queries).
+
 ### Target KPIs (Definition of Done)
 
 - Pinpoint‑Rate ≥ 70% (≥1 authoritative pinpoint per finding)
