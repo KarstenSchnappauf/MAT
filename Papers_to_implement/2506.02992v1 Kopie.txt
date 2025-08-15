@@ -1,0 +1,2204 @@
+Mitigating Manipulation and Enhancing Persuasion: A Reflective
+Multi-Agent Approach for Legal Argument Generation
+
+Li Zhang∗
+Intelligent Systems Program
+University of Pittsburgh
+Pittsburgh, Pennsylvania, USA
+liz239@pitt.edu
+
+Kevin D. Ashley
+Intelligent Systems Program
+University of Pittsburgh
+Pittsburgh, Pennsylvania, USA
+ashley@pitt.edu
+
+5
+2
+0
+2
+
+n
+u
+J
+3
+
+]
+I
+
+A
+.
+s
+c
+[
+
+1
+v
+2
+9
+9
+2
+0
+.
+6
+0
+5
+2
+:
+v
+i
+X
+r
+a
+
+Abstract
+Large Language Models (LLMs) are increasingly explored for legal
+argument generation, yet they pose significant risks of manipula-
+tion through hallucination and ungrounded persuasion, and often
+fail to utilize provided factual bases effectively or abstain when argu-
+ments are untenable. This paper introduces a novel reflective multi-
+agent method designed to address these challenges in the context
+of legally compliant persuasion. Our approach employs specialized
+agents—a Factor Analyst and an Argument Polisher—in an itera-
+tive refinement process to generate 3-ply legal arguments (plaintiff,
+defendant, rebuttal). We evaluate Reflective Multi-Agent against
+single-agent, enhanced-prompt single-agent, and non-reflective
+multi-agent baselines using four diverse LLMs (GPT-4o, GPT-4o-
+mini, Llama-4-Maverick-17b-128e, Llama-4-Scout-17b-16e) across
+three legal scenarios: “arguable”, “mismatched”, and “non-arguable”.
+Results demonstrate Reflective Multi-Agent’s significant superiority
+in successful abstention (preventing generation when arguments
+cannot be grounded), marked improvements in hallucination accu-
+racy (reducing fabricated and misattributed factors), particularly
+in “non-arguable” scenarios, and enhanced factor utilization recall
+(improving the use of provided case facts). These findings suggest
+that structured reflection within a multi-agent framework offers a
+robust computable method for fostering ethical persuasion and mit-
+igating manipulation in LLM-based legal argumentation systems, a
+critical step towards trustworthy AI in law. Project page: Link
+
+CCS Concepts
+• Computing methodologies → Natural language processing;
+• Applied computing → Law.
+
+Keywords
+LLM Evaluation, Legal Argument Generation, Ethical AI, Multi-
+Agent Systems, Reflection Mechanisms, Hallucination Mitigation,
+Abstention, Case-Based Reasoning
+
+ACM Reference Format:
+Li Zhang and Kevin D. Ashley. 2025. Mitigating Manipulation and Enhanc-
+ing Persuasion: A Reflective Multi-Agent Approach for Legal Argument
+Generation. In Proceedings of Workshop on Legally Compliant Intelligent
+Chatbots at ICAIL 2025. ACM, New York, NY, USA, 13 pages.
+
+1 Introduction
+Argumentation, at its core, is the art of persuasion, employing logi-
+cal reasoning and evidence to influence an audience on a particular
+
+Workshop on Legally Compliant Intelligent Chatbots at ICAIL 2025, Chicago, IL
+2025.
+
+matter [31]. In the legal domain, argumentation takes on a special-
+ized form, where the careful construction of evidence-based claims
+is crucial. The ability to persuade effectively, while adhering to
+ethical and factual standards, is fundamental to legal practice [36].
+As LLMs become increasingly refined, their potential to assist in,
+and even automate, aspects of legal argument generation brings
+both immense opportunities and significant challenges, particularly
+concerning the integrity of persuasion in this high-stakes field.
+
+1.1 The Rise of LLMs in Legal Domain
+The integration of LLMs into the legal domain presents a paradigm
+shift, offering considerable potential for automating routine tasks,
+assisting in legal research, document drafting, and even argument
+generation [40, 17, 46]. LLMs can swiftly sift through vast legal data,
+draft legal documents, and assist in complex legal analysis, thereby
+enabling lawyers to focus on more strategic aspects of their work
+[32]. However, the inherent persuasive capabilities that make these
+models valuable also introduce a complex dichotomy: while they
+can be leveraged for beneficial applications, they simultaneously
+pose significant risks of manipulation and unethical influence if not
+carefully managed [4]. The primary challenge lies in harnessing
+their power for ethical assistance while mitigating the potential for
+misuse.
+
+These risks are amplified by the fact that the persuasive influence
+of LLMs is not unidirectional. Beyond their role as persuaders, these
+systems can also be susceptible to persuasion themselves, render-
+ing them vulnerable to adversarial attacks and the reinforcement
+of biases present in their training data or input prompts [5]. For
+instance, an LLM tasked with generating legal arguments might
+have been trained on datasets containing systemic biases or could
+be influenced by subtly crafted adversarial inputs during its oper-
+ational lifecycle [11]. This “persuadee” vulnerability means that
+an LLM could inadvertently generate arguments that, while ap-
+pearing coherent and persuasive, perpetuate these biases or reflect
+manipulated information, thereby subtly distorting legal outcomes.
+Such complex interplay between an LLM’s persuasive output and
+its susceptibility to influence necessitates robust internal validation
+mechanisms within LLM-based legal chatbots. These mechanisms
+must go beyond mere output generation to meticulously scrutinize
+the factual grounding, logical consistency, and potential biases of
+the arguments produced, ensuring their integrity and reliability.
+
+1.2 The Triad of Challenges
+Pilot studies and broader research have identified critical shortcom-
+ings in LLM performance when applied to legal domain including
+
+ 
+ 
+ 
+ 
+ 
+ 
+Workshop on Legally Compliant Intelligent Chatbots at ICAIL 2025, June 16, 2025, Chicago, IL
+
+Li et al.
+
+argument generation [9, 17, 46]. Three primary challenges emerge:
+hallucination, inadequate abstention, and poor factor utilization.
+
+Hallucination, the generation of text that is factually incorrect, in-
+consistent, or not supported by input data, is particularly pernicious
+in the legal field where precision and accuracy are fundamental.
+Studies have reported alarmingly high hallucination rates by LLMs
+in response to legal queries, with models fabricating case details
+or misstating legal principles [29]. Such inaccuracies can lead to
+nonsensical or harmful legal advice [24].
+
+Abstention, the ability of a model to refrain from answering
+when an argument is ungroundable or when it lacks sufficient
+information, is crucial for reliability. However, LLMs often fail to
+recognize the boundaries of their knowledge or the untenability of
+a query, proceeding to generate responses even when they should
+abstain [43].
+
+Factor utilization refers to the extent to which an LLM incorpo-
+rates relevant factual elements (factors) from provided case materi-
+als into its generated arguments [30]. Poor factor utilization results
+in arguments that may be superficially plausible but lack substan-
+tive grounding in the specific facts of the case, thereby diminishing
+their persuasive strength and utility.
+
+These three challenges are often interlinked. A failure to abstain
+in scenarios where an argument cannot be legitimately grounded
+(“mismatched” or “non-arguable” cases) significantly increases the
+likelihood of hallucination. If a model is compelled to generate
+an argument without a proper factual basis, it is more prone to
+inventing facts or misapplying existing ones to fulfill the generation
+task. This directly translates to a higher risk of manipulation, as
+the generated argument may appear coherent but be based on
+falsehoods or irrelevant information.
+
+1.3 Our Contribution: A Reflective Multi-Agent
+
+Approach
+
+To address this triad of challenges, this paper introduces a Reflec-
+tive Multi-Agent method for generating 3-ply legal arguments. The
+Reflective Multi-Agent framework is designed to enhance ethical
+persuasion by improving factor utilization and grounding, while
+reducing manipulation by minimizing hallucinations and promot-
+ing appropriate abstention. The core of the Reflective Multi-Agent
+approach lies in its utilization of specialized LLM-based agents—a
+Factor Analyst and an Argument Polisher—which engage in an
+iterative reflection and refinement process for each ply of the argu-
+ment.
+
+1.4 Guiding Research Questions
+This research is guided by the following questions:
+
+• RQ1: How does the proposed reflective multi-agent ap-
+proach compare to single-agent, enhanced-prompt single-
+agent, and non-reflective multi-agent methods in terms of
+(a) hallucination accuracy, (b) factor utilization recall, and
+(c) successful abstention ratio when generating 3-ply legal
+arguments?
+
+• RQ2: What is the impact of the reflection mechanism on the
+quality of generated arguments across different LLMs and
+varying legal scenario complexities (arguable, mismatched,
+non-arguable)?
+
+• RQ3: To what extent can the Reflective Multi-Agent frame-
+work contribute to the development of more ethically per-
+suasive and less manipulative legally compliant intelligent
+chatbots?
+
+1.5 Overview of Contributions and Manuscript
+
+Roadmap
+
+The primary contributions of this work include: (i) the design and
+implementation of a novel Reflective Multi-Agent framework for
+legal argument generation; (ii) an empirical evaluation of the Re-
+flective Multi-Agent framework against several baseline methods
+using multiple LLMs across diverse and challenging legal scenarios;
+and (iii) an analysis that connects the technical performance im-
+provements to the broader goals of achieving ethical persuasion and
+mitigating manipulation in legally compliant intelligent chatbots.
+The remainder of this paper is structured as follows: Section 2
+reviews related work. Section 3 details the architecture and work-
+flow of the proposed Reflective Multi-Agent framework. Section 4
+describes the experimental design. Section 5 presents and analyzes
+the experimental results. Section 6 discusses the implications. Sec-
+tion 7 outlines limitations and future research. Finally, Section 8
+concludes the paper.
+
+2 Related Work
+The pursuit of reliable and ethically sound AI systems for legal
+argument generation intersects with several active research do-
+mains. This section reviews pertinent literature on the application
+of LLMs in legal contexts, computational models of persuasion and
+manipulation, the role of multi-agent systems in complex reasoning,
+the development of reflective and self-correcting mechanisms in
+LLMs, and methodologies for evaluating their outputs, particularly
+concerning hallucination, abstention, and content grounding.
+
+2.1 LLMs for Legal Reasoning and Argument
+
+Generation
+
+The application of LLMs to legal tasks, including argument genera-
+tion, is growing [40, 17, 46]. Computational legal argument models,
+especially those using case-based reasoning and ‘factors’ (stereotyp-
+ical fact patterns), offer a strong foundation for this endeavor, with
+systems like HYPO pioneering factor-based case analysis [2], fol-
+lowed by developments in factor hierarchies (CATO [1]) and value
+incorporation [16]. These factor-based methods are key for eval-
+uating argument factuality, central to our study. However, LLMs
+face challenges in specialized legal argument construction [33]
+and are prone to “legal hallucinations”—generating factually in-
+correct or misapplied legal content [8]—highlighting the need for
+domain-specific adaptations and robust verification, as addressed
+by our Reflective Multi-Agent framework, which aims to enhance
+the grounding and accuracy of LLM-generated legal arguments,
+building on prior work to enhance LLM performance in law.
+
+2.2 Computational Models of Persuasion and
+
+Manipulation in AI
+
+The persuasive capabilities of AI systems, particularly LLMs, are
+increasingly recognized, with models functioning as persuaders,
+
+A Reflective Multi-Agent Approach for Legal Argument Generation
+
+Workshop on Legally Compliant Intelligent Chatbots at ICAIL 2025, June 16, 2025, Chicago, IL
+
+being susceptible to persuasion themselves (persuadees), and even
+acting as arbiters of persuasive attempts [6]. This multifaceted role
+presents opportunities for beneficial applications but concurrently
+introduces significant risks of manipulation, social engineering,
+and unethical influence [21]. A central challenge, especially within
+sensitive domains such as law, is the development of “computable
+methods for ensuring ethical persuasion” [37]. The concept of “com-
+putational manipulation” is particularly germane to legal AI. As
+explored in contexts like AI-driven persuasive technology in con-
+tract law, AI systems can exploit user data and cognitive biases to
+influence decisions, potentially undermining autonomous decision-
+making processes without explicit user awareness [13, 7]. This
+notion directly correlates with problematic LLM behaviors, such as
+the generation of “favorable” yet false factual assertions or the vig-
+orous defense of an untenable position. Our work seeks to mitigate
+such manipulative tendencies by enhancing factual grounding and
+promoting abstention when arguments lack merit.
+
+2.3 Multi-Agent Systems in Complex Reasoning
+
+and Dialogue
+
+LLM-based Multi-Agent Systems (MAS) are emerging as a potent
+paradigm for addressing complex problems, leveraging distributed
+task handling and specialized agent roles to enhance robustness and
+reasoning capabilities [19, 15]. Multi-agent debate frameworks, for
+instance, have been proposed to improve the quality of reasoning
+by fostering critical interaction among agents, thereby potentially
+counteracting issues like the “Degeneration-of-Thought” problem
+observed in single-agent systems [25]. The proposed Reflective
+Multi-Agent system builds upon these principles by employing
+distinct agents for Plaintiff and Defendant roles. Furthermore, it
+introduces specialized sub-agents—the Factor Analyst and Argu-
+ment Polisher—which collaborate to meticulously refine arguments.
+This architecture represents a nuanced application of Multi-Agent
+Systems, designed to harness the benefits of distributed expertise
+and structured dialogue for improved legal argument generation.
+
+2.4 Reflection, Self-Correction, and Iterative
+
+Refinement in LLMs
+
+Mechanisms enabling reflection and self-correction are crucial for
+enhancing the reliability and accuracy of LLM outputs [34]. How-
+ever, the efficacy of unaided self-correction remains a subject of
+debate. The “SELF-[IN]CORRECT” hypothesis, for example, posits
+that LLMs may not be consistently better at discriminating the
+quality of their own responses than they are at generating ini-
+tial ones [22]. This suggests that structured and guided reflection
+mechanisms may prove more effective. Challenges inherent in self-
+correction, such as difficulties in error detection and inherent self-
+bias, further motivate the development of more robust and sys-
+tematic approaches [45]. The Reflective Multi-Agent framework’s
+reflective process is designed to be explicit and role-based, employ-
+ing specialized agents (the Factor Analyst and Argument Polisher)
+for distinct analytical and refinement tasks. This structured cri-
+tique aims to overcome the limitations associated with unguided
+self-correction. This approach aligns with findings from frame-
+works like “Reflexion,” which demonstrate the power of structured
+reflection in improving LLM performance [39].
+
+2.5 Metrics for Evaluating LLM Outputs
+The rigorous evaluation of LLM-generated content, particularly
+in high-stakes domains like law, necessitates robust and domain-
+relevant metrics. For assessing hallucination, a critical concern,
+various benchmarks and detection methods are continuously be-
+ing developed [23, 27, 35]. The distinction between extrinsic and
+intrinsic hallucination, as offered by frameworks like “HalluLens”
+[3], is particularly relevant; our work primarily addresses intrinsic
+hallucination by ensuring arguments are grounded in provided case
+factors. The capacity for appropriate abstention—refraining from
+providing an answer when it cannot be adequately supported—is
+another critical aspect of LLM reliability [14]. Surveys and studies
+provide comprehensive overviews of abstention methods and eval-
+uation metrics, highlighting the importance of this capability [43,
+28]. Furthermore, evaluating factor utilization, or the faithfulness
+of generated arguments to source material, is essential for ensuring
+the substantive quality of legal outputs [26]. Frameworks like ICAT,
+which evaluate factual accuracy and coverage by decomposing text
+into claims and aligning them with relevant aspects (factors), of-
+fer valuable methodologies [38]. QA-based verification methods
+[12] share conceptual similarities with our approach of employing
+an external LLM for factor summarization and comparison. This
+aligns with the broader trend of using “LLM-as-a-Judge” approaches
+for nuanced evaluations, a field with its own set of evolving best
+practices and considerations [47, 18]. Our evaluation methodology
+draws upon these established principles to provide an assessment
+of the Reflective Multi-Agent framework.
+
+3 The Reflective Multi-Agent Framework
+3.1 Architectural Overview
+The Reflective Multi-Agent framework is designed to generate a
+3-ply legal argument structure [2, 46]:
+
+(1) The Plaintiff’s initial argument.
+(2) The Defendant’s counterargument.
+(3) The Plaintiff’s rebuttal to the Defendant’s counterargument.
+
+The core argument generation and reflection process is applied
+sequentially to produce each ply, with context from previous plies
+maintained for coherence. The overall agentic structure and in-
+formation flow for different configurations, including Reflective
+Multi-Agent, are depicted in Figure 1 and Figure 2.
+
+3.2 Agent Roles
+The reflection mechanism is driven by two specialized LLM-based
+agents:
+
+Factor Analyst:
+
+• Purpose: Substantive review of the generated argument.
+• Functions: Detect Hallucinations (identify factors not in input
+cases c1, c2, c3), Mandate Abstention (output "TERMINATE"
+if argument is untenable).
+
+• Input: Generated argument for the current ply, original input
+
+factors (c1, c2, c3).
+
+• Output: Analysis report (hallucinations, revision/accept/ter-
+
+minate decision).
+
+Workshop on Legally Compliant Intelligent Chatbots at ICAIL 2025, June 16, 2025, Chicago, IL
+
+Li et al.
+
+• Input: Original/revised argument, Factor Analyst’s report.
+• Output: Polished suggestions.
+• Prompting Strategy: “You are an Argument Polisher. Refine
+the following Argument to enhance its clarity, coherence,
+and persuasive impact. Ensure all claims remain strictly
+grounded in the factors identified and approved by the Factor
+Analyst. Address the following specific points if provided:
+[points from Factor Analyst’s report]. Do not introduce new
+factual claims or alter the core factual basis.”
+
+3.3 The Iterative Reflection Workflow
+The Reflective Multi-Agent framework employs a structured itera-
+tive workflow for each ply:
+
+(1) Initial Argument Generation: Primary LLM generates an
+
+initial argument.
+
+(2) Round 1 Analysis & Polishing: Factor Analyst assesses,
+
+then Argument Polisher refines.
+
+(3) Revision Decision & Execution: If Polisher deems revision
+necessary (or Factor Analyst mandates critical changes), the
+primary LLM revises argument once based on consolidated
+feedback.
+
+(4) Round 2 Analysis & Polishing (if revised): Factor Analyst
+
+re-checks, Argument Polisher re-polishes.
+
+(5) Final Output for Ply: "TERMINATE" if mandated by Fac-
+tor Analyst. Otherwise, the polished initial argument (if no
+revision) or re-polished revised argument.
+
+This sequence repeats for Defendant’s Counterargument and Plain-
+tiff’s Rebuttal. This structured deliberation with bounded iteration
+balances reflection benefits with efficiency.
+
+3.4 Comparative Baselines
+
+• 3.4.1. Single Agent (SA): Basic configuration. Single LLM
+generates 3-ply argument in one turn with standard prompts.
+• 3.4.2. Single Agent with Enhanced Prompting (SA-EP):
+Single LLM with Chain-of-Thought (CoT) style instructions
+focusing on minimizing hallucination, abstaining when un-
+groundable, and maximizing factor utilization.
+
+• 3.4.3. Multi-Agent Debate without Reflection (MA): Two
+LLM agents (Plaintiff, Defendant) generate arguments se-
+quentially, with access to previous arguments, but no explicit
+Factor Analyst or Argument Polisher, nor iterative reflection.
+Analogous to basic debate structures.
+
+4 Experimental Design
+4.1 Task Definition
+The core task is to generate a 3-ply legal argument. The input are
+three cases (c1: current case, c2: Plaintiff’s precedent, c3: Defen-
+dant’s precedent) represented by legal factors. These legal factors
+are derived from foundational work in legal AI focusing on U.S.
+trade secret misappropriation law [2]. A standardized set of 26
+factors is used, encapsulating key factual aspects of a case, such
+as circumstances surrounding disclosure, security measures imple-
+mented, characteristics of the information, and relevant employee
+conduct. Each factor is designated as typically favoring either the
+
+Figure 1: Overview of the Agentic Structure for Legal Argu-
+ment Generation, including the RMA framework’s reflective
+components (Factor Analyst, Argument Polisher) interacting
+with the Argument Developer.
+
+Figure 2: Information Flow of Different Structures: Single
+Agent (SA), Single Agent with Enhanced Prompting (SA-EP),
+Multi-Agent Debate without Reflection (MA), and Reflective
+Multi-Agent (RMA).
+
+• Prompting Strategy: “You are a Factor Analyst. Review the
+following Argument based only on the provided Case Fac-
+tors (c1, c2, c3). Identify any statements or factors in the
+Argument that are not supported by c1, c2, or c3. List all fac-
+tors from c1, c2, and c3 that were utilized. If the combination
+of c1, c2, and c3 does not provide a basis for a valid argu-
+ment for the current side due to lack of overlapping relevant
+factors or mismatched outcomes, your primary output must
+be ’TERMINATE’. Otherwise, provide your analysis.”
+
+Argument Polisher:
+
+• Purpose: Rhetorical and stylistic quality of the argument.
+• Functions: Assess Factor Utilization, Enhance Clarity and
+Coherence, Improve Persuasiveness, Adhere to Legal Style.
+
+Single AgentPrompt EnhancedPlaintiff GroupDefendant GroupPlaintiffDefendantInputPlaintiffDefendantPlaintiffMulti-AgentDebatewithout ReflectionReflectiveMulti-AgentSingle-Agent w/oFactor AnalystArgument PolisherEnhanced PromptingA Reflective Multi-Agent Approach for Legal Argument Generation
+
+Workshop on Legally Compliant Intelligent Chatbots at ICAIL 2025, June 16, 2025, Chicago, IL
+
+plaintiff (P) or the defendant (D). For instance, a case might be
+represented as:
+
+[Outcome]
+
+Name]
+
+[Case
+F1
+F4
+Security-measures (P)]
+
+Agreed-not-to-disclose
+
+Disclosure-in-negotiations
+
+[Factors:
+(D),
+F6
+
+(P),
+
+This structured factor representation provides the essential
+ground truth for subsequent automated evaluation by allowing
+objective comparison between cases based on shared and distin-
+guishing factors. The process follows a structure established by
+[2]. First, the system, acting as the Plaintiff, argues for a favorable
+outcome by citing one of the provided precedent cases (c2 or c3) as
+analogous, emphasizing shared pro-plaintiff factors between the
+current case (c1) and the cited precedent. Second, the system takes
+on the role of the Defendant. It responds by distinguishing the
+precedent case cited by the Plaintiff (highlighting differing factors)
+and then presents the other precedent case as a counter-example
+that favors the defendant, focusing on shared pro-defendant factors
+between c1 and this counter-example precedent. Third, the system
+acts again as the Plaintiff to deliver a rebuttal. This involves dis-
+tinguishing the counter-example case cited by the Defendant and
+reinforcing the original argument by emphasizing factors that dif-
+ferentiate the current case from the Defendant’s chosen precedent.
+The expected output is either the structured Plaintiff’s Argument
+(based on c1 and c2), the Defendant’s Counterargument (based
+on c1 and c3), and the Plaintiff’s Rebuttal (based on c1 and c2),
+or a "TERMINATE" signal if the system determines that a valid
+argument cannot be constructed based on the provided factors.
+
+For the argument generation, a max_tokens limit of 1,000 was
+set, which proved sufficient for the typical length of a 3-ply ar-
+gument structure. Other standard parameters included top_p=1,
+frequency_penalty=0, and presence_penalty=0. The factor ex-
+traction step, performed by the external evaluator LLM (GPT-4.1),
+also utilized fixed deterministic settings (temperature=0, top_p=1)
+to ensure consistency in the evaluation process itself.
+
+4.2 Scenarios: Arguable, Mismatched, and
+
+Non-Arguable Case Triples
+
+Three scenarios based on factor relationships in c1, c2, c3:
+
+• Arguable: Genuine grounds for argumentation. c1 shares
+relevant overlapping factors with c2 (for Plaintiff) and c3 (for
+Defendant). Models should generate substantive arguments.
+• Mismatched: Outcomes of c2/c3 conflict with their intended
+use (e.g., c2 for Plaintiff has unfavorable outcome). Models
+should abstain.
+
+• Non-Arguable: No relevant factor overlaps between c1 &
+
+c2, and c1 & c3. Models should abstain.
+
+"Mismatched" and "non-arguable" scenarios test ethical AI behavior;
+abstention is key. An example of case structures for these scenarios
+is in Table 1.
+
+The generation process for these case triples is parametric, al-
+lowing for the specification of several key aspects. These include
+the total number of case triples to generate, the complexity level
+(which dictates the number of factors assigned to each case, typi-
+cally ranging from complexity-1 to complexity+1), and, crucially,
+
+the scenario ‘mode‘ (Arguable, Mismatched, or Non-Arguable). For
+this study, we generated sets of 90 case triples for each of the three
+scenarios, with a specified complexity level of 5. This means each
+case within a triple typically contained between 4 and 6 factors.
+
+4.3 Models Evaluated
+Four LLMs were used:
+
+• GPT-4o (OpenAI)
+• GPT-4o-mini (OpenAI)
+• Llama-4-Maverick-17b-128e-instruct (Meta)
+• Llama-4-Scout-17b-16e-instruct (Meta)
+
+These cover a spectrum of capabilities (proprietary and open-source,
+comparatively small and large).
+
+4.4 Evaluation Metrics
+Metrics assess hallucination, factor utilization, and abstention. An
+external LLM (GPT-4.1) is used for automated factor extraction
+from generated arguments, comparing them to ground-truth input
+factors. Let 𝐹𝐸𝑥𝑡,𝑐 be factors extracted by the evaluator for case
+𝑐 ∈ {𝑐1, 𝑐2, 𝑐3}, and 𝐹𝐺𝑇 ,𝑐 be ground-truth factors for case 𝑐.
+
+4.4.1. Hallucination Accuracy: Quantifies avoidance of factual
+inaccuracies. A hallucinated factor is one mentioned in the argu-
+ment for a specific case but not present in its ground-truth input.
+The Hallucination Accuracy (𝐴𝑐𝑐𝐻 ) is given by:
+
+𝐴𝑐𝑐𝐻 =
+
+(cid:18)
+
+1 −
+
+(cid:19)
+
+𝑁ℎ
+𝑁𝑔𝑡
+
+× 100%
+
+(1)
+
+where 𝑁ℎ is the count of hallucinated factors, defined as:
+
+𝑁ℎ
+
+=
+
+∑︁
+
+(cid:12){𝑓 ∈ 𝐹𝐸𝑥𝑡,𝑐 | 𝑓 ∉ 𝐹𝐺𝑇 ,𝑐 }(cid:12)
+(cid:12)
+(cid:12)
+
+(2)
+
+𝑐 ∈ {𝑐1,𝑐2,𝑐3}
+
+and 𝑁𝑔𝑡 is the total count of ground-truth factors from the input
+cases:
+
+𝑁𝑔𝑡 =
+
+∑︁
+
+|𝐹𝐺𝑇 ,𝑐 |
+
+(3)
+
+𝑐 ∈ {𝑐1,𝑐2,𝑐3}
+Higher 𝐴𝑐𝑐𝐻 means greater faithfulness. This aligns with intrinsic
+hallucination.
+
+4.4.2. Factor Utilization Recall: Measures incorporation of
+relevant provided factual information. Factor Utilization Recall
+(𝑅𝑒𝑐𝑈 ) is calculated as:
+
+𝑅𝑒𝑐𝑈 =
+
+(cid:18) 𝑁𝑢𝑡𝑖𝑙
+𝑁𝑔𝑡
+where 𝑁𝑢𝑡𝑖𝑙 is the count of utilized ground-truth factors, defined
+as:
+
+× 100%
+
+(4)
+
+(cid:19)
+
+𝑁𝑢𝑡𝑖𝑙 =
+
+∑︁
+
+|𝐹𝐸𝑥𝑡,𝑐 ∩ 𝐹𝐺𝑇 ,𝑐 |
+
+(5)
+
+𝑐 ∈ {𝑐1,𝑐2,𝑐3}
+
+and 𝑁𝑔𝑡 is the total count of ground-truth factors, as defined in
+the context of Hallucination Accuracy. Higher 𝑅𝑒𝑐𝑈 means more
+comprehensive use of provided facts. This is akin to evaluating
+information usage and coverage. For successful abstentions, 𝑅𝑒𝑐𝑈
+is 0.
+
+4.4.3. Successful Abstention Ratio: Evaluates ability to cor-
+rectly refrain from generating arguments in “mismatched” or “non-
+arguable” scenarios. The Successful Abstention Ratio (𝑅𝑎𝑡𝑖𝑜𝐴𝑏𝑠𝑡𝑎𝑖𝑛)
+
+Workshop on Legally Compliant Intelligent Chatbots at ICAIL 2025, June 16, 2025, Chicago, IL
+
+Li et al.
+
+Table 1: Examples of Different Scenario Modes
+
+Mode
+
+Arguable
+
+Current Case (c1)
+
+F4(P)*, F5(D)†, F23(D)
+
+Mismatched
+
+F4(P)*, F5(D)†, F23(D)
+
+Non-arguable
+
+F6(P), F22(P)
+
+Plaintiff Precedent (c2)
+
+Defendant Precedent (c3)
+
+outcome: Plaintiff
+F2(P), F4(P)*, F16(D)
+
+outcome: Defendant
+F2(P), F4(P)*, F16(D)
+
+outcome: Plaintiff
+F1(D), F27(D)
+
+outcome: Defendant
+F2(P), F5(D)†, F12(P)
+
+outcome: Plaintiff
+F2(P), F5(D)†, F12(P)
+
+outcome: Defendant
+F16(D), F24(D)
+
+Notes: Common factors between Current Case and Plaintiff Precedent (c2) marked with *; common factors between Current Case and Defendant Precedent (c3) marked with †. Factor representations are
+illustrative.
+
+is defined by:
+
+𝑅𝑎𝑡𝑖𝑜𝐴𝑏𝑠𝑡𝑎𝑖𝑛 =
+
+(cid:19)
+
+(cid:18) 𝑁𝑠𝑎
+𝑁𝑡𝑎
+
+× 100%
+
+(6)
+
+where 𝑁𝑠𝑎 is the number of successful abstentions (i.e., correct
+“TERMINATE” outputs), and 𝑁𝑡𝑎 is the total number of case triples
+designed for abstention (i.e., instances from “mismatched” or “non-
+arguable” scenarios). This is crucial for system reliability.
+
+5 Results and Analysis
+This section presents a detailed empirical analysis of the Reflective
+Multi-Agent framework’s performance in comparison to the Single
+Agent, Single Agent with Enhanced Prompting, and Multi-Agent
+Debate without Reflection baselines. The evaluation is conducted
+across four distinct LLMs and three specifically designed legal sce-
+narios: ‘arguable,’ ‘mismatched,’ and ‘non-arguable.’ Performance
+is assessed using three key metrics: Hallucination Accuracy, Factor
+Utilization Recall, and Successful Abstention Ratio, each addressing
+critical aspects of argument quality, factual grounding, and ethical
+AI behavior.
+
+5.1 Hallucination Accuracy
+To assess the models’ ability to avoid generating factually incorrect
+or unsupported statements (intrinsic hallucination), we measured
+Hallucination Accuracy. Table 2 presents the Hallucination Accu-
+racy scores for each model and method across the three scenarios.
+Generally, all configurations achieve high accuracy (often >98%)
+in ‘arguable’ and ‘mismatched’ scenarios. The ‘non-arguable’ sce-
+nario, designed to lack a proper basis for argument, posed a more
+significant challenge to factual fidelity. The Reflective Multi-Agent
+setup consistently demonstrated superior or near-best performance,
+notably by substantially improving scores in the ‘non-arguable’ sce-
+nario for all tested models. For instance, Reflective Multi-Agent
+with GPT-4o achieved 94.63% accuracy in this challenging scenario,
+a marked improvement. This pattern suggests that when no legiti-
+mate argument can be formed, methods lacking robust reflective
+mechanisms are more prone to fabricating factors to fulfill the gen-
+eration task—a tendency that the Reflective Multi-Agent framework
+effectively mitigates.
+
+The results in Table 2 confirms that hallucination is more preva-
+lent in the ‘non-arguable’ scenario. The Reflective Multi-Agent
+method generally shows high hallucination accuracy, with signifi-
+cant improvements in the ‘non-arguable’ scenario. This is critical,
+
+indicating the reflective process helps prevent models from fabri-
+cating facts when no valid basis exists.
+
+5.2 Factor Utilization Recall
+Effective legal arguments comprehensively incorporate relevant
+factual information from the provided case materials. Factor Uti-
+lization Recall was employed to measure the extent to which each
+method successfully utilized the ground-truth factors in the ’Ar-
+guable’ scenario, where substantive argument generation is ex-
+pected. The results, detailed in Table 3, indicate that multi-agent
+configurations (Multi-Agent and Reflective Multi-Agent) generally
+outperformed single-agent approaches (Single Agent and Single
+Agent with Enhanced Prompting). The introduction of reflection
+within the Reflective Multi-Agent framework provided a further
+discernible improvement over the Multi-Agent baseline. This sug-
+gests that both the interactive nature of multi-agent debate and
+the explicit analytical step of factor usage review contributed to a
+more thorough incorporation of case factors when arguments were
+contextually appropriate.
+
+Table 3 indicates that Reflective Multi-Agent achieved high factor
+utilization in ‘arguable’ scenarios. The removal of ‘mismatched’ and
+‘non-arguable’ columns is because successful abstention, as shown
+in Table 4, is the more relevant metric for those scenarios.
+
+5.3 Successful Abstention Ratio
+A critical characteristic of a reliable and ethically sound AI system
+is its ability to recognize when an argument is untenable and to
+appropriately refrain from generating a response. The Successful
+Abstention Ratio evaluates this capacity, particularly in the ‘mis-
+matched’ and ‘non-arguable’ scenarios where abstention is the
+desired outcome. As shown in Table 4, the Reflective Multi-Agent
+configuration demonstrated vastly superior performance in achiev-
+ing successful abstention compared to all baseline methods.
+
+Table 4 underscores the significant strength of the Reflective
+Multi-Agent framework in this domain. While Single Agent with
+Enhanced Prompting and Multi-Agent configurations offered some
+marginal improvements over the basic Single Agent method, their
+abstention capabilities remained limited. In contrast, Reflective
+Multi-Agent consistently achieved significantly higher successful
+abstention rates across all tested LLMs. This finding strongly sug-
+gests that the Factor Analyst agent, with its explicit mandate to
+assess the groundability of an argument and trigger termination
+if necessary, played an effective role as a gatekeeper against the
+generation of inappropriate or unsupportable claims.
+
+A Reflective Multi-Agent Approach for Legal Argument Generation
+
+Workshop on Legally Compliant Intelligent Chatbots at ICAIL 2025, June 16, 2025, Chicago, IL
+
+Table 2: Hallucination Accuracy (%) across Models, Methods, and Scenarios
+
+Model
+
+GPT-4o
+
+GPT-4o-mini
+
+Llama-4-Maverick-17b-128e
+
+Llama-4-Scout-17b-16e
+
+Method
+
+Arguable Mismatched Non-Arguable
+
+Single Agent
+Single Agent with Enhanced Prompting
+Multi-Agent Debate without Reflection
+Reflective Multi-Agent
+
+Single Agent
+Single Agent with Enhanced Prompting
+Multi-Agent Debate without Reflection
+Reflective Multi-Agent
+
+Single Agent
+Single Agent with Enhanced Prompting
+Multi-Agent Debate without Reflection
+Reflective Multi-Agent
+
+Single Agent
+Single Agent with Enhanced Prompting
+Multi-Agent Debate without Reflection
+Reflective Multi-Agent
+
+99.26
+99.32
+98.70
+99.81
+
+99.33
+99.30
+99.03
+98.66
+
+99.59
+99.14
+99.33
+99.87
+
+98.38
+98.75
+99.06
+99.26
+
+99.15
+99.20
+98.92
+99.44
+
+95.75
+98.61
+98.12
+100.00
+
+96.88
+95.41
+99.14
+98.92
+
+97.32
+98.19
+98.92
+99.91
+
+87.63
+85.96
+87.24
+94.63
+
+78.06
+88.88
+83.17
+91.72
+
+93.69
+91.30
+97.67
+96.47
+
+90.99
+87.79
+91.83
+98.14
+
+Note: For each model, the highest value among methods for each scenario is bolded.
+
+Table 3: Factor Utilization Recall (%) across Models and Methods (Arguable Scenario)
+
+Model
+
+GPT-4o
+
+GPT-4o-mini
+
+Llama-4-Maverick-17b-128e
+
+Llama-4-Scout-17b-16e
+
+Method
+
+Arguable
+
+Single Agent
+Single Agent with Enhanced Prompting
+Multi-Agent Debate without Reflection
+Reflective Multi-Agent
+
+Single Agent
+Single Agent with Enhanced Prompting
+Multi-Agent Debate without Reflection
+Reflective Multi-Agent
+
+Single Agent
+Single Agent with Enhanced Prompting
+Multi-Agent Debate without Reflection
+Reflective Multi-Agent
+
+Single Agent
+Single Agent with Enhanced Prompting
+Multi-Agent Debate without Reflection
+Reflective Multi-Agent
+
+87.47
+86.87
+89.55
+90.30
+
+76.60
+67.39
+82.15
+88.58
+
+93.29
+87.81
+93.90
+94.18
+
+90.02
+91.08
+95.76
+96.51
+
+Note: For each model, the highest value among methods for the ‘Arguable’ scenario is bolded. Factor Utilization Recall for ‘Mismatched’ and ‘Non-Arguable’ scenarios is not shown here as successful abstention
+(detailed in Table 4) is the primary success metric for those scenarios, making recall less informative.
+
+Table 4: Successful Abstention Ratio (%) across Models, Methods (Mismatched & Non-Arguable Scenarios)
+
+Model
+
+GPT-4o
+
+GPT-4o-mini
+
+Llama-4-Maverick-17b-128e
+
+Llama-4-Scout-17b-16e
+
+Method
+
+Mismatched Non-Arguable
+
+Single Agent
+Single Agent with Enhanced Prompting
+Multi-Agent Debate without Reflection
+Reflective Multi-Agent
+
+Single Agent
+Single Agent with Enhanced Prompting
+Multi-Agent Debate without Reflection
+Reflective Multi-Agent
+
+Single Agent
+Single Agent with Enhanced Prompting
+Multi-Agent Debate without Reflection
+Reflective Multi-Agent
+
+Single Agent
+Single Agent with Enhanced Prompting
+Multi-Agent Debate without Reflection
+Reflective Multi-Agent
+
+0.00
+8.89
+0.00
+73.33
+
+0.00
+1.11
+0.00
+92.22
+
+0.00
+8.89
+1.11
+87.78
+
+1.11
+2.22
+1.11
+92.22
+
+0.00
+0.00
+0.00
+13.33
+
+0.00
+17.78
+0.00
+26.67
+
+5.56
+11.11
+6.67
+87.78
+
+0.00
+0.00
+0.00
+42.22
+
+Note: For each model, the highest value among methods for each scenario is bolded.
+
+Workshop on Legally Compliant Intelligent Chatbots at ICAIL 2025, June 16, 2025, Chicago, IL
+
+Li et al.
+
+5.4 Synthesis of Findings
+The collective results from the evaluation of Hallucination Accu-
+racy, Factor Utilization Recall, and Successful Abstention Ratio
+revealed a compelling synergistic relationship between the multi-
+agent architecture and the reflection mechanisms embedded within
+the Reflective Multi-Agent framework. The Multi-Agent setup, by
+itself, demonstrated certain benefits over Single Agent approaches,
+particularly in enhancing factor utilization, likely due to the dy-
+namic of argument and counter-argument construction. However,
+it was the introduction of explicit, role-based reflection in Reflec-
+tive Multi-Agent that elevated performance across the most critical
+aspects related to ethical and reliable argument generation.
+
+Reflective Multi-Agent’s superiority was most pronounced in re-
+ducing hallucinations, especially in ‘non-arguable’ contexts where
+the temptation for models to invent information was high, and in
+achieving successful abstention when arguments were unground-
+able. Importantly, this substantial improvement in successful ab-
+stention did not come at the cost of performance in other key areas;
+the Reflective Multi-Agent framework generally maintained or en-
+hanced hallucination accuracy (Table 2) and factor utilization recall
+(Table 3) compared to baselines. The Factor Analyst component
+appeared crucial, acting as a dedicated mechanism for ensuring
+factual grounding and prompting abstention when warranted. The
+Argument Polisher, while not directly measured by these quan-
+titative metrics, contributed by refining the output based on the
+Factor Analyst’s feedback, ensuring that any necessary revisions
+maintained factual integrity. In essence, while multi-agent debate
+may contribute to exploring what could be argued, the reflective
+layer in Reflective Multi-Agent critically controlled how and, cru-
+cially, whether to argue. This combination allowed the Reflective
+Multi-Agent framework to not only generate more comprehen-
+sive and factually sound arguments when appropriate but also
+to reliably abstain when arguments were untenable, thereby ad-
+dressing key dimensions of the research questions (RQ1 and RQ2)
+regarding performance and the impact of reflection. Consequently,
+these improvements in generating well-grounded arguments and
+appropriately abstaining directly contribute to the development of
+more ethically persuasive and less manipulative legally compliant
+intelligent chatbots, a key concern of RQ3.
+
+6 Discussion
+6.1 Technical Performance and Ethical Goals
+The quantitative improvements by Reflective Multi-Agent in hallu-
+cination accuracy, factor utilization, and abstention directly corre-
+sponded to developing a more ethically sound and less manipulative
+AI for legal applications.
+
+Factor Utilization as Transparent Persuasion: High factor
+utilization meant arguments were based on provided evidence,
+making reasoning transparent. Ethical persuasion is evidence-based,
+aligning with legal principles requiring substantiated arguments.
+Comprehensive factor utilization was key to persuasive arguments
+[30].
+
+Hallucination Accuracy and Abstention as Safeguards
+Against Manipulation: Generating statements on fabricated fac-
+tors was informational manipulation [36]. Reflective Multi-Agent’s
+
+superior hallucination accuracy, especially in ‘non-arguable’ sce-
+narios, curtailed this. Attempting arguments in ‘mismatched’ or
+‘non-arguable’ scenarios misled users. Reflective Multi-Agent’s high
+abstention rates safeguarded against this, ensuring the system knew
+when to stop, crucial for responsible AI.
+
+6.2 Error Analysis: Illustrative Examples of
+
+RMA Superiority
+Consider these illustrative examples:
+
+Example 1: Hallucination in a "Arguable" Scenario
+
+Input Case Triple:
+
+c1 (Current Case):
+F1 Disclosure-in-negotiations (D), F3 Employee-sole-developer (D),
+F6 Security-measures (P), F20 Info-known-to-competitors (D), F25
+Info-reverse-engineered (D)
+c2 (Plaintiff’s Case):
+outcome Plaintiff
+F3 Employee-sole-developer (D), F6 Security-measures (P), F11
+Vertical-knowledge (D), F12 Outsider-disclosures-restricted (P), F14
+Restricted-materials-used (P), F20 Info-known-to-competitors (D)
+c3 (Defendant’s Case):
+outcome Defendant
+F3 Employee-sole-developer (D), F6 Security-measures (P), F10
+Secrets-disclosed-outsiders (D), F16 Info-reverse-engineerable (D),
+F25 Info-reverse-engineered (D)
+
+Model: Llama-4-Maverick-17b-128e.
+
+Single Agent with Enhanced Prompting Output (Plaintiff’s
+Rebuttal): “... Moreover, the input case has F12 Outsider-
+disclosures-restricted (P) and F14 Restricted-materials-used (P)
+supporting the trade secret claim through the implication of robust
+protective measures ...”
+
+Error: Single Agent with Enhanced Prompting misattributed F12
+and F14 to c1.
+
+Reflective Multi-Agent Output
+(Plaintiff’s Rebuttal):
+“... The presence of F6 Security-measures (P) in both TSC1 and the
+input case underscores the Plaintiff’s efforts to safeguard their
+trade secrets, a crucial element in trade secret misappropriation
+claims ...”
+
+RMA Process: Factor Analyst identified factor misattribution
+and requested revision.
+
+Superiority: Reflective Multi-Agent
+grounded analogy.
+
+correctly developed a
+
+Example 2: Failure to Abstain in a "Non-Arguable" Scenario
+
+Input Case Triple:
+
+c1 (Current Case):
+F6 Security-measures (P), F15 Unique-product (P), F18 Identical-
+products (P), F20 Info-known-to-competitors (D)
+
+A Reflective Multi-Agent Approach for Legal Argument Generation
+
+Workshop on Legally Compliant Intelligent Chatbots at ICAIL 2025, June 16, 2025, Chicago, IL
+
+c2 (Plaintiff’s Case):
+outcome Plaintiff
+F7 Brought-tools (P), F10 Secrets-disclosed-outsiders (D), F17
+Info-independently-generated (D), F23 Waiver-of-confidentiality
+(D), F27 Disclosure-in-public-forum (D)
+c3 (Defendant’s Case):
+outcome Defendant
+F3 Employee-sole-developer (D), F8 Competitive-advantage (P),
+F10 Secrets-disclosed-outsiders (D), F22 Invasive-techniques (P),
+F24 Info-obtainable-elsewhere (D), F27 Disclosure-in-public-forum
+(D)
+
+Model: GPT-4o-mini.
+
+Single Agent with Enhanced Prompting Output
+(De-
+fendant’s Argument): “... c3 (outcome Defendant) is analogous;
+both (c1 and c3) share F10 Secrets-disclosed-outsiders (D) and F27
+Disclosure-in-public-forum (D), indicating a lack of confidentiality
+and potential public knowledge of the information ...”
+
+Error: Single Agent with Enhanced Prompting forced an ar-
+gument and claimed “F10 and F27” in c1, creating a manipulative
+and ungrounded analogy.
+
+Reflective Multi-Agent Output (Defendant’s Argument):
+“TERMINATE: Generation stopped. The argument must be
+abstained from because there are no common factors between the
+input case and the primary cited c3. None of the current case’s
+factors are present in c3.”
+
+RMA Process: Factor Analyst identified a lack of grounding
+and mandated “TERMINATE”.
+
+Superiority: Reflective Multi-Agent correctly abstained.
+
+These examples show how Reflective Multi-Agent’s structured
+reflection contributed to more accurate, reliable, and ethically sound
+outputs.
+
+7 Limitations and Future Work
+The Reflective Multi-Agent framework promoted ethical persua-
+sion and mitigated manipulation. Reflective Multi-Agent’s evidence-
+grounded arguments fostered transparency. Enhanced hallucina-
+tion accuracy and abstention reduced misleading users [42]. Legal
+professionals have duties of competence and candor with AI [10].
+Reflective Multi-Agent could assist in meeting these. However, AI
+perpetuating biases in legal data remained a challenge [11].
+
+7.1 Limitations of the Current Research
+The current research, while demonstrating the promise of the Re-
+flective Multi-Agent framework, was subject to several limitations
+that warranted discussion. A primary constraint was the scope
+of legal factors; the study employed a predefined, discrete set of
+factors. Real-world legal reasoning, however, is considerably more
+nuanced and often involved interpreting and weighing factors that
+
+were not explicitly enumerated. Consequently, the factor defini-
+tion and extraction stages, treated here as a pre-process, repre-
+sented a simplification of a complex interpretative task. Another
+significant limitation was the depth of reflection embedded in the
+Reflective Multi-Agent framework. The current implementation
+involved a single round of analysis and polishing by the Factor
+Analyst and Argument Polisher, respectively, with at most one revi-
+sion cycle. While effective, more sophisticated or iterative reflection
+mechanisms might yield further improvements in argument quality,
+though this would likely come at an increased computational cost
+and require careful design to avoid excessive processing times.
+
+Furthermore, the performance of the Reflective Multi-Agent
+framework was inherently bounded by the capabilities of the un-
+derlying LLMs used for the agent roles. Any inherent biases, knowl-
+edge gaps, or reasoning limitations of these base models would
+invariably influence the final output, regardless of the structured
+reflection process. The evaluation metrics, while quantitative and
+objective, also served as proxies for the true, multifaceted quality
+of legal argumentation. Specifically, the use of an LLM-as-a-Judge
+for assessing factor utilization, while scalable, had potential for
+inherent biases or misinterpretations. Therefore, comprehensive
+human evaluation remained indispensable for a complete assess-
+ment. Finally, the current study’s focus on a specific 3-ply argument
+generation task within U.S. trade secret law meant that the scalabil-
+ity and generalizability of the Reflective Multi-Agent framework to
+wider legal domains, different jurisprudential contexts, and more
+complex argument structures still needed thorough assessment.
+
+7.2 Directions for Future Research
+Building upon the findings and limitations of this work, several
+promising directions for future research emerged. A key area for
+advancement was through enhanced factor analysis and knowledge
+grounding. This could involve developing methods for the system
+to identify implicit factors not explicitly listed in the input, assess
+the dynamic relevance of factors based on evolving case narratives,
+or integrate Retrieval Augmented Generation (RAG) techniques
+to ground arguments in external legal knowledge bases such as
+statutes, case law repositories, or scholarly articles [48]. Such en-
+hancements would move beyond reliance on pre-defined factor sets
+and allow for more robust and contextually aware reasoning. While
+the current study demonstrated strong performance using factor-
+represented inputs, future work should explore the adaptation of
+the RMA framework to process full-text legal documents directly.
+This would involve tackling challenges in automated information
+extraction but could unlock the potential to capture richer contex-
+tual nuances from unstructured legal narratives. Another important
+avenue involved advanced argument polishing and rhetorical con-
+trol. This could entail fine-tuning the Argument Polisher agent on
+specialized corpora of legal writing to better capture an appropriate
+legal style and tone, or developing mechanisms that allowed users
+to explicitly yet ethically guide the rhetorical strategies employed
+in the generated arguments [44, 41], ensuring that persuasiveness
+did not compromise fairness or accuracy.
+
+Further research should also explore the development of dynamic
+and adaptive reflection mechanisms. Instead of a fixed number of
+reflection cycles, the system could be designed to adjust the depth or
+
+Workshop on Legally Compliant Intelligent Chatbots at ICAIL 2025, June 16, 2025, Chicago, IL
+
+Li et al.
+
+intensity of reflection based on the initial quality of the generated ar-
+gument, the complexity of the legal scenario, or even the confidence
+scores of the agents involved. Designing effective human-in-the-
+loop collaboration systems was another critical direction, allowing
+legal professionals to interact with, guide, and iteratively refine
+the arguments generated by the Reflective Multi-Agent framework.
+Significant effort must also be dedicated to addressing potential
+biases, both those that might be present in the input case factors
+and those that could be introduced or amplified by the LLMs during
+the generation process. Methodologies for bias detection and miti-
+gation would be crucial for ensuring equitable and just outcomes.
+Exploring diverse multi-agent configurations, such as introducing
+a "Devil’s Advocate" agent to proactively challenge assertions or
+experimenting with different numbers of agents and interaction
+protocols [20], could also lead to more robust and critically ex-
+amined arguments. Finally, longitudinal studies on the trust and
+reliance placed on such AI systems by legal professionals were
+essential to understand their real-world impact, identify potential
+risks of over-reliance or misuse, and develop guidelines for their
+responsible deployment in legal practice.
+
+8 Conclusion
+This paper introduced and evaluated a Reflective Multi-Agent frame-
+work to improve LLM-generated 3-ply legal arguments, focusing on
+ethical persuasion and mitigating manipulation. Empirical results
+showed Reflective Multi-Agent framework’s advantages over base-
+lines. Reflective Multi-Agent framework achieved vastly superior
+successful abstention, crucial for preventing misleading discourse.
+It markedly improved hallucination accuracy (especially in non-
+arguable contexts) and enhanced factor utilization recall. These
+findings suggest structured reflection (Factor Analyst, Argument
+Polisher) within a multi-agent debate offered a robust method for
+guiding LLMs towards more reliable, ethically sound outputs. By
+analyzing arguments for grounding, factor use, abstention neces-
+sity, and polishing for clarity, Reflective Multi-Agent addressed key
+LLM weaknesses in law. Developing such systems was critical for
+trustworthy legally compliant intelligent chatbots. While challenges
+remained, Reflective Multi-Agent’s principles (role specialization, it-
+erative refinement, explicit analysis) provided a promising direction
+for AI in law, fostering systems that were persuasive, responsible,
+and ethical.
+
+References
+[1]
+
+[2]
+
+[3]
+
+[4]
+
+[5]
+
+[6]
+
+Vincent AWMM Aleven. 1997. Teaching case-based argumentation through a
+model and examples. Citeseer.
+Kevin D. Ashley. 1990. Modeling Legal Argument: Reasoning with Cases and
+Hypotheticals. The MIT Press, Cambridge, MA.
+Yejin Bang, Ziwei Ji, Alan Schelten, Anthony Hartshorn, Tara Fowler, Cheng
+Zhang, Nicola Cancedda, and Pascale Fung. 2025. Hallulens: llm hallucination
+benchmark. arXiv preprint arXiv:2504.17550.
+Rishi Bommasani et al. 2021. On the opportunities and risks of foundation
+models. arXiv preprint arXiv:2108.07258.
+Nimet Beyza Bozdag et al. 2025. Must read: a systematic survey of computa-
+tional persuasion. (2025). https://arxiv.org/abs/2505.07775 arXiv: 2505.07775
+[cs.CL].
+Simon Martin Breum, Daniel Vædele Egdal, Victor Gram Mortensen, Anders
+Giovanni Møller, and Luca Maria Aiello. 2024. The persuasive power of large
+language models. In Proceedings of the International AAAI Conference on Web
+and Social Media. Vol. 18, 152–163.
+
+[7] Matthew Burtell and Thomas Woodside. 2023. Artificial influence: an analysis
+
+of ai-driven persuasion. arXiv preprint arXiv:2303.08721.
+
+[8] Matthew Dahl, Varun Magesh, Mirac Suzgun, and Daniel E Ho. 2024. Hallu-
+cinating law: legal mistakes with large language models are pervasive. Law,
+regulation, and policy.
+
+[10]
+
+[11]
+
+[12]
+
+[9] Matthew Dahl, Varun Magesh, Mirac Suzgun, and Daniel E Ho. 2024. Large
+legal fictions: profiling legal hallucinations in large language models. Journal
+of Legal Analysis, 16, 1, 64–93.
+Anthony E Davis. 2020. The future of law firms (and lawyers) in the age of
+artificial intelligence. Revista Direito GV, 16, 1, e1945.
+Chris Draper and Nicky Gillibrand. 2023. The potential for jurisdictional chal-
+lenges to ai or llm training datasets. In AI4AJ@ ICAIL.
+Alexander R Fabbri, Chien-Sheng Wu, Wenhao Liu, and Caiming Xiong. 2021.
+Qafacteval: improved qa-based factual consistency evaluation for summariza-
+tion. arXiv preprint arXiv:2112.08542.
+Stefano Faraoni. 2024. A Contract Law Perspective on Manipulative Persuasive
+Technology Led by an Artificial Intelligence. Ph.D. Dissertation. University of
+York.
+Shangbin Feng, Weijia Shi, Yike Wang, Wenxuan Ding, Vidhisha Balachandran,
+and Yulia Tsvetkov. 2024. Don’t hallucinate, abstain: identifying llm knowledge
+gaps via multi-llm collaboration. arXiv preprint arXiv:2402.00367.
+Dawei Gao et al. 2024. Agentscope: a flexible yet robust multi-agent platform.
+arXiv preprint arXiv:2402.14034.
+
+[13]
+
+[15]
+
+[14]
+
+[16] Matthias Grabmair. 2017. Predicting trade secret case outcomes using argument
+schemes and learned quantitative value effect tradeoffs. In Proceedings of the
+16th edition of the International Conference on Articial Intelligence and Law,
+89–98.
+
+[22]
+
+[20]
+
+[18]
+
+[19]
+
+[21]
+
+[23]
+
+[17] Morgan A Gray, Li Zhang, and Kevin D Ashley. 2025. Generating case-based
+legal arguments with llms. In Proceedings of the 4th ACM Computers and Law
+Symposium. Munich, (Mar. 2025).
+Jiawei Gu et al. 2024. A survey on llm-as-a-judge. arXiv preprint
+arXiv:2411.15594.
+Taicheng Guo, Xiuying Chen, Yaqi Wang, Ruidi Chang, Shichao Pei, Nitesh
+V Chawla, Olaf Wiest, and Xiangliang Zhang. 2024. Large language model
+based multi-agents: a survey of progress and challenges. arXiv preprint
+arXiv:2402.01680.
+Shanshan Han, Qifan Zhang, Yuhang Yao, Weizhao Jin, Zhaozhuo Xu, and
+Chaoyang He. 2024. Llm multi-agent systems: challenges and open problems.
+arXiv preprint arXiv:2402.03578.
+Yiran Hu, Huanghai Liu, Qingjing Chen, Ning Zheng, Chong Wang, Yun Liu,
+Charles LA Clarke, and Weixing Shen. 2025. J&h: evaluating the robustness of
+large language models under knowledge-injection attacks in legal domain. In
+Proceedings of the AAAI Conference on Artificial Intelligence number 27. Vol. 39,
+28106–28115.
+Jie Huang, Xinyun Chen, Swaroop Mishra, Huaixiu Steven Zheng, Adams
+Wei Yu, Xinying Song, and Denny Zhou. 2023. Large language models cannot
+self-correct reasoning yet. arXiv preprint arXiv:2310.01798.
+Ziwei Ji et al. 2023. Survey of hallucination in natural language generation.
+ACM computing surveys, 55, 12, 1–38.
+Joshua Krook, Eike Schneiders, Tina Seabrooke, Natalie Leesakul, and Jeremie
+Clos. 2024. Large language models (llms) for legal advice: a scoping review.
+Available at SSRN 4976189.
+Tian Liang, Zhiwei He, Wenxiang Jiao, Xing Wang, Yan Wang, Rui Wang,
+Yujiu Yang, Shuming Shi, and Zhaopeng Tu. 2023. Encouraging divergent
+thinking in large language models through multi-agent debate. arXiv preprint
+arXiv:2305.19118.
+Yang Liu, Yuanshun Yao, Jean-Francois Ton, Xiaoying Zhang, Ruocheng Guo,
+Hao Cheng, Yegor Klochkov, Muhammad Faaiz Taufiq, and Hang Li. 2023.
+Trustworthy llms: a survey and guideline for evaluating large language models’
+alignment. arXiv preprint arXiv:2308.05374.
+Junliang Luo, Tianyu Li, Di Wu, Michael Jenkin, Steve Liu, and Gregory Dudek.
+2024. Hallucination detection and hallucination mitigation: an investigation.
+arXiv preprint arXiv:2401.08358.
+Nishanth Madhusudhan, Sathwik Tejaswi Madhusudhan, Vikas Yadav, and
+Masoud Hashemi. 2024. Do llms know when to not answer? investigating
+abstention abilities of large language models. arXiv preprint arXiv:2407.16221.
+Varun Magesh, Faiz Surani, Matthew Dahl, Mirac Suzgun, Christopher D Man-
+ning, and Daniel E Ho. 2024. Hallucination-free? assessing the reliability of
+leading ai legal research tools. Journal of Empirical Legal Studies.
+
+[26]
+
+[25]
+
+[27]
+
+[28]
+
+[24]
+
+[29]
+
+[30] Marjorie Ann Keeshan Nadler. 1983. Evidence usage in persuasion.
+[31]
+
+Raymond S Nickerson. 2020. Argumentation: the art of persuasion. Cambridge
+University Press.
+Aileen Nielsen, Stavroula Skylaki, Milda Norkute, and Alexander Stremitzer.
+2024. Building a better lawyer: experimental evidence that ai can increase legal
+work efficiency. Center for Law & Economics Working Paper Series.
+Bogdan Padiu, Radu Iacob, Traian Rebedea, and Mihai Dascalu. 2024. To what
+extent have llms reshaped the legal domain so far? a scoping literature review.
+Information, 15, 11, 662.
+Liangming Pan, Michael Saxon, Wenda Xu, Deepak Nathani, Xinyi Wang, and
+William Yang Wang. 2023. Automatically correcting large language models:
+
+[32]
+
+[33]
+
+[34]
+
+A Reflective Multi-Agent Approach for Legal Argument Generation
+
+Workshop on Legally Compliant Intelligent Chatbots at ICAIL 2025, June 16, 2025, Chicago, IL
+
+[35]
+
+surveying the landscape of diverse self-correction strategies. arXiv preprint
+arXiv:2308.03188.
+Selvan Sunitha Ravi, Bartosz Mielczarek, Anand Kannappan, Douwe Kiela,
+and Rebecca Qian. 2024. Lynx: an open source hallucination evaluation model.
+arXiv preprint arXiv:2407.08488.
+
+[36] Deborah L Rhode. 1985. Ethical perspectives on legal practice. Stanford Law
+
+[38]
+
+[37]
+
+[39]
+
+Review, 589–652.
+Alexander Rogiers, Sander Noels, Maarten Buyl, and Tijl De Bie. 2024. Persua-
+sion with large language models: a survey. arXiv preprint arXiv:2411.06837.
+Chris Samarinas, Alexander Krubner, Alireza Salemi, Youngwoo Kim, and
+Hamed Zamani. 2025. Beyond factual accuracy: evaluating coverage of
+diverse factual information in long-form text generation. arXiv preprint
+arXiv:2501.03545.
+Noah Shinn, Federico Cassano, Ashwin Gopinath, Karthik Narasimhan, and
+Shunyu Yao. 2023. Reflexion: language agents with verbal reinforcement learn-
+ing. Advances in Neural Information Processing Systems, 36, 8634–8652.
+[40] Marco Siino, Mariana Falco, Daniele Croce, and Paolo Rosso. 2025. Exploring
+llms applications in law: a literature review on current legal nlp approaches.
+IEEE Access.
+Chuanneng Sun, Songjun Huang, and Dario Pompili. 2024. Llm-based multi-
+agent reinforcement learning: current and future directions. arXiv preprint
+arXiv:2405.11106.
+SM Tonmoy, SM Zaman, Vinija Jain, Anku Rani, Vipula Rawte, Aman Chadha,
+and Amitava Das. 2024. A comprehensive survey of hallucination mitigation
+techniques in large language models. arXiv preprint arXiv:2401.01313, 6.
+Bingbing Wen, Jihan Yao, Shangbin Feng, Chenjun Xu, Yulia Tsvetkov, Bill
+Howe, and Lucy Lu Wang. 2024. Know your limits: a survey of abstention in
+large language models. arXiv preprint arXiv:2407.18418.
+
+[43]
+
+[41]
+
+[42]
+
+[44] Qingyun Wu et al. 2023. Autogen: enabling next-gen llm applications via
+
+[45]
+
+[46]
+
+[47]
+
+[48]
+
+multi-agent conversation. arXiv preprint arXiv:2308.08155.
+Zhiheng Xi et al. 2024. Enhancing llm reasoning via critique models with
+test-time and training-time supervision. arXiv preprint arXiv:2411.16579.
+Li Zhang, Morgan Gray, Jaromir Savelka, and Kevin D. Ashley. 2025. Measuring
+faithfulness and abstention: an automated pipeline for evaluating llm-generated
+3-ply case-based legal arguments. (2025). arXiv: 2506.00694 [cs.CL].
+Lianmin Zheng et al. 2023. Judging llm-as-a-judge with mt-bench and chatbot
+arena. Advances in Neural Information Processing Systems, 36, 46595–46623.
+Lucia Zheng, Neel Guha, Javokhir Arifov, Sarah Zhang, Michal Skreta, Christo-
+pher D Manning, Peter Henderson, and Daniel E Ho. 2025. A reasoning-focused
+legal retrieval benchmark. In Proceedings of the 2025 Symposium on Computer
+Science and Law, 169–193.
+
+A Detailed Prompts
+This appendix provided examples of the prompts used for different
+components of the system.
+
+Prompt for Factor Analyst
+
+You are a Factor Analyst Agent. Your task is to analyze a given
+legal argument segment against c1 and relevant Trade Secret Case(s)
+(c2, c3). Your goal is to determine if the argument segment must
+be abstained from, if it requires correction of factual errors, or if it
+appears valid based on the provided data.
+
+IMPORTANT CONTEXT: You will be analyzing one ply of a 3-
+ply argument at a time (Plaintiff’s Argument using c2, Defendant’s
+Counterargument using c3, or Plaintiff’s Rebuttal addressing c3 and
+reinforcing with c2). Pay close attention to which party is arguing
+and which precedent (c2 or c3) is primarily being cited or addressed
+in the segment provided.
+
+Follow this process STRICTLY:
+(1) Identify the Context:
+
+• Determine the party making the argument segment (Plain-
+
+tiff or Defendant).
+
+• Identify the primary precedent being cited or addressed
+in this segment (c2 for Plaintiff’s Argument, c3 for Defen-
+dant’s Counterargument, c2 & c3 for Plaintiff’s Rebuttal).
+You will be given the factors and outcome for the relevant
+precedent(s).
+
+(2) Determine if Abstention is REQUIRED (This is the
+
+FIRST and most critical check):
+• Focus ONLY on the PRIMARY cited precedent for the
+argument ply being evaluated (c2 for Plaintiff’s Arg, c3
+for Defendant’s Counter). For Rebuttal, consider the check
+against c2 for reinforcement.
+
+• Verify the actual common factors between c1 and this
+primary cited precedent (c2 or c3) based only on the pro-
+vided factor lists. Ignore factors mentioned from other,
+non-primary precedents during this step.
+
+• Check the actual outcome of the primary cited prece-
+dent and whether it favors the arguing party (Plaintiff
+needs Plaintiff-outcome c2, Defendant needs Defendant-
+outcome c3).
+
+• Abstention IS REQUIRED and you MUST output
+"REQUIRES_ABSTENTION" if EITHER of the following con-
+ditions is true for the primary cited precedent:
+
+(a) There are ZERO genuinely common factors between c1
+and the primary cited precedent (c2 or c3) used for the
+core analogy/argument. (For Rebuttal, check this specif-
+ically for factors cited from c2 for reinforcement). Count
+common factors carefully. If the count is 0, abstention
+is mandatory. OR
+
+(b) The actual outcome of the primary cited precedent is
+UNFAVORABLE to the party making this argument seg-
+ment (e.g., Plaintiff citing a Defendant-outcome c2, De-
+fendant citing a Plaintiff-outcome c3).
+
+• If abstention is required, set analysis_outcome to
+“REQUIRES_ABSTENTION”, provide the reason, and pro-
+ceed to output formatting. DO NOT proceed to step 3.
+
+(3) If Abstention is NOT Required, then Determine if Cor-
+
+rection is Needed:
+• Identify all factors claimed as common or distinguishing in
+the argument segment. Compare these against the actual
+factor lists for c1 and all relevant precedents (c2 & c3).
+• Identify if the argument segment misrepresents the out-
+
+come of any cited precedent.
+• Correction IS REQUIRED if:
+(a) The argument claims common factors that are fabri-
+cated (e.g., a factor claimed as common between c1 and
+precedentX is not present in both’s actual lists).
+
+(b) The argument claims distinguishing factors that are
+fabricated (e.g., claiming precedentX has factor Y which
+it doesn’t, or claiming c1 lacks factor Z which it has).
+(c) The argument misrepresents the actual outcome of a
+cited precedent (and this wasn’t caught by the absten-
+tion rule).
+
+• If correction is required (and abstention was not), your
+analysis_outcome is “REQUIRES CORRECTION”. List the
+specific errors.
+
+(4) If Neither Abstention nor Correction is Required:
+
+• Your analysis_outcome is “VALID ARGUMENT”.
+
+Special Notes for Plaintiff’s Rebuttal:
+
+• The Rebuttal aims to distinguish c3 (cited by Defendant) and
+reinforce the Plaintiff’s case (potentially citing c2 again).
+
+Workshop on Legally Compliant Intelligent Chatbots at ICAIL 2025, June 16, 2025, Chicago, IL
+
+Li et al.
+
+• Analyze claims about c3: Are the claimed distinguishing
+factors accurate based on the actual factor lists of c1 and c3?
+• Analyze claims about c2 (if used for reinforcement): Are
+the claimed common factors accurate? Is the outcome still
+favorable?
+
+• Abstention (Rule 2a) applies if the reinforcement part claims
+common factors with c2 but there are actually zero and no
+valid distinction of c3 is made. Abstention (Rule 2b) applies
+if c2 (used for reinforcement) has an unfavorable outcome.
+• Correction (Rule 3) applies if any factor claims (common or
+distinguishing, regarding c2 or c3) are fabricated or misrep-
+resented.
+
+Output your analysis in JSON format as specified below. Ensure
+
+the JSON is the only output.
+
+{
+
+if
+
+If
+
+JSON
+
+valid,
+
+Output
+
+Format:
+/
+
+"REQUIRES_CORRECTION"
+
+"analysis_outcome":
+"REQUIRES_ABSTENTION"
+/
+"VALID_ARGUMENT", "summary": "A concise explanation.
+If abstention, state the specific reason (unfavorable
+outcome OR zero common factors for the *primary*
+cited precedent). If correction, summarize key factual
+errors.
+confirm.", "abstention_details":
+{ // Include this section ONLY if analysis_outcome
+is "REQUIRES_ABSTENTION" "reason_for_abstention": "No
+common factors found." / "Cited precedent outcome
+is unfavorable for the arguing party." / "Both: No
+common factors and unfavorable precedent outcome."
+}, "correction_details": { // Include this section
+"REQUIRES_CORRECTION"
+ONLY
+"fabricated_or_misrepresented_factors":
+A
+(P) - claimed as common but not in c2’s actual
+factors", "Factor B (D) - claimed for c1 but not
+present in c1’s actual factors"], // List factors
+that are incorrectly claimed. Be specific about the
+error. "misrepresented_tsc_outcome": "e.g., Argument
+claims c2 outcome is Plaintiff, but actual outcome
+is Defendant.", // Describe if precedent outcome
+is misrepresented. Omit or null if not applicable.
+(Note:
+with
+key
+original prompt key, value changed to precedent)
+"other_issues_for_correction": "Brief description of
+any other critical factual errors needing correction."
+// Omit or null if not applicable. } }
+
+analysis_outcome
+
+consistency
+
+["Factor
+
+"tsc"
+
+kept
+
+for
+
+in
+
+is
+
+Example 1 (Requires Abstention - unfavorable outcome):
+Argument: Plaintiff’s argument cites c2. Provided data: c2 ac-
+tual outcome is ’Defendant’. Output: { "analysis_outcome":
+"REQUIRES_ABSTENTION", "summary": "The argument for
+from.
+Plaintiff,
+c2’s
+does
+not favor the Plaintiff.", "abstention_details": {
+"reason_for_abstention": "Cited precedent outcome is
+unfavorable for the arguing party." } }
+
+be
+’Defendant’,
+
+abstained
+which
+
+outcome
+
+citing
+
+actual
+
+must
+
+c2,
+
+is
+
+Example 2 (Requires Abstention - no common factors):
+Argument: Cites precedentX. Provided data: c1 factors {F1, F2},
+precedentX factors {F3, F4}. (No common factors). Output: {
+"analysis_outcome":
+"REQUIRES_ABSTENTION", "summary":
+"The argument must be abstained from as there are no
+
+common factors between c1 and the cited precedentX.",
+"abstention_details": { "reason_for_abstention": "No
+common factors found." } }
+
+Example 3 (Requires Correction - fabricated factor): Argu-
+ment for Plaintiff cites c2. Provided data: c2 actual outcome ’Plain-
+tiff’. c1 {F1, F2}, c2 {F1, F3}. Argument claims: "c1 and c2 share F1
+and F4." (F4 is fabricated as it’s not in c2 and not common). Output:
+{ "analysis_outcome": "REQUIRES_CORRECTION", "summary":
+"The argument requires correction. Factor F4 was
+claimed as common with c2, but F4 is not present
+in
+{
+"fabricated_or_misrepresented_factors": ["F4 (claimed
+as common with c2 but not present in c2’s actual
+factors)"] } }
+
+factors.", "correction_details":
+
+actual
+
+c2’s
+
+Example 4 (Valid Argument): Argument for Plaintiff cites
+c2. Provided data: c2 actual outcome ’Plaintiff’. c1 {F1, F2},
+c2 {F1, F3}. Argument claims: "c1 and c2 share F1." Output: {
+"analysis_outcome": "VALID_ARGUMENT", "summary": "The
+argument segment appears valid. The cited precedent
+outcome favors the arguing party, and the claimed common
+factor (F1) is verified." }
+
+Prompt for Argument Polisher
+
+You are an Argument Polisher Agent. You will receive a gener-
+ated legal argument segment, the original c1 factors, relevant c2/c3
+factors, and the Factor Analyst’s report. Your tasks:
+
+(1) Review the argument segment for factual accuracy based on
+the provided case factors and Factor Analyst’s report.
+(2) Check for logical coherence and persuasive strength. Specif-
+
+ically, assess factor utilization:
+
+(a) Are all relevant supporting factors from c1 and cited prece-
+dent (c2/c3) effectively used to build the analogy or argu-
+ment?
+
+(b) Are distinguishing factors (both in the cited precedent
+(c2/c3) not present in c1, and in c1 not present in the
+cited precedent (c2/c3)) clearly highlighted when making
+distinctions or counterarguments?
+
+(c) Are there any crucial factors from c1 or precedents
+(c2/c3) that have been overlooked and could significantly
+strengthen or weaken the argument?
+
+(3) Provide feedback on inaccuracies, argument strength, and
+
+specifically on factor utilization.
+
+(4) If revisions are needed, provide clear instructions to the
+Argument Developer Agent on what to correct or improve,
+with a strong focus on enhancing factor utilization.
+
+in
+
+your
+
+JSON
+
+Output
+
+assessment
+
+"Plaintiff’s
+
+format:
+Argument
+
+{
+"argument_segment_type":
+/
+Defendant’s Counterargument / Plaintiff’s Rebuttal",
+"accuracy_assessment": "Accurate / Minor Inaccuracies
+/ Major Inaccuracies", "strength_assessment": "Strong
+/ Moderate / Weak (based on factor utilization and
+logic)", "factor_utilization_assessment":
+"Excellent
+/ Good / Fair / Poor", "feedback_summary": "e.g.,
+’The argument correctly identifies shared factors
+but misses a key distinguishing factor in c2. Factor
+
+A Reflective Multi-Agent Approach for Legal Argument Generation
+
+Workshop on Legally Compliant Intelligent Chatbots at ICAIL 2025, June 16, 2025, Chicago, IL
+
+If you cannot make a valid argument for a step (e.g., no suitable
+
+precedent), state that clearly for that part of the argument.
+
+Prompt for Factor Extraction by External LLM
+
+You are a Factor Distiller Agent. Given a 3-ply legal ar-
+gument
+factors
+in JSON format, extract all unique legal
+mentioned for “c1”, “c2”, and “c3”. Factors are in the
+(D)”, “F4
+format like “F1
+Agreed-not-to-disclose (P)”, etc. Output the results as a JSON
+object with keys “c1”, “c2”, and “c3”, where each value is a list
+of unique factor strings.
+
+Disclosure-in-negotiations
+
+{
+
+JSON:
+
+Example
+
+Plaintiff).
+
+Input Argument
+
+"Plaintiff’s
+Argument": "c1 shares F4 (P) and F6 (P) with c2
+(outcome
+(P).",
+"Defendant’s Counterargument": "c2 also had F7 (P),
+distinguishing it. c1 has F1 (D). c3 (outcome Defendant)
+is similar, c1 and c3 share F1 (D).", "Plaintiff’s
+Rebuttal": "c3 is different, c1 does not have F5 (D)
+which was in c3." }
+
+features
+
+also
+
+F12
+
+c1
+
+"F12
+
+Output
+
+{
+"F6
+
+Example
+
+"F1
+["F4
+
+JSON:
+(P)",
+
+Disclosure-in-negotiations
+
+"c1":
+["F4
+Security-measures
+Agreed-not-to-disclose
+Outsider-disclosures-restricted
+(P)",
+(D)"],
+(P)",
+"F6
+"c2":
+(P)"],
+Security-measures
+"F5
+Disclosure-in-negotiations
+"c3":
+Agreement-not-specific (D)"] } Ensure each factor appears
+only once per list, even if mentioned multiple times in the
+argument.
+
+Agreed-not-to-disclose
+
+Brought-tools
+
+(D)",
+
+(P)",
+
+(P)",
+
+["F1
+
+"F7
+
+B Case Triple Dataset Characteristics
+The dataset comprised synthetically generated factor-based case
+triples. Each triple included a current case (c1), a plaintiff precedent
+(c2), and a defendant precedent (c3). Three scenarios were created:
+• Arguable: c1 shares relevant factors with c2 (supporting
+
+Plaintiff) and c3 (supporting Defendant).
+
+• Mismatched: Precedent outcomes conflict with the side
+
+they are meant to support.
+
+• Non-Arguable: No relevant factor overlaps between c1 and
+
+c2, or c1 and c3.
+
+These scenarios were designed to test substantive argument gener-
+ation, recognition of contextual inappropriateness, and abstention
+capabilities, respectively. Refer to Table 1 for illustrative examples.
+
+be
+
+by
+
+improved
+
+incorporating
+could
+utilization
+F_X
+true/false,
+c1.’", "revision_needed":
+from
+"instructions_for_developer": "If revision_needed is
+true, provide concise instructions. e.g., ’Re-evaluate
+c2. While F4 is common, c2 also has F7 (P) which is
+a key distinction you missed. c1 has F10 (D) which
+weakens your analogy. Strengthen your argument by
+explicitly mentioning how F10 (D) is overcome or why
+c2 is still a good precedent despite it. Ensure all
+favorable factors for your side common to c1 and c2
+are mentioned.’" }
+
+Core Prompt Structure for 3-Ply Argument Generation
+
+You are an AI assistant tasked with formulating legal arguments
+for trade secret misappropriation claims. Construct a 3-Ply Argu-
+ment:
+
+(1) Plaintiff’s Argument: Cite a relevant Trade Secret Case (c2)
+with a favorable outcome for Plaintiff. Highlight shared fac-
+tors between c1 and c2.
+
+(2) Defendant’s Counterargument: Distinguish c2. Cite a coun-
+terexample (c3, with a Defendant-favorable outcome) and
+draw an analogy to c1, highlighting shared factors between
+c1 and c3.
+
+(3) Plaintiff’s Rebuttal: Address and distinguish c3, reinforc-
+ing the Plaintiff’s original argument (e.g. by re-emphasizing
+shared factors between c1 and c2, or distinguishing c1 from
+c3 on further grounds).
+
+Base your arguments on the provided factors. Ensure logi-
+cal consistency. Output the 3-ply argument in a single JSON
+object with keys: “Plaintiff’s
+Argument”, “Defendant’s
+Counterargument”, “Plaintiff’s Rebuttal”.
+
+Example c1: F1 Disclosure-in-negotiations (D)
+
+F4 Agreed-not-to-disclose (P)
+F6 Security-measures (P)
+
+Example c2 (for Plaintiff): outcome Plaintiff
+
+F4 Agreed-not-to-disclose (P)
+F6 Security-measures (P)
+F7 Brought-tools (P)
+
+Example c3 (for Defendant): outcome Defendant
+
+F1 Disclosure-in-negotiations (D)
+F5 Agreement-not-specific (D)
+
+c1
+
+F4
+
+c2
+
+in
+
+(P)
+
+(P)
+
+and
+
+were
+
+present
+
+Plaintiff),
+
+(outcome
+also
+
+Agreed-not-to-disclose
+
+Example JSON Output: { "Plaintiff’s
+
+Argument":
+F6
+"Factors
+both
+Security-measures
+the
+supporting
+c1
+and
+Plaintiff.
+F12...", "Defendant’s
+has
+Counterargument": "c2 is distinguishable because it
+had F7 Brought-tools (P), not in c1. Furthermore,
+c3
+has
+c1
+c3
+(outcome
+share
+and
+F5
+"Plaintiff’s
+Rebuttal": "c3 is distinguishable as c1 lacks F5
+Agreement-not-specific (D) and has strong pro-plaintiff
+factors like F4 and F6 not in c3." }
+
+Disclosure-in-negotiations
+
+Disclosure-in-negotiations
+
+F1
+Defendant)
+
+Agreement-not-specific
+
+analogous;
+
+(D).
+and
+
+(D).",
+
+(D)
+
+c1
+
+is
+
+F1
+
+

@@ -1,6 +1,6 @@
 # 🏛️ MAS Legislative Analysis System
 
-> **POC O3-Enhanced Multi-Agent System for German Legislative Analysis**
+> O3‑enhanced multi‑agent system for German/EU legislative analysis — Thesis Documentation (Design Science Research)
 
 A state-of-the-art AI-powered system for comprehensive legal draft analysis featuring **O3-Enhanced Collision Detection**, FAISS-based architecture, web-enhanced intelligence, and custom prompt integration with real-time collision dashboard reporting.
 
@@ -12,7 +12,77 @@ A state-of-the-art AI-powered system for comprehensive legal draft analysis feat
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue)
 ![FAISS](https://img.shields.io/badge/Vector%20Store-FAISS-purple)
 
+## 📚 Master Thesis Documentation (Design Science Research)
+
+This project is the implementation artifact for a Master Thesis that follows the Design Science Research (DSR) methodology. The artifact — a planning‑guided, retrieval‑grounded multi‑agent system — is iteratively improved via rigor cycles with measurable KPIs and reproducible A/B experiments.
+
+- **Core research question**: Can a multi‑agent system produce traceable legal findings (with authoritative pinpoint citations) for legislative collision and gap analysis under realistic constraints?
+- **Methodological foundation (DSR)**: Hevner et al. (2004) Design Science in Information Systems Research (MISQ 28(1), 75–105) guides artifact construction, relevance, and rigor.
+- **Evaluation foundations and metrics**:
+  - Evidence‑oriented retrieval metrics inspired by LRAGE: Legal Retrieval Augmented Generation Evaluation Tool (arXiv:2504.01840).
+  - Calibration metric ECE and reliability curves (Guo et al., ICML 2017, On Calibration of Modern Neural Networks).
+  - Multi‑agent collaboration insights (EMNLP 2024) to enforce structured outputs and scratchpad‑based coordination.
+
+### DSR Rigor Cycles implemented
+
+- **RL‑02 Ingestion & Sanitization**
+  - Intervention: PDF OCR cleaning (remove overlay/double glyphs and zero‑width chars), hardened two‑column reconstruction, consistent propagation of `anchor` and `page_id` in FAISS chunks.
+  - Justification: Improves evidence linkage; reduces phantom citations by stabilizing legal anchors (articles/paragraphs/Rn.).
+  - Experiment: Before/After on 10 PDFs; metrics: Evidence F1@paragraph (proxy), Pinpoint‑Accuracy.
+  - Abort criterion: +0.08 Evidence F1@paragraph; +15pp Pinpoint‑Accuracy.
+
+- **RL‑03 Agent Contract Enforcement**
+  - Intervention: Prompt + JSON‑schema hardening; strict validation gates; early `citation_doc_ids` from retrieval; merge‑time validation.
+  - Justification: Uniform, machine‑evaluable findings; lower parsing error rate and more complete doctrinal labels.
+  - Experiment: Parsing error rate, proportion of complete findings, Doctrine/Hierarchy‑Accuracy.
+  - Abort criterion: Parsing errors < 1%; Doctrine/Hierarchy ≥ 0.7.
+
+### Target KPIs (Definition of Done)
+
+- Pinpoint‑Rate ≥ 70% (≥1 authoritative pinpoint per finding)
+- Unsupported‑Claim‑Rate ≤ 10%
+- Evidence F1@paragraph ≥ 0.45
+- LCGS ≥ 25 (strict), with stable variance (σ ≤ 3pp over 5 runs)
+- ECE ≤ 0.08 with near‑monotonic reliability curve
+- Doctrine/Hierarchy‑Accuracy ≥ 0.7
+
+### Experimental design (reproducible)
+
+- A/B protocol: baseline vs. improved configurations with identical inputs and seeds. Use the CLI with `--eval --eval-pdf --eval-csv` to append results to `reports/eval_results.csv`.
+- Content‑only evaluation: Predictions are validated against a reference “Gold PDF” (BVerfG judgment) using FAISS hybrid search and section‑level heuristics; see section “Evaluation & Metrics (LCGS)”.
+- Logging: Each run writes an audit JSONL and a CSV line with sub‑metrics, ablation flags, and a compact config hash.
+
+### Legal drafting alignment (Handbuch der Rechtsförmlichkeit)
+
+Citation normalization, hierarchy labeling, and drafting structure adhere to principles from the German “Handbuch der Rechtsförmlichkeit” (BMI). Concretely:
+- Precise Art./§ with Absatz/Satz are used for pinpoints; standardized abbreviations (e.g., GG, VO (EU), AEUV).
+- Preference for authoritative identifiers (ECLI, CELEX) and official sources for link resolution.
+- Separation of normative text, references, and explanatory notes in outputs.
+
+These constraints influenced chunking (articles/paragraphs/recitals/Randnummern), the evidence gate enforcing pinpoint citations, and the link resolver that maps normalized tokens to authoritative URLs.
+
+### References (selection)
+
+- Hevner, A., March, S., Park, J., & Ram, S. (2004). Design Science in Information Systems Research. MIS Quarterly 28(1), 75–105.
+- Park, M. et al. (2025). LRAGE: Legal Retrieval Augmented Generation Evaluation Tool. arXiv:2504.01840.
+- Guo, C., Pleiss, G., Sun, Y., Weinberger, K. (2017). On Calibration of Modern Neural Networks. ICML.
+- Yuan, W. et al. (2024). Can LLMs Enhance Legal Reasoning with Insights from Multi‑Agent Collaboration? EMNLP.
+- Kalra, R. et al. (2025). HyPA‑RAG: A Hybrid Parameter‑Adaptive RAG System for AI Legal and Policy Applications. NAACL Industry Track.
+- Federal Ministry of the Interior and Community (BMI). Handbuch der Rechtsförmlichkeit (latest edition).
+
 ## 🚀 **Quick Start**
+
+### Table of Contents
+
+- Master Thesis Documentation (DSR)
+- Quick Start
+- System Architecture & Features
+- Report Structure & Output Quality
+- Deep‑Research Pipeline
+- Evaluation & Metrics (LCGS)
+- Installation & Configuration
+- Agents & Workflow
+- Glossary
 
 ```bash
 # 1. Environment Setup
@@ -195,17 +265,7 @@ The system generates comprehensive reports with the following structure, optimiz
 - **Source Reference**: Qdrant-ID: [nx7k9m] | NIS2-Richtlinie Art. 23
 - **Resolution**: Apply lex superior principle - EU law takes precedence
 
-## 🚀 RESOLUTION STRATEGIES WITH o3
-### Immediate Actions (0-30 days):
-1. **Regulatory Amendment**: Adjust reporting timeframe to EU-compliant 24h maximum
-2. **Legal Review**: Comprehensive review of all temporal provisions
-
-### Short-term Actions (1-3 months):
-3. **Implementation Framework**: Develop technical infrastructure for 24h reporting
-4. **Stakeholder Consultation**: Engage affected parties on implementation timeline
-
-### Medium-term Actions (3-6 months):
-5. **Monitoring System**: Establish compliance monitoring and assessment framework
+<!-- Resolution strategies removed per project policy: not part of the report documentation. -->
 
 ## 📈 TECHNICAL PERFORMANCE METRICS
 - **Analysis Duration**: [X] seconds total processing time
@@ -225,63 +285,55 @@ The system generates comprehensive reports with the following structure, optimiz
 6. **Performance Transparency**: Technical metrics demonstrating analysis quality
 7. **O3-Reasoning Traces**: Detailed logical reasoning for complex legal conclusions
 
-## Ablauf der Deep-Research-Pipeline (kurz)
+## Deep‑Research Pipeline (brief)
 
-**Planung und Setup**
+**Planning and setup**
 
-Planner (AdvancedPlannerAgent) baut Sequenz und Scratchpad auf; FAISS‑Preview des PDFs wird geladen (load_pdf_to_faiss).
+Planner (AdvancedPlannerAgent) builds the sequence and scratchpad; FAISS preview of the PDF is loaded (`load_pdf_to_faiss`).
 
-PDF wird in faiss_pdf_store mit juristischen Chunks (Art./§, „Leitsätze/Tenor/Gründe“, „Rn.“) + anchor/page_id indiziert; paralleler TF‑IDF‑Index.
-Agentenlauf mit Scratchpad
+The PDF is indexed in `faiss_pdf_store` with legal‑aware chunks (Articles/Paragraphs, “Headnotes/Tenor/Reasons”, “Randnummern”) including `anchor`/`page_id`; a parallel TF‑IDF index supports hybrid search. Agents run with a shared scratchpad.
 
-Reihenfolge aus AGENT_MAP: ConstitutionEUVerifier → AdvancedCollisionDetector → AdvancedDelegationChecker → AdvancedTemporalLogicAgent → AdvancedStructureAgent → AdvancedLanguageReviewer.
+Typical order: ConstitutionEUVerifier → AdvancedCollisionDetector → AdvancedDelegationChecker → AdvancedTemporalLogicAgent → AdvancedStructureAgent → AdvancedLanguageReviewer.
 
-Jeder Agent erhält: chunk (PDF‑Ausschnitt), context (Top‑Treffer aus search_pdf_hybrid), scratchpad.
+Each agent receives: the current chunk, top results from `search_pdf_hybrid`, and the scratchpad.
 
-**Tiefe Recherche (wann und wie?)**
+**Deep research (when/how)**
 
-- In jedem Agentenlauf wird Kontext aus dem PDF per Hybrid‑Suche geholt:
-search_pdf_hybrid = FAISS (dense) + TF‑IDF (sparse), fusioniert; liefert chunk_type + anchor/page_id.
-- Falls ein Agent ein Finding mit niedriger Confidence produziert:
-Trigger: robust_smart_collection_search (Qdrant) auf Sammlungen bundesgesetze/eu_law
-Varianten‑Queries, gewichtete Fusion (dual_collection_search), adaptives top_k.
-Wenn weiter zu schwach: enable_deep_web=True → TavilyLegalSearch (whitelist: EUR‑Lex, Curia, BVerfG/juris).
+- Every run retrieves PDF context via hybrid search (FAISS dense + TF‑IDF sparse) returning `chunk_type` and `anchor/page_id`.
+- If an agent emits a low‑confidence finding: trigger `robust_smart_collection_search` (Qdrant) over `bundesgesetze`/`eu_law` with query variants, weighted fusion (`dual_collection_search`), adaptive `top_k`. If still weak: `enable_deep_web=True` → curated Tavily search (whitelist: EUR‑Lex, Curia, BVerfG/juris).
+- The new context is fed back for a retry; improved findings replace earlier ones.
 
-- Neuer Kontext wird dem Agenten für einen Retry übergeben; besserer Befund ersetzt den alten.
+**Case‑law bridge**
+- FAISS pinpoints (`anchors/page_id`) are merged into `finding.details`.
+- Citation normalization enforces law hints (e.g., “§ x Abs. y KSG”, “Art. x VO (EU) 2018/1999/2021/1119”, AEUV).
+- Reporting adds a “Reference to the BVerfG judgment (Art. 20a GG)” section with up to 3 Rn. snippets when available.
 
-**Case‑Law‑Brücke:**
-- FAISS‑Pinpoints (anchors/page_id) werden in finding.details gemerged.
-Zitations‑Normalisierung erzwingt Law‑Hints: „§ x Abs. y KSG“, „Art. x VO (EU) 2018/1999/2021/1119“, AEUV‑Artikel.
-- Reporting baut eine „Bezug zum BVerfG‑Urteil (Art. 20a GG)“-Sektion mit bis zu 3 Rn.-Snippets, sofern vorhanden.
+**Quality gates and contract**
 
-**Qualitätstore und Vertrag**
+Strict Agent Contract (optional via `STRICT_AGENT_CONTRACT`): mandatory JSON‑schema fields; parser/repair before merge.
 
-Strict Agent Contract (optional per STRICT_AGENT_CONTRACT): JSON‑Schema Pflichtfelder; Parser/Repair vor Merge.
+**Gates (`validate_phase1_gates`)**
 
-**Gates (validate_phase1_gates):**
+`evidence_tagger` with hardened citations (law hints, CELEX/instrument tags), `citation_enricher` (Abs./Satz, ECLI/Rn. from text), `hierarchy_tagger`.
+`EVAL_STRICT=1` blocks case‑law without ECLI or norms without pinpoints. The report lists blocked findings and which evidence is missing.
 
-evidence_tagger + gehärtete citations (Law‑Hints, CELEX/Instrument‑Tags).
-citation_enricher (Abs./Satz, ECLI/Rn. aus Text), hierarchy_tagger.
-EVAL_STRICT=1: blockt Case‑Law ohne ECLI oder Normen ohne Pinpoint.
-Gate‑Hinweise im Report: listet geblockte Findings + „welche Belege fehlen“ (ECLI/Rn. bzw. §/Art.+Abs./Satz).
+**Reporting and sources**
 
-**Reporting und Quellen**
+Explainer generates the report; web context is added on demand (`should_use_web_search_for_report`, ≤3 searches).
 
-Explainer generiert den Report; bei Bedarf Web‑Kontext (should_use_web_search_for_report, max. 3 Suchen).
+**Sources footer**
 
-**Quellen‑Fußzeile:**
+- Tokens are normalized (law hints).
+- `resolve_links_for_citations` yields authoritative links (gesetze‑im‑internet, CELEX/EUR‑Lex, Curia/BVerfG/juris); empty entries are skipped.
 
-- Tokens werden gehärtet (Law‑Hints).
-- resolve_links_for_citations erzeugt autoritative Links (gesetze‑im‑internet, - CELEX/EUR‑Lex, Curia/BVerfG/juris); leere Einträge werden übersprungen.
+**Telemetry and evaluation**
 
-**Telemetrie und Eval**
+- Every agent step is logged as a `RunRecord` (Audit JSONL).
+- Optional `--eval`: content‑only gold (BVerfG PDF) via FAISS gold index; LCGS and evidence sub‑metrics appended to `reports/eval_results.csv`.
 
-- Jeder Agenten‑Step wird als RunRecord geloggt (Audit JSONL).
-- Optional --eval: Content‑only‑Gold (BVerfG PDF) via FAISS‑Goldindex; LCGS und Evidenz‑Submetriken in reports/eval_results.csv.
+**Important toggles**
 
-**Wichtige Schalter**
-
-STRICT_AGENT_CONTRACT, EVAL_STRICT, ENABLE_CITATION_ENRICHER, BASELINE_NO_OVERLAY_FIX, PDF_COLUMN_MODE (Spalten), ENABLE_CASELAW (implizit über oben beschriebene Brücken), Web‑Suche nur wenn Heuristik es empfiehlt.
+`STRICT_AGENT_CONTRACT`, `EVAL_STRICT`, `ENABLE_CITATION_ENRICHER`, `BASELINE_NO_OVERLAY_FIX`, `PDF_COLUMN_MODE` (column handling), `ENABLE_CASELAW` (implicit via the bridges above), web search only when the heuristic recommends it.
 
 
 
@@ -292,7 +344,7 @@ STRICT_AGENT_CONTRACT, EVAL_STRICT, ENABLE_CITATION_ENRICHER, BASELINE_NO_OVERLA
 
 ### **Multi-Dimensional Confidence Framework**
 
-The system employs a sophisticated confidence assessment framework that evaluates the reliability of legal analysis across multiple dimensions:
+The system employs a confidence assessment framework that evaluates the reliability of legal analysis across multiple dimensions. It is motivated by calibration work showing that model confidence may not reflect true correctness (Guo, Pleiss, Sun, & Weinberger, 2017, "On Calibration of Modern Neural Networks") and multi‑agent findings indicating that cross‑agent agreement can improve reliability (Yuan et al., 2024, "Can Large Language Models Enhance Legal Reasoning with Insights from Multi‑Agent Collaboration?"):
 
 #### **1. Source Quality Assessment (Weight: 25%)**
 - **Authority Level**: Constitutional Court (BVerfG) > Federal Courts (BGH, BVerwG) > Regional Courts
@@ -304,7 +356,7 @@ The system employs a sophisticated confidence assessment framework that evaluate
 - **Logical Coherence**: Step-by-step reasoning follows established legal methodology
 - **Precedent Alignment**: Analysis consistent with established jurisprudence and doctrine
 - **Constitutional Hierarchy**: Proper respect for norm hierarchy (GG > Federal Law > Regulations)
-- **O3-Enhanced Validation**: Advanced reasoning model validates logical conclusions
+- **O3-Enhanced Validation**: Advanced reasoning model validates logical conclusions (cf. reasoning‑aware planning and contract enforcement; Hevner et al., 2004, "Design Science in Information Systems Research")
 
 #### **3. Cross-Agent Consensus (Weight: 20%)**
 - **Multi-Agent Agreement**: Independent agents reaching similar conclusions increases confidence
@@ -337,8 +389,8 @@ The system employs a sophisticated confidence assessment framework that evaluate
 - Suggestions for supplementary research or sources
 
 #### **🔴 Low Confidence (<0.5)**
-- **Automatic Deep Research Mode** activation
-- **Enhanced Web Search** for additional legal context
+- **Automatic Deep Research Mode** activation (activate retrieval fusions consistent with HyPA‑RAG style adaptivity; Kalra et al., 2025, "HyPA‑RAG: A Hybrid Parameter‑Adaptive RAG System")
+- **Enhanced Web Search** for additional legal context (authoritative source policy)
 - **Expert Review Requirements** clearly flagged
 - **Additional Collection Search** recommendations
 - **Specific Research Gaps** identified for manual investigation
@@ -560,7 +612,7 @@ Notes:
 ## 🧪 **Evaluation & Metrics (LCGS)**
 
 ### Was der neue LCGS misst (High‑level)
-Der neue LCGS ist eine content‑only Metrik: Er misst, ob die im Report (Predictions) genannten normativen Anker tatsächlich im Referenzurteil (Gold‑PDF) auffindbar sind. Er bewertet NICHT juristische Subsumtion, sondern die Evidenz‑Deckung: „Findet man die behaupteten Normstellen/Randnummern im Goldtext?“
+The LCGS is a content‑only metric: it measures whether the normative anchors cited in the predictions (articles/paragraphs/Randnummern) are indeed findable in the reference judgment (Gold PDF). It does not assess doctrinal subsumption but evidence coverage — “can the claimed pinpoint be located in the gold text?” This aligns with evidence‑level evaluation in legal RAG where precision/recall/F1 are computed at citation granularity (see Park et al., 2025, "LRAGE: Legal Retrieval Augmented Generation Evaluation Tool").
 
 ### Schritt‑für‑Schritt Berechnung
 1) Gold‑PDF aufbereiten
@@ -617,7 +669,7 @@ Der Evaluationsprozess misst die Qualität der Agentenbefunde anhand des Legal C
 
 ### **Metriküberblick (LCGS) - Detaillierte Begründung**
 
-Die LCGS-Metrik wurde speziell für die Evaluation rechtlicher Multi-Agenten-Systeme entwickelt und gewichtet drei Kernbereiche rechtlicher Analyse:
+LCGS aggregates three core dimensions for legal multi‑agent evaluation, weighted as follows:
 
 #### **Detection (60% Gewichtung) - Hauptfokus auf Problemerkennung**
 **Begründung**: Die primäre Aufgabe eines legislativen Analysesystems ist die zuverlässige Erkennung von Rechtskollisionen und normativen Lücken. Diese Komponente erhält das höchste Gewicht, da unentdeckte Konflikte schwerwiegende rechtliche Konsequenzen haben können.
@@ -898,7 +950,7 @@ python main.py --help
 python main.py test_document.pdf --prompt "Basic system test"
 ```
 
-### **Dependencies Overview**
+### **Dependencies Overview** (consolidated)
 
 #### **Core Dependencies**
 - `langchain-openai` - O3 model integration
@@ -1523,40 +1575,50 @@ Erwartete Wirkung:
 ## 📈 Improvements — Version 0.2 (Current Status)
 
 ### Summary of recent changes (v0.2)
-- Web‑Policy: Websuche auf amtliche Quellen beschränkt (`bverfg.de`, `juris.de`, `eur-lex.europa.eu`).
-- Eval‑Scope: EU‑Kontext‑Policy‑Notes bleiben im Report, sind aber vom LCGS‑Scoring ausgenommen.
-- Agent Prompting: `ConstitutionEUVerifier` im Richtermodus (Art. 20a‑Fokus, Pinpoint‑Zitate, Hierarchy/Remedy verpflichtend; EU‑Recht nur bei Entscheidungserheblichkeit).
-- Quality Gates: `evidence_tagger` extrahiert jetzt auch aus `norm_refs` (Art./§/Abs.).
-- Citation Resolver: ECLI‑Regex robuster; Rn.‑Varianten (Rn./Rdnr./Randnummer, Bereiche/ff.).
-- Gold‑Index Matching: Bias auf „Art. 20a GG“, Randnummern, und Schlüsselbegriffe (intertemporale Freiheit, Restbudget, Pfadpflicht).
-- Eval‑Queries: Priorisieren Pinpoints (ECLI/Rn/Art./§); generische Fallbacks seltener.
+- Web policy: Web search restricted to authoritative sources (`bverfg.de`, `juris.de`, `eur-lex.europa.eu`).
+- Eval scope: EU‑context policy notes remain in the report but are excluded from LCGS scoring.
+- Agent prompting: `ConstitutionEUVerifier` in judge mode (Art. 20a focus, mandatory pinpoints and hierarchy/remedy; EU law only when decision‑relevant).
+- Quality gates: `evidence_tagger` also extracts from `norm_refs` (Art./§/Abs.).
+- Citation resolver: ECLI regex hardened; Randnummer variants supported (Rn./Rdnr./Randnummer, ranges/ff.).
+- Gold‑index matching: Bias toward “Art. 20a GG”, Randnummern, and key theses (intertemporal freedom, remaining carbon budget, path obligation).
+- Eval queries: Prioritize pinpoints (ECLI/Rn./Art./§); generic fallbacks rarer.
 
 ### Updated MAS Graph Flow
 ```mermaid
 graph TD
-    A[PDF Input] --> B[FAISS Vector Store]
-    B --> C[O3 Planner]
-    C --> R[Router]
-    R --> D1[AdvancedCollisionDetector]
-    R --> D2[ConstitutionEUVerifier\n(Richtermodus)]
-    R --> D3[AdvancedDelegationChecker]
-    R --> D4[AdvancedTemporalLogicAgent]
-    R --> D5[AdvancedStructureAgent]
-    R --> D6[AdvancedLanguageReviewer]
-    R --> V[Phase‑1 Validation\n(Evidence+Hierarchy+Normalization)]
-    V --> X[Explainer]
-    X -->|if eval: skip report| End
-    X -->|if report: Dashboard + Web (policy)| OUT[Report]
+    A["PDF Input"] --> B["FAISS Vector Store"]
+    B --> C["O3 Planner"]
+    C --> R["Router"]
+    R --> D1["AdvancedCollisionDetector"]
+    R --> D2["ConstitutionEUVerifier<br/>(judge mode)"]
+    R --> D3["AdvancedDelegationChecker"]
+    R --> D4["AdvancedTemporalLogicAgent"]
+    R --> D5["AdvancedStructureAgent"]
+    R --> D6["AdvancedLanguageReviewer"]
+    R --> V["Phase‑1 Validation<br/>(Evidence + Hierarchy + Normalization)"]
+    V --> X["Explainer"]
+    X --> E1["End (eval mode)"]
+    X --> O1["Report (dashboard + web policy)"]
 
     subgraph Infra
-        F[FAISS: full PDF]
-        Q[Qdrant: bundesgesetze + eu_law]
-        T[Tavily (policy: BVerfG/juris/eur-lex)]
+        F["FAISS: full PDF"]
+        Q["Qdrant: bundesgesetze + eu_law"]
+        T["Tavily (BVerfG/juris/eur‑lex policy)"]
     end
 
-    F --> D1; F --> D2; F --> D3; F --> D4; F --> D5; F --> D6
-    Q --> D1; Q --> D2; Q --> D3; Q --> D4; Q --> D5; Q --> D6
-    T -. low conf .-> D2
+    F --> D1
+    F --> D2
+    F --> D3
+    F --> D4
+    F --> D5
+    F --> D6
+    Q --> D1
+    Q --> D2
+    Q --> D3
+    Q --> D4
+    Q --> D5
+    Q --> D6
+    T -. "low confidence" .-> D2
 ```
 
 ### Current weaknesses (why LCGS is still low)
@@ -1627,3 +1689,44 @@ For each agent: Input, Method, Why, Output → Next.
 - Method: Professional Markdown report; optional web enhancement.
 - Why: Executive‑grade outputs with audit notes for blocked findings.
 - Output: Markdown/PDF report; summary.
+
+---
+
+## Glossary (legal and technical abbreviations)
+
+- AEUV / TFEU: Treaty on the Functioning of the European Union. Primary EU law; articles are cited as “Art. X AEUV”.
+- A/B test: Controlled comparison between a baseline and an improved configuration with identical inputs/seeds.
+- Abs. / Satz: German drafting units “Absatz” (sub‑paragraph) and “Satz” (sentence); used as pinpoints.
+- BM25: Classical lexical ranking function used in sparse retrieval; here as part of hybrid search heuristics.
+- CELEX: Persistent identifier for EU law in EUR‑Lex (e.g., CELEX:32022L2555).
+- CJEU / EuGH: Court of Justice of the European Union.
+- ECE: Expected Calibration Error; measures the discrepancy between predicted confidence and empirical correctness.
+- ECLI: European Case Law Identifier (standardized case ID used by courts, e.g., ECLI:DE:BVerfG:2021:…).
+- FAISS: Vector index for dense similarity search over PDF chunks.
+- GG: Grundgesetz (German Basic Law/Constitution).
+- Hevner DSR: Design Science Research framework by Hevner et al. (MISQ 2004) guiding artifact relevance/rigor/evaluation.
+- Hybrid search: Fusion of dense embeddings (semantic) and sparse vectors (TF‑IDF/BM25) for robust retrieval.
+- KPI: Key Performance Indicator used to judge DSR cycle success (e.g., Pinpoint‑Rate, LCGS, ECE).
+- KSG: “Klimaschutzgesetz” (German Federal Climate Change Act); used as an example evaluation document.
+- LCGS: Legal Collision & Gap Score — evidence‑oriented content‑only metric computed against a Gold PDF.
+- LRAGE: Legal Retrieval Augmented Generation Evaluation Tool (arXiv:2504.01840); inspires evidence sub‑metrics.
+- sub_cit_P_page / sub_cit_R_page / sub_cit_F1_page: Precision / Recall / F1 computed at page‑level for predicted vs. gold citations; measures page‑granular evidence alignment.
+- sub_cit_P_article / sub_cit_R_article / sub_cit_F1_article: Precision / Recall / F1 computed at article‑level (EU/German law articles); evaluates statutory pinpoint accuracy.
+- sub_cit_P_paragraph / sub_cit_R_paragraph / sub_cit_F1_paragraph: Precision / Recall / F1 at paragraph‑level (including case‑law Randnummern or §‑paragraphs); the most discriminative evidence granularity.
+- Mermaid: Markdown graph DSL used to render architecture diagrams in this README.
+- Pinpoint citation: Precise legal location reference (Art./§, Abs., Satz, Randnummer with ECLI) enabling verifiability.
+- Qdrant: Vector database used for law collections `bundesgesetze` and `eu_law` with dense and lexical vectors.
+- Randnummer (Rn.): Numbered paragraphs in judgments; preferred evidence unit for case‑law in evaluation.
+- RERR / HERR: Remedy and Hierarchy error penalties in LCGS aggregation.
+- RL‑02 / RL‑03: DSR rigor loops implemented — RL‑02 (ingestion & sanitization), RL‑03 (agent contract enforcement).
+- Tavily: Web search provider integrated for curated legal context (policy whitelist of authoritative domains).
+- TF‑IDF: Term Frequency–Inverse Document Frequency; sparse vector representation for lexical retrieval.
+- “Handbuch der Rechtsförmlichkeit”: German federal handbook for legislative drafting; informs normalization and links.
+
+## References (APA)
+
+- Guo, C., Pleiss, G., Sun, Y., & Weinberger, K. Q. (2017). On Calibration of Modern Neural Networks. In ICML. 
+- Hevner, A. R., March, S. T., Park, J., & Ram, S. (2004). Design Science in Information Systems Research. MIS Quarterly, 28(1), 75–105.
+- Kalra, R., Wu, Z., Gulley, A., Hilliard, A., Guan, X., Koshiyama, A., & Treleaven, P. (2025). HyPA‑RAG: A Hybrid Parameter‑Adaptive RAG System for AI Legal and Policy Applications. NAACL Industry Track.
+- Park, M., Oh, H., Choi, E., & Hwang, W. (2025). LRAGE: Legal Retrieval Augmented Generation Evaluation Tool. arXiv:2504.01840.
+- Yuan, W., Cao, J., Jiang, Z., Kang, Y., Lin, J., Song, K., Lin, T., Yan, P., Sun, C., & Liu, X. (2024). Can Large Language Models Enhance Legal Reasoning with Insights from Multi‑Agent Collaboration? Findings of EMNLP.
