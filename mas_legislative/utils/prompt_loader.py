@@ -133,6 +133,21 @@ def load_prompt(name: str, *, lang: str = "de", variant: Optional[str] = None) -
         expanded_text = "\n".join(header_expanded + [expanded_text])
     # Prevent LangChain from interpreting JSON keys as variables
     expanded_text = _sanitize_braces_for_langchain(expanded_text)
+
+    # Optionally prepend a strict agent contract to enforce JSON schema output
+    try:
+        if str(os.getenv("STRICT_AGENT_CONTRACT", "0")) == "1":
+            contract = (
+                "SYSTEM CONTRACT: Antworte ausschliesslich mit einem einzigen JSON-Objekt, ohne Erklaertext.\n"
+                "Das JSON MUSS folgende Felder enthalten: \n"
+                "- issue: string\n- confidence: number (0..1)\n- citations: array[string] (mind. 1 Pinpoint)\n"
+                "- doctrine: array[string]\n- hierarchy: string\n- timeframe: string\n- remedy: string\n"
+                "- citation_doc_ids: array[string] (nur aus bereitgestellten retrieval.doc_id Werten)\n"
+                "Zusaetzliche, nicht spezifizierte Felder sind nicht erlaubt. Bei Unsicherheit: leere Strings/Arrays setzen.\n"
+            )
+            expanded_text = contract + "\n\n" + expanded_text
+    except Exception:
+        pass
     phash = _hash_text(expanded_text, files)
     return PromptBundle(
         text=expanded_text,

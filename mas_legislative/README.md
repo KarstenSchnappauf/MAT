@@ -225,6 +225,69 @@ The system generates comprehensive reports with the following structure, optimiz
 6. **Performance Transparency**: Technical metrics demonstrating analysis quality
 7. **O3-Reasoning Traces**: Detailed logical reasoning for complex legal conclusions
 
+## Ablauf der Deep-Research-Pipeline (kurz)
+
+**Planung und Setup**
+
+Planner (AdvancedPlannerAgent) baut Sequenz und Scratchpad auf; FAISS‑Preview des PDFs wird geladen (load_pdf_to_faiss).
+
+PDF wird in faiss_pdf_store mit juristischen Chunks (Art./§, „Leitsätze/Tenor/Gründe“, „Rn.“) + anchor/page_id indiziert; paralleler TF‑IDF‑Index.
+Agentenlauf mit Scratchpad
+
+Reihenfolge aus AGENT_MAP: ConstitutionEUVerifier → AdvancedCollisionDetector → AdvancedDelegationChecker → AdvancedTemporalLogicAgent → AdvancedStructureAgent → AdvancedLanguageReviewer.
+
+Jeder Agent erhält: chunk (PDF‑Ausschnitt), context (Top‑Treffer aus search_pdf_hybrid), scratchpad.
+
+**Tiefe Recherche (wann und wie?)**
+
+- In jedem Agentenlauf wird Kontext aus dem PDF per Hybrid‑Suche geholt:
+search_pdf_hybrid = FAISS (dense) + TF‑IDF (sparse), fusioniert; liefert chunk_type + anchor/page_id.
+- Falls ein Agent ein Finding mit niedriger Confidence produziert:
+Trigger: robust_smart_collection_search (Qdrant) auf Sammlungen bundesgesetze/eu_law
+Varianten‑Queries, gewichtete Fusion (dual_collection_search), adaptives top_k.
+Wenn weiter zu schwach: enable_deep_web=True → TavilyLegalSearch (whitelist: EUR‑Lex, Curia, BVerfG/juris).
+
+- Neuer Kontext wird dem Agenten für einen Retry übergeben; besserer Befund ersetzt den alten.
+
+**Case‑Law‑Brücke:**
+- FAISS‑Pinpoints (anchors/page_id) werden in finding.details gemerged.
+Zitations‑Normalisierung erzwingt Law‑Hints: „§ x Abs. y KSG“, „Art. x VO (EU) 2018/1999/2021/1119“, AEUV‑Artikel.
+- Reporting baut eine „Bezug zum BVerfG‑Urteil (Art. 20a GG)“-Sektion mit bis zu 3 Rn.-Snippets, sofern vorhanden.
+
+**Qualitätstore und Vertrag**
+
+Strict Agent Contract (optional per STRICT_AGENT_CONTRACT): JSON‑Schema Pflichtfelder; Parser/Repair vor Merge.
+
+**Gates (validate_phase1_gates):**
+
+evidence_tagger + gehärtete citations (Law‑Hints, CELEX/Instrument‑Tags).
+citation_enricher (Abs./Satz, ECLI/Rn. aus Text), hierarchy_tagger.
+EVAL_STRICT=1: blockt Case‑Law ohne ECLI oder Normen ohne Pinpoint.
+Gate‑Hinweise im Report: listet geblockte Findings + „welche Belege fehlen“ (ECLI/Rn. bzw. §/Art.+Abs./Satz).
+
+**Reporting und Quellen**
+
+Explainer generiert den Report; bei Bedarf Web‑Kontext (should_use_web_search_for_report, max. 3 Suchen).
+
+**Quellen‑Fußzeile:**
+
+- Tokens werden gehärtet (Law‑Hints).
+- resolve_links_for_citations erzeugt autoritative Links (gesetze‑im‑internet, - CELEX/EUR‑Lex, Curia/BVerfG/juris); leere Einträge werden übersprungen.
+
+**Telemetrie und Eval**
+
+- Jeder Agenten‑Step wird als RunRecord geloggt (Audit JSONL).
+- Optional --eval: Content‑only‑Gold (BVerfG PDF) via FAISS‑Goldindex; LCGS und Evidenz‑Submetriken in reports/eval_results.csv.
+
+**Wichtige Schalter**
+
+STRICT_AGENT_CONTRACT, EVAL_STRICT, ENABLE_CITATION_ENRICHER, BASELINE_NO_OVERLAY_FIX, PDF_COLUMN_MODE (Spalten), ENABLE_CASELAW (implizit über oben beschriebene Brücken), Web‑Suche nur wenn Heuristik es empfiehlt.
+
+
+
+
+
+
 ## 🧠 **Confidence Assessment & Quality Assurance**
 
 ### **Multi-Dimensional Confidence Framework**

@@ -311,7 +311,18 @@ class ExplainerAgent(BaseAgent):
             "enhancement_successful": web_search_metadata.get("available", False)
         }, web_search_metadata)
         
-        return self._normalize_report_dates(md)
+        # Nachbearbeitung des Markdown-Reports:
+        try:
+            import re
+            norm_md = self._normalize_report_dates(md)
+            # 1) Abschnitt "Handlungsempfehlungen" dauerhaft entfernen (egal welche Nummerierung)
+            norm_md = re.sub(r"\n##\s*7\.\s*Handlungsempfehlungen[\s\S]*?(?=\n##\s|\Z)", "\n", norm_md)
+            norm_md = re.sub(r"\n##\s*5\.\s*Handlungsempfehlungen[\s\S]*?(?=\n##\s|\Z)", "\n", norm_md)
+            md = norm_md
+        except Exception:
+            md = self._normalize_report_dates(md)
+
+        return md
 
     def should_use_web_search(self, findings_data: List[Dict]) -> bool:
         """
@@ -587,6 +598,11 @@ class ExplainerAgent(BaseAgent):
             if len(lines) >= 2 and "Stand:" in lines[1]:
                 lines[1] = re.sub(r"Stand:\s*[A-Za-zÄÖÜäöü]+\s+\d{4}", f"Stand: {current_m_y}", lines[1])
                 md = "\n".join(lines)
+            # Permanente Entfernung bestimmter Abschnitte
+            # 5. Umsetzungsfahrplan (Roadmap)
+            md = re.sub(r"\n##\s*5\.?\s*(Umsetzungsfahrplan|Roadmap)[\s\S]*?(?=\n##\s|\Z)", "\n", md)
+            # 7. Handlungsempfehlungen (auch mit Zusätzen wie "– kurz & prägnant")
+            md = re.sub(r"\n##\s*7\.?\s*Handlungsempfehlungen[\s\S]*?(?=\n##\s|\Z)", "\n", md)
             return md
         except Exception:
             return md

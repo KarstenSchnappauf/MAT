@@ -404,6 +404,9 @@ class PDFVectorStore:
 
         # Legal section patterns (German/EU law) with anchors
         section_patterns = [
+            # Randnummern: Accept variants like "Rn. 12", "Rdnr. 12", or leading numeric paragraphs "12 ..."
+            (r"^(?:Rn\.?|Rdnr\.?|Randnummer)\s*\d+[\s\S]*?(?=\n(?:Rn\.?|Rdnr\.?|Randnummer)\s*\d+|\Z)", "randnummer"),
+            (r"^\(?\d{1,4}\)?\s+[A-ZÄÖÜa-z].*?(?=\n\(?\d{1,4}\)?\s+[A-ZÄÖÜa-z]|\Z)", "randnummer"),
             # Paragraphs like: § 23 ... (Abs. 2 Satz 2)
             (r"^§\s*\d+[a-zA-Z]?[^\n]*?(?:\n.+?)*?(?=\n§|\nArt\.|\nArtikel|\nKapitel|\nAbschnitt|\Z)", "paragraph"),
             # Articles like: Art. 6 (1) ...
@@ -412,8 +415,6 @@ class PDFVectorStore:
             (r"^Leitsätze[\s\S]*?(?=\nTenor|\nGründe|\Z)", "leitsaetze"),
             (r"^Tenor[\s\S]*?(?=\nGründe|\nLeitsätze|\Z)", "tenor"),
             (r"^Gründe[\s\S]*?(?=\nTenor|\nLeitsätze|\Z)", "gruende"),
-            # Randnummern paragraphs (Rn. N ... until next Rn.)
-            (r"^Rn\.?\s*\d+[\s\S]*?(?=\nRn\.?\s*\d+|\Z)", "randnummer"),
             # Recitals: Erwägungsgrund(e) (1) ... or lines starting with (1) in recital block
             (r"^(?:Erwägungsgründe?|Recital)s?\s*\n(?:\(\d+\)[\s\S]*?)(?=\n\(\d+\)|\nArt\.|\nArtikel|\Z)", "recital"),
             # Chapters/Sections
@@ -437,6 +438,11 @@ class PDFVectorStore:
                 # Extract title and compute a stable anchor when possible
                 first_line = section_text.split("\n", 1)[0].strip()
                 anchor = ""
+                # Randnummer anchors like rn12
+                if section_type == "randnummer":
+                    m_rn = re.match(r"^(?:Rn\.?|Rdnr\.?|Randnummer|\(?)(\d{1,4})", first_line, flags=re.IGNORECASE)
+                    if m_rn:
+                        anchor = f"rn{m_rn.group(1)}"
                 # § anchors like §23(2)s2
                 m_para = re.search(r"§\s*(\d+[a-zA-Z]?)", first_line)
                 if m_para:
@@ -445,7 +451,7 @@ class PDFVectorStore:
                     satz_m = re.search(r"Satz\s*(\d+)|S\.?\s*(\d+)", section_text)
                     absn = abs_m.group(1) if abs_m and abs_m.group(1) else (abs_m.group(2) if abs_m else None)
                     satz = satz_m.group(1) if satz_m and satz_m.group(1) else (satz_m.group(2) if satz_m else None)
-                    anchor = f"§{par}"
+                    anchor = anchor or f"§{par}"
                     if absn:
                         anchor += f"({absn})"
                     if satz:
@@ -456,7 +462,7 @@ class PDFVectorStore:
                     if m_art:
                         art = m_art.group(1)
                         par_m = re.search(r"\((\d+)\)", section_text)
-                        anchor = f"art{art}"
+                        anchor = anchor or f"art{art}"
                         if par_m:
                             anchor += f"({par_m.group(1)})"
 
@@ -470,6 +476,52 @@ class PDFVectorStore:
                     "page_id": _page_id_for_offset(start_pos),
                     "anchor": anchor or ""
                 })
+
+        # If this looks like a court opinion but chunking is still coarse, resplit Gründe/numbered paragraphs into fine Randnummern
+        try:
+            looks_like_judgment = bool(re.search(r"\b(BVerfG|Leitsätze|Tenor|Gründe)\b", text, flags=re.IGNORECASE))
+            if looks_like_judgment and len(chunks) < 120:
+                rn_chunks: List[Dict[str, Any]] = []
+                # Build a robust RN splitter across the full text
+                for m in re.finditer(r"(?m)^(\(?\d{1,4}\)?)\s+.+?$", text):
+                    start = m.start()
+                    # Find the end by looking ahead to the next RN line
+                    nxt = re.search(r"(?m)^(\(?\d{1,4}\)?)\s+.+?$", text[m.end():])
+                    end = (m.end() + nxt.start()) if nxt else len(text)
+                    block = _strip_page_markers(text[start:end]).strip()
+                    if len(block) < 80:
+                        continue
+                    # Cap overly long RN blocks by splitting on sentence boundaries ~400-600 chars
+                    ptr = 0
+                    while ptr < len(block):
+                        slice_end = min(ptr + 600, len(block))
+                        # try to cut at sentence boundary
+                        cut = block.rfind('. ', ptr, slice_end)
+                        if cut == -1 or cut - ptr < 200:
+                            cut = slice_end
+                        segment = block[ptr:cut].strip()
+                        if len(segment) >= 120:
+                            first_ln = segment.split('\n', 1)[0].strip()
+                            # derive RN number from the heading at m.group(1)
+                            rn_num = re.sub(r"[^0-9]", "", m.group(1)) or ""
+                            anchor = f"rn{rn_num}" if rn_num else ""
+                            rn_chunks.append({
+                                "text": segment,
+                                "type": "randnummer",
+                                "section_title": first_ln,
+                                "start_pos": start + ptr,
+                                "end_pos": start + cut,
+                                "length": len(segment),
+                                "page_id": _page_id_for_offset(start + ptr),
+                                "anchor": anchor,
+                            })
+                        ptr = cut
+                # If we produced a meaningful set, prefer these over coarse Gründe/semantic chunks
+                if len(rn_chunks) >= 50:
+                    # keep any existing 
+                    chunks = [c for c in chunks if c.get("type") not in ("gruende", "semantic")] + rn_chunks
+        except Exception:
+            pass
 
         # If no legal sections found, create semantic chunks
         if not chunks:

@@ -542,6 +542,60 @@ def robust_smart_collection_search(
 
     return best
 
+
+def deep_web_research(query: str, max_results: int = 6) -> List[Dict[str, Any]]:
+    """Dedicated deep web research: Tavily advanced search with legal domains.
+    Supervisor-style retries: vary topics/operators/domains on 0 results.
+    Returns list of {title, url, snippet}.
+    """
+    try:
+        # Use convenience function to avoid calling the instance directly
+        from mas_legislative.tools.tavily_search import search_legal_topic
+    except Exception:
+        return []
+
+    def _pack(res: Dict[str, Any]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for r in (res.get("results") or []):
+            if isinstance(r, dict):
+                out.append({
+                    "title": r.get("title", ""),
+                    "url": r.get("url", ""),
+                    "snippet": (r.get("content", "") or "")[:280]
+                })
+        return out
+
+    # Strategy pools
+    domain_groups = [
+        ["bverfg.de", "eur-lex.europa.eu"],
+        ["curia.europa.eu", "juris.de"],
+        ["gesetze-im-internet.de", "bundestag.de"],
+    ]
+    topic_variants = [
+        query,
+        f"{query} verfassungsrechtliche Bewertung",
+        f"{query} Rechtsprechung",
+        f"{query} Kommentar Auslegung",
+    ]
+
+    results: List[Dict[str, Any]] = []
+    for topics in topic_variants:
+        # progressively widen operators/domains
+        for domains in domain_groups:
+            if len(results) >= max_results:
+                break
+            topic_with_sites = f"{topics} site:" + " OR site:".join(domains)
+            try:
+                res = search_legal_topic(topic_with_sites, context="Deep web legal research")
+                packed = _pack(res)
+                results.extend([x for x in packed if x])
+            except Exception:
+                continue
+        if len(results) >= max_results:
+            break
+
+    return results[:max_results]
+
 # Additional utility functions for collection management
 def get_available_collections() -> List[str]:
     """Get list of available collections"""

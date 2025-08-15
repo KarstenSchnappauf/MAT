@@ -70,13 +70,52 @@ def evidence_tagger(finding: Finding) -> Finding:
     except Exception:
         pass
     citations = resolve_and_normalize_citations(candidate_texts)
-    # Normalize citations (synonyms + §§ splitting)
-    finding.citations = normalize_citations_list(citations)
+    # Harden normalization with Law-Hints and CELEX/Instrument tags where detectable
+    base = normalize_citations_list(citations)
+    hardened: List[str] = []
+    for c in base:
+        s = str(c).strip()
+        # Enforce law hints for statutes
+        if re.search(r"^§\s*\d+", s) and "KSG" not in s and re.search(r"klimaschutzgesetz|ksg", (finding.issue + str(finding.details)).lower()):
+            s = s + " KSG"
+        # EU instruments: annotate VO/RL with year/number if present in context text
+        if re.search(r"\bArt\.", s) and not re.search(r"\bAEUV|TFEU|\(EU\)|VO|Richtlinie", s):
+            ctx = (finding.issue + "\n" + " ".join(candidate_texts)).lower()
+            if "2018/1999" in ctx:
+                s = s + " VO (EU) 2018/1999"
+            elif "2021/1119" in ctx:
+                s = s + " VO (EU) 2021/1119"
+        hardened.append(s)
+    # Enforce pinpoint shape: prefer ECLI/Rn; else Art./§ + Abs./Satz with Law-Hint
+    # If none present, attempt to synthesize from detected anchors
+    anchors = []
+    try:
+        det = finding.details or {}
+        anchors = [str(a) for a in (det.get("anchors") or []) if isinstance(a, (str, int))]
+    except Exception:
+        anchors = []
+    enforced: List[str] = []
+    for s in hardened:
+        # Keep ECLI/Rn as-is
+        if re.search(r"ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+", s) or re.search(r"\bRn\.?\s*\d{1,4}\b", s):
+            enforced.append(s)
+            continue
+        # Ensure Art./§ carry Abs./Satz if plausible from text
+        if re.search(r"^Art\.", s) and not re.search(r"Abs\.", s):
+            m = re.search(r"\(\d+\)", "\n".join(candidate_texts))
+            s = s + (f" Abs. {m.group(0).strip('()')}" if m else "")
+        if re.search(r"^§\s*\d+", s) and not re.search(r"Abs\.", s):
+            m = re.search(r"Abs\.?\s*(\d+)", "\n".join(candidate_texts))
+            s = s + (f" Abs. {m.group(1)}" if m else "")
+        enforced.append(s)
+    if not enforced and anchors:
+        enforced = anchors[:1]
+    finding.citations = enforced or hardened
     # Mirror citations into details["citations"] for downstream consumers (e.g., LCGS mapper)
     if finding.details is None:
         finding.details = {}
     try:
-        finding.details["citations"] = citations
+        finding.details["citations"] = finding.citations
     except Exception:
         # Ensure details acts like a dict even if mutated elsewhere
         finding.details = dict(finding.details or {})
@@ -290,6 +329,30 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
         # Naming normalization and temporal hints first
         f = _naming_normalizer(f)
         f = _temporal_guard(f)
+        # Strict contract: require JSON-only shape with mandatory fields
+        if bool(int(os.getenv("STRICT_AGENT_CONTRACT", "0"))):
+            try:
+                # ensure mandatory fields exist
+                missing = []
+                if not getattr(f, "issue", None):
+                    missing.append("issue")
+                if getattr(f, "confidence", None) is None:
+                    missing.append("confidence")
+                # citations filled after evidence_tagger below; here enforce types
+                if not isinstance(getattr(f, "details", {}) or {}, dict):
+                    f.details = {}
+                if not isinstance(getattr(f, "citations", []), list):
+                    f.citations = []
+                if not isinstance(getattr(f, "doctrine", []), list):
+                    f.doctrine = []
+                if not isinstance(getattr(f, "citation_doc_ids", []), list):
+                    f.citation_doc_ids = []
+                if missing:
+                    blocked.append({"issue": getattr(f, "issue", "(missing)"), "reason": f"missing_fields:{','.join(missing)}"})
+                    continue
+            except Exception as e:
+                blocked.append({"issue": getattr(f, "issue", "(error)"), "reason": f"strict_contract_error:{e}"})
+                continue
         if not disable_evidence:
             f = evidence_tagger(f)
             # Optional enrichment to meet strict pinpoint requirements

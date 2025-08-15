@@ -48,10 +48,10 @@ class TavilyLegalSearch:
         if self.available:
             self.search_tool = TavilySearchResults(
                 api_key=TAVILY_API_KEY,
-                max_results=5,
+                max_results=6,
                 search_depth="advanced",
                 include_answer=True,
-                include_raw_content=False
+                include_raw_content=True
             )
         else:
             self.search_tool = None
@@ -61,6 +61,37 @@ class TavilyLegalSearch:
             "api_key_configured": bool(TAVILY_API_KEY),
             "search_depth": "advanced" if self.available else "unavailable"
         })
+
+    def _normalize_tool_output(self, raw: Any) -> List[Dict[str, Any]]:
+        """Normalize Tavily tool output into a list of result dicts.
+
+        Handles variants:
+        - list[dict]
+        - dict with 'results' key
+        - JSON string (loads to dict/list)
+        - plain string → extract URLs as minimal results
+        """
+        import re
+        if isinstance(raw, list):
+            return [r for r in raw if isinstance(r, dict)]
+        if isinstance(raw, dict):
+            if isinstance(raw.get("results"), list):
+                return [r for r in raw.get("results") if isinstance(r, dict)]
+            # langchain Tool sometimes wraps under 'output'
+            out = raw.get("output")
+            if isinstance(out, list):
+                return [r for r in out if isinstance(r, dict)]
+            if isinstance(out, str):
+                raw = out  # fallthrough to str parsing
+        if isinstance(raw, str):
+            try:
+                j = json.loads(raw)
+                return self._normalize_tool_output(j)
+            except Exception:
+                # very weak fallback: extract URLs
+                urls = re.findall(r"https?://[^\s)]+", raw)
+                return [{"title": "", "url": u, "content": ""} for u in urls]
+        return []
 
     def search_current_legal_context(self, findings: List[Dict], max_searches: int = 3) -> Dict[str, Any]:
         """
@@ -99,11 +130,42 @@ class TavilyLegalSearch:
             try:
                 logger.log_agent_progress("TAVILY", f"Executing search {i+1}/{len(search_queries)}", query[:100])
                 
-                # Execute search with German legal context
-                enhanced_query = f"Deutschland Recht Gesetz {query} site:bverfg.de OR site:juris.de OR site:eur-lex.europa.eu"
-                results = self.search_tool.invoke({"query": enhanced_query})
-                
-                processed_results = self._process_search_results(results, query)
+                # Execute search with German legal context (extended domain whitelist)
+                enhanced_query = (
+                    f"Deutschland Recht Gesetz {query} "
+                    f"site:bverfg.de OR site:juris.de OR site:eur-lex.europa.eu OR site:curia.europa.eu OR site:gesetze-im-internet.de"
+                )
+                results_raw = None
+                try:
+                    # Preferred path for Tool API
+                    results_raw = self.search_tool.invoke({"query": enhanced_query})
+                except Exception:
+                    # Fallback: some versions expect a plain string
+                    results_raw = self.search_tool.run(enhanced_query)
+
+                normalized = self._normalize_tool_output(results_raw)
+                processed_results = self._process_search_results(normalized, query)
+
+                # Supervisor fallback: broaden query if empty
+                if not processed_results:
+                    # 1) Remove site restriction
+                    fallback_query = f"{query} Verfassungsrecht EU Recht"
+                    try:
+                        results_raw_fb = self.search_tool.invoke({"query": fallback_query})
+                    except Exception:
+                        results_raw_fb = self.search_tool.run(fallback_query)
+                    normalized_fb = self._normalize_tool_output(results_raw_fb)
+                    processed_results = self._process_search_results(normalized_fb, query)
+
+                if not processed_results:
+                    # 2) English bridge if still empty
+                    english_query = f"{query} constitutional court EU law site:eur-lex.europa.eu OR site:curia.europa.eu"
+                    try:
+                        results_raw_en = self.search_tool.invoke({"query": english_query})
+                    except Exception:
+                        results_raw_en = self.search_tool.run(english_query)
+                    normalized_en = self._normalize_tool_output(results_raw_en)
+                    processed_results = self._process_search_results(normalized_en, query)
                 all_results.extend(processed_results)
                 
                 search_metadata["queries_executed"] += 1
@@ -172,11 +234,26 @@ class TavilyLegalSearch:
         if context:
             query_parts.append(context[:100])  # Limit context length
         
-        query = " ".join(query_parts) + " site:bverfg.de OR site:juris.de OR site:eur-lex.europa.eu"
+        query = " ".join(query_parts) + " site:bverfg.de OR site:juris.de OR site:eur-lex.europa.eu OR site:curia.europa.eu OR site:gesetze-im-internet.de"
         
         try:
-            results = self.search_tool.invoke({"query": query})
-            processed_results = self._process_search_results(results, topic)
+            results_raw = None
+            try:
+                results_raw = self.search_tool.invoke({"query": query})
+            except Exception:
+                results_raw = self.search_tool.run(query)
+
+            normalized = self._normalize_tool_output(results_raw)
+            processed_results = self._process_search_results(normalized, topic)
+
+            # Fallbacks if empty
+            if not processed_results:
+                query_fb = f"{topic} Verfassungsrecht EU Recht"
+                try:
+                    raw_fb = self.search_tool.invoke({"query": query_fb})
+                except Exception:
+                    raw_fb = self.search_tool.run(query_fb)
+                processed_results = self._process_search_results(self._normalize_tool_output(raw_fb), topic)
             
             result = {
                 "available": True,
