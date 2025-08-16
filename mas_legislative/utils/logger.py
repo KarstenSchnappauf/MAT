@@ -67,6 +67,7 @@ class AgentLogger:
             "STRUCTURE_AGENT": {"emoji": "🏗️", "color": Colors.CYAN},
             "LANGUAGE_REVIEWER": {"emoji": "📝", "color": Colors.MAGENTA},
             "EXPLAINER": {"emoji": "📄", "color": Colors.BRIGHT_WHITE},
+            "EVAL": {"emoji": "🧪", "color": Colors.BRIGHT_CYAN},
             "WORKFLOW": {"emoji": "🔄", "color": Colors.GREEN},
             "SYSTEM": {"emoji": "⚙️", "color": Colors.YELLOW}
         }

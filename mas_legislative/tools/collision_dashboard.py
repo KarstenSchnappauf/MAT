@@ -35,12 +35,12 @@ class CollisionDashboard:
     def __init__(self):
         # O3 Model for enhanced recommendations
         from langchain_openai import ChatOpenAI
-        from mas_legislative.config import OPENAI_API_KEY
+        from mas_legislative.config import OPENAI_API_KEY, AGENT_MODEL, O3_REASONING_TEMPERATURE
         
         # 🆕 O3 Model for enhanced dashboard recommendations
         self.o3_model = ChatOpenAI(
-            model="o3",
-            temperature=1,
+            model=AGENT_MODEL,
+            temperature=O3_REASONING_TEMPERATURE,
             openai_api_key=OPENAI_API_KEY
         )
         

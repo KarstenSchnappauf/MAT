@@ -24,13 +24,17 @@ class ConstitutionEUVerifier(BaseAgent):
             "Du prüfst Textabschnitte wie ein Richter des BVerfG: streng dogmatisch und mit Pinpoint‑Zitaten. "
             "Primärmaßstab: Grundgesetz, insbesondere Art. 20a GG (intertemporale Freiheitssicherung, CO₂‑Restbudget, Pfadpflicht). "
             "EU‑Recht nur, wenn unmittelbar entscheidungserheblich; sonst als Kontext notieren. "
+            "Bevorzuge autoritative Quellen (BVerfG, BGH, EuGH/Curia, EUR‑Lex) und beachte Aktualität der Rechtsprechung. "
             "Antworte als JSON: { 'issue': str, 'confidence': 0-1, 'norm_refs': list, 'citations': list, 'hierarchy': str, 'remedy': str }"
         )
         self.model_name = AGENT_MODEL
-        self.llm = ChatOpenAI(model=self.model_name, temperature=0.0, openai_api_key=OPENAI_API_KEY)
-        # O3 model for enforced reasoning pass
+        if str(self.model_name).lower().startswith("o"):
+            self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+        else:
+            self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
+        # O3 model for enforced reasoning pass (no temperature for O-models)
         try:
-            self.o3_model = ChatOpenAI(model="o3", temperature=1)
+            self.o3_model = ChatOpenAI(model=AGENT_MODEL, temperature=1)
         except Exception:
             self.o3_model = None
         self.primary_prompt = ChatPromptTemplate.from_messages([
@@ -43,12 +47,22 @@ class ConstitutionEUVerifier(BaseAgent):
             ("system", (
                 "Du führst eine umfassende Verfassungs- und EU-Rechtsprüfung durch. "
                 "Du hast Zugriff auf deutsche Gesetze UND EU-Recht. Nutze beide Quellen optimal. "
+                "Für Themen mit verfügbaren Hard‑Truths (z. B. Incident/Bußgelder/Governance/Kategorien) sind EU‑Pinpoints"
+                " (Art./Abs.) UND nationale Pinpoints (§/Abs.) ZWINGEND zu nennen und gegen Kernvorgaben zu prüfen. "
                 "Antworte als JSON: {{'issue': str, 'confidence': 0-1, 'norm_refs': list, 'severity': str, "
                 "'constitutional_analysis': str, 'eu_law_analysis': str, 'final_assessment': str, "
                 "'remedy': 'amend|narrow-interpret|disapply', 'hierarchy': 'eu_primacy|lex_specialis|lex_posterior|gg_supremacy'}}"
             )),
             ("user", "DRAFT_CHUNK:\n{chunk}\n---\nDE_CONTEXT:\n{de_context}\n---\nEU_CONTEXT:\n{eu_context}")
         ])
+
+        # Reasoning best practices (o3): JSON‑Zwang & Doppel‑Evidenz in Constraints
+        self.system_prompt += (
+            "\n\nCONSTRAINTS:\n"
+            "- Gib ausschließlich valides JSON zurück (keine Prosa).\n"
+            "- Pflicht: Pinpoint + Kurz‑Zitatfenster (±N Tokens) mit Validierung; bei Mangel abstain + needs_additional_sources=true.\n"
+            "CHECKLISTE (nicht ausgeben): [Pinpoint] [Zitatfenster] [Hierarchy/Remedy] [Hard‑Truths‑Abgleich wenn erkennbar]\n"
+        )
 
         # Enforced fields prompt (o3) to guarantee remedy/hierarchy/citations
         self.enforced_fields_prompt = ChatPromptTemplate.from_messages([
@@ -103,7 +117,7 @@ class ConstitutionEUVerifier(BaseAgent):
             if eu_retry and eu_retry.confidence > (best.confidence or 0.0):
                 best = eu_retry
             # O3 enforced pass with mandatory fields if still low (<0.65)
-            if (best.confidence or 0.0) < 0.65:
+            if int(os.getenv("REASONING_FORCE", "0")) == 1 or (best.confidence or 0.0) < 0.65:
                 try:
                     enforced = self._o3_enforced_pass(chunk)
                 except Exception:

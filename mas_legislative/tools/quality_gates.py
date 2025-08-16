@@ -2,7 +2,52 @@ from typing import List, Dict, Any, Optional
 import os
 import re
 from mas_legislative.agents.base import Finding
+from mas_legislative.config import (
+    EVIDENCE_WINDOW_TOKENS,
+    EVIDENCE_FUZZY_THRESHOLD,
+    EVIDENCE_FUZZY_THRESHOLD_RN,
+    REQUIRE_PINPOINT_IN_QUERY,
+    STRICT_DUAL_EVIDENCE,
+    # canonical policy flags
+    REQUIRE_CANONICAL,
+    CANONICAL_STRICT,
+    REQUIRE_ECLI_RN,
+)
+import math
+
+
+def _tokenize(text: str) -> List[str]:
+    return [t for t in re.split(r"\W+", (text or "").lower()) if t]
+
+
+def _fuzzy_score(a: str, b: str) -> float:
+    ta = set(_tokenize(a))
+    tb = set(_tokenize(b))
+    if not ta or not tb:
+        return 0.0
+    inter = len(ta & tb)
+    uni = len(ta | tb)
+    return inter / uni
+
+
+def _extract_quote_window(doc_text: str, anchor: str, window_tokens: int) -> Dict[str, Any]:
+    tokens = _tokenize(doc_text)
+    if not tokens:
+        return {"text": "", "start_offset": 0, "end_offset": 0}
+    # naive: find first occurrence of any anchor token
+    a_toks = [t for t in _tokenize(anchor) if t]
+    pos = 0
+    for i, t in enumerate(tokens):
+        if t in a_toks:
+            pos = i
+            break
+    start = max(0, pos - window_tokens)
+    end = min(len(tokens), pos + window_tokens)
+    snippet = " ".join(tokens[start:end])
+    return {"text": snippet, "start_offset": start, "end_offset": end}
 from .citation_resolver import resolve_and_normalize_citations
+from .link_resolver import resolve_links_for_citations, to_canonical_sources
+from urllib.parse import urlparse
 from .norm_normalizer import normalize_citations_list, normalize_norm_refs, looks_like_counter_norm
 
 
@@ -357,6 +402,107 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
             f = evidence_tagger(f)
             # Optional enrichment to meet strict pinpoint requirements
             f = citation_enricher(f)
+            # Dual-evidence: quote extraction + fuzzy validation
+            try:
+                # anchor token from citations or details.anchors
+                anchor_token = None
+                if getattr(f, "citations", []):
+                    anchor_token = str(f.citations[0])
+                if not anchor_token and isinstance(f.details, dict):
+                    anchors = [str(a) for a in (f.details.get("anchors") or []) if isinstance(a, (str, int))]
+                    anchor_token = anchors[0] if anchors else None
+                # naive content source from details or placeholders
+                doc_text = ""
+                if isinstance(f.details, dict):
+                    blob_parts = []
+                    for k, v in f.details.items():
+                        if isinstance(v, str):
+                            blob_parts.append(v)
+                    doc_text = "\n".join(blob_parts)
+                quote = _extract_quote_window(doc_text, anchor_token or f.issue, EVIDENCE_WINDOW_TOKENS)
+                if isinstance(f.details, dict):
+                    f.details.setdefault("quote_span", quote)
+                # Fuzzy validation
+                expected = anchor_token or f.issue
+                score = _fuzzy_score(quote.get("text", ""), expected)
+                # Randnummer: mildere Schwelle (heuristisch am Issue erkennbar)
+                rn_like = bool(re.search(r"\brn\.", (f.issue or ""), flags=re.IGNORECASE))
+                thr = EVIDENCE_FUZZY_THRESHOLD_RN if rn_like else EVIDENCE_FUZZY_THRESHOLD
+                passed = score >= thr
+                ev = {"fuzzy_score": round(score, 3), "passed": passed, "threshold": thr}
+                if isinstance(f.details, dict):
+                    f.details.setdefault("evidence_validation", ev)
+                # Enforce in strict dual-evidence mode
+                if STRICT_DUAL_EVIDENCE and not passed:
+                    if strict_eval:
+                        blocked.append({
+                            "issue": f.issue,
+                            "reason": "dual_evidence_fuzzy_fail",
+                            "severity": f.severity,
+                        })
+                        continue
+                    else:
+                        # downgrade to policy note in non-eval runs
+                        f.type = "note"
+                        f.severity = "info"
+                        f.details = dict(f.details or {})
+                        f.details.setdefault("policy_note", True)
+                        f.details.setdefault("validation_warning", "dual_evidence_failed")
+            except Exception:
+                # best-effort only
+                pass
+        # Canonical link enforcement
+        try:
+            # Build a small token list from citations and details.citations
+            tokens_for_links = list(getattr(f, "citations", []) or [])
+            if isinstance(getattr(f, "details", None), dict):
+                dc = f.details.get("citations") or []
+                if isinstance(dc, list):
+                    tokens_for_links.extend([str(x) for x in dc])
+            link_rows = resolve_links_for_citations([str(x) for x in tokens_for_links if x])
+            canon = to_canonical_sources(link_rows)
+            # annotate in details
+            if isinstance(f.details, dict):
+                f.details.setdefault("canonical_sources", canon)
+            # also project into structured field if present in model
+            try:
+                f.canonical_sources = canon  # type: ignore[attr-defined]
+            except Exception:
+                pass
+            # Policy: block mirrors if official available
+            official_domains = {"eur-lex.europa.eu", "curia.europa.eu", "www.gesetze-im-internet.de", "www.bundesverfassungsgericht.de", "juris.bundesverfassungsgericht.de"}
+            def _domain(u: str) -> str:
+                try:
+                    return urlparse(u).netloc.lower()
+                except Exception:
+                    return ""
+            has_official = any(_domain(x.get("canonical_uri", "")) in official_domains for x in canon)
+            only_mirrors = canon and not has_official
+            if REQUIRE_CANONICAL and only_mirrors and CANONICAL_STRICT:
+                if strict_eval:
+                    blocked.append({
+                        "issue": f.issue,
+                        "reason": "missing_canonical_source",
+                        "severity": f.severity,
+                    })
+                    continue
+                else:
+                    # downgrade to note in non-eval mode
+                    f.type = "note"
+                    f.severity = "info"
+                    f.details = dict(f.details or {})
+                    f.details.setdefault("policy_note", True)
+                    f.details.setdefault("validation_warning", "missing_canonical_source")
+            if REQUIRE_CANONICAL and only_mirrors and not CANONICAL_STRICT:
+                f.confidence = max(0.0, float(getattr(f, "confidence", 0.5)) - 0.15)
+                if isinstance(f.details, dict):
+                    f.details.setdefault("source_policy", {"official_available": False, "mirrors_blocked": False})
+            else:
+                if isinstance(f.details, dict):
+                    f.details.setdefault("source_policy", {"official_available": has_official, "mirrors_blocked": CANONICAL_STRICT and has_official})
+        except Exception:
+            pass
+
         if not disable_hierarchy:
             f = hierarchy_tagger(f)
         # Mapping/EU competence guards after citations are present
@@ -402,13 +548,25 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
             # Case-law without ECLI → block in strict
             case_like = any(re.search(r"\b(BVerfG|BGH|BVerwG|EuGH)\b|\b(Urt\.|Urteil|Beschl\.|Beschluss)\b|\bAz\.\b", str(cit), flags=re.IGNORECASE) for cit in f.citations)
             has_ecli = any(re.search(r"ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+", str(cit)) for cit in f.citations)
-            if case_like and not has_ecli:
-                blocked.append({
-                    "issue": f.issue,
-                    "reason": "case_law_without_ecli",
-                    "severity": f.severity,
-                })
-                continue
+            if case_like and REQUIRE_ECLI_RN and not has_ecli:
+                if strict_eval:
+                    blocked.append({
+                        "issue": f.issue,
+                        "reason": "case_law_without_ecli",
+                        "severity": f.severity,
+                    })
+                    continue
+                else:
+                    f.type = "note"
+                    f.severity = "info"
+                    f.details = dict(f.details or {})
+                    f.details.setdefault("policy_note", True)
+                    f.details.setdefault("validation_warning", "case_law_without_ecli")
+            # If ECLI present but no Randnummer token, apply mild downgrade in strict mode
+            if case_like and has_ecli and REQUIRE_ECLI_RN and not any(re.search(r"\b(Rn\.|Randnummer|para\.?\s*\d+)\b", str(cit), flags=re.IGNORECASE) for cit in f.citations):
+                f.confidence = max(0.0, float(getattr(f, "confidence", 0.5)) - 0.1)
+                if isinstance(f.details, dict):
+                    f.details.setdefault("warnings", []).append("ECLI ohne Randnummer – leichte Abwertung")
             if not has_pinpoint:
                 blocked.append({
                     "issue": f.issue,
@@ -416,6 +574,21 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
                     "severity": f.severity,
                 })
                 continue
+            # Require pinpoint token present in the search query (guard)
+            if REQUIRE_PINPOINT_IN_QUERY:
+                # Heuristic: at least one citation token must be present in issue text
+                issue = (f.issue or "").lower()
+                token_present = any(str(c).lower().split()[0] in issue for c in f.citations)
+                if not token_present:
+                    if STRICT_DUAL_EVIDENCE:
+                        blocked.append({
+                            "issue": f.issue,
+                            "reason": "missing_pinpoint_token_in_query",
+                            "severity": f.severity,
+                        })
+                        continue
+                    else:
+                        f.confidence = max(0.0, float(getattr(f, "confidence", 0.5)) - 0.15)
 
         # If evidence gate is disabled, do not block on missing citations
         if disable_evidence or f.citations:
@@ -428,11 +601,20 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
                 f.details["scope_note"] = "Relabeled to Policy Note due to missing concrete counter-norm"
             processed.append(f)
         else:
-            blocked.append({
-                "issue": f.issue,
-                "reason": "missing_citation",
-                "severity": f.severity,
-            })
+            if strict_eval:
+                blocked.append({
+                    "issue": f.issue,
+                    "reason": "missing_citation",
+                    "severity": f.severity,
+                })
+            else:
+                # non-eval: include as policy note with explicit warning
+                f.type = "note"
+                f.severity = "info"
+                f.details = dict(f.details or {})
+                f.details.setdefault("policy_note", True)
+                f.details.setdefault("validation_warning", "missing_citation")
+                processed.append(f)
         # In strict eval mode, downgrade EU‑only context to policy note to avoid scope noise
         if strict_eval and processed and processed[-1] is f:
             issue_text = (f.issue or "").lower()

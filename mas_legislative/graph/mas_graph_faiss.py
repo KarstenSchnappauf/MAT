@@ -35,6 +35,7 @@ from mas_legislative.agents.temporal_agent import AdvancedTemporalLogicAgent
 from mas_legislative.agents.structure_agent import AdvancedStructureAgent
 from mas_legislative.agents.language_reviewer import AdvancedLanguageReviewer
 from mas_legislative.agents.explainer import ExplainerAgent
+from mas_legislative.agents.eval_agent import EvalAgent
 from mas_legislative.utils.logger import logger
 import json
 from mas_legislative.tools.quality_gates import validate_phase1_gates
@@ -91,6 +92,7 @@ def build_faiss_graph():
 
     planner = AdvancedPlannerAgent()
     explainer = ExplainerAgent()
+    judge = EvalAgent()
 
     def preprocess_and_load_faiss(state):
         logger.log_step_progress(1, 4, "Enhanced document preprocessing - PDF to FAISS vector store or prompt-only init")
@@ -474,6 +476,48 @@ def build_faiss_graph():
                 except Exception as enrich_err:
                     logger.log_error(agent_key.upper(), enrich_err, {"action": "pinpoint_enrichment"})
 
+                # Runtime judge evaluation & conditional retry
+                try:
+                    eval_result = judge.evaluate_finding_runtime(finding, {
+                        "agent": agent_key,
+                        "expected_complexity": (state.get("scratchpad").shared_context.get("expected_complexity") if state.get("scratchpad") else "")
+                    })
+                except Exception:
+                    eval_result = {"decision": "approve", "score": 0.0}
+
+                # Retry logic based on decision
+                if eval_result.get("decision") in ("retry_enforced", "retry_deep"):
+                    logger.log_agent_progress(agent_key.upper(), "runtime_judge_retry", str(eval_result))
+                    combined_context = context_text
+                    try:
+                        # deep retrieval for retry_deep
+                        if eval_result.get("decision") == "retry_deep":
+                            from mas_legislative.tools.retrieval import robust_smart_collection_search
+                            cols = state.get("collections", ["bundesgesetze", "eu_law"]) or ["bundesgesetze", "eu_law"]
+                            rs = robust_smart_collection_search(query=chunk_text, collections=cols, top_k=max(20, TOP_K), confidence_threshold=0.6, max_retries=2, enable_deep_web=True)
+                            combined_sections = [r.get("content", "") for r in rs.get("results", [])]
+                            if state.get("faiss_available", False):
+                                from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
+                                pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=16) or []
+                                combined_sections.extend([h.get("content", "") for h in pdf_hits])
+                            combined_context = "\n\n".join([c for c in combined_sections if c])[:12000] or context_text
+                    except Exception:
+                        combined_context = context_text
+
+                    # Enforced prompt path where supported
+                    try:
+                        if hasattr(agent, "_o3_enforced_pass"):
+                            enforced = agent._o3_enforced_pass(chunk_text)
+                            if enforced and getattr(enforced, "confidence", 0.0) > getattr(finding, "confidence", 0.0):
+                                finding = enforced
+                        else:
+                            # fallback: rerun with combined_context
+                            finding_retry = agent.run(chunk=chunk_text, context=combined_context, scratchpad=scratchpad)
+                            if finding_retry and getattr(finding_retry, "confidence", 0.0) > getattr(finding, "confidence", 0.0):
+                                finding = finding_retry
+                    except Exception:
+                        pass
+
                 updated_findings = list(state.get("findings") or []) + [finding]
 
                 # Low-confidence feedback loop: trigger retrieval retry (selected agents)
@@ -570,6 +614,41 @@ def build_faiss_graph():
             }
 
         return _node
+
+    # Dedicated judge node for transparent logging between agents
+    def judge_node(state):
+        try:
+            findings = state.get("findings", []) or []
+            if not findings:
+                return {}
+            last = findings[-1]
+            issue_preview = (last.get("issue") if isinstance(last, dict) else getattr(last, "issue", "")) or ""
+            logger.log_agent_start("EVAL", "runtime_judge_node", {
+                "agent_step": state.get("agent_index", 0),
+                "issue_preview": str(issue_preview)[:140]
+            })
+            result = judge.evaluate_finding_runtime(last, {
+                "expected_complexity": (state.get("scratchpad").shared_context.get("expected_complexity") if state.get("scratchpad") else "")
+            })
+            # Attach judge result into finding.details for transparency
+            try:
+                if isinstance(last, dict):
+                    det = last.get("details") or {}
+                    if not isinstance(det, dict):
+                        det = {}
+                    det["judge_evaluation"] = result
+                    last["details"] = det
+                else:
+                    det = getattr(last, "details", {}) or {}
+                    if isinstance(det, dict):
+                        det["judge_evaluation"] = result
+                        last.details = det  # type: ignore[attr-defined]
+            except Exception:
+                pass
+            logger.log_agent_output("EVAL", "runtime_judge_node", result)
+        except Exception as e:
+            logger.log_error("EVAL", e, {"action": "runtime_judge_node"})
+        return {}
 
     # Router function with explicit path map to avoid extra edges
     CANONICAL_AGENT_KEYS = [
@@ -744,6 +823,49 @@ def build_faiss_graph():
 
             enriched.append(d)
 
+        # Domain Hard‑Truths Gate (pluggable providers; currently includes NIS2)
+        try:
+            from mas_legislative.tools.hard_truths import match_topics, validate_against_rules, required_anchors_for_topic
+            hardened: List[Dict[str, Any]] = []
+            for d in enriched:
+                if not isinstance(d, dict):
+                    hardened.append(d)  # pass through
+                    continue
+                topic_ids = match_topics(d.get('issue','') + ' ' + ' '.join(d.get('citations') or []))
+                if not topic_ids:
+                    hardened.append(d)
+                    continue
+                # For each matched topic, validate and enforce pinpoints (EU + national)
+                ok_all = True
+                reasons_all = []
+                for tid in topic_ids:
+                    vres = validate_against_rules(tid, d.get('issue',''), d.get('citations') or [])
+                    if not vres.get('ok', True):
+                        ok_all = False
+                        reasons_all.extend(vres.get('reasons') or [])
+                        # attach correction hint
+                        d.setdefault('details', {})
+                        d['details'].setdefault('corrections', [])
+                        if vres.get('correction_hint'):
+                            d['details']['corrections'].append(vres['correction_hint'])
+                # Enforce EU + National anchors presence via details.hard_truths
+                anchors = {}
+                for tid in topic_ids:
+                    eu_req, nat_req = required_anchors_for_topic(tid)
+                    anchors[tid] = {"eu": eu_req, "national": nat_req}
+                d.setdefault('details', {})
+                d['details']['hard_truths'] = anchors
+                if not ok_all:
+                    # downrank confidence to reflect violation
+                    try:
+                        d['confidence'] = min(float(d.get('confidence', 0.5)), 0.45)
+                    except Exception:
+                        d['confidence'] = 0.45
+                hardened.append(d)
+            enriched = hardened
+        except Exception:
+            pass
+
         # If after filtering we have zero gap findings, synthesize structured gaps from indicators
         has_gap = any(((getattr(x, 'type', '') or (x.get('type') if isinstance(x, dict) else '')).lower() == 'gap') for x in enriched)
         if not has_gap:
@@ -834,6 +956,50 @@ def build_faiss_graph():
                     # quality tag can be added at RunRecord level if needed
                 enriched[i] = d
 
+        # Consensus-aware confidence recomputation across validated findings
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA, Finding as _F
+            class _TmpAssess(_BA):
+                def run(self, *args, **kwargs):
+                    return None
+            assessor = _TmpAssess()
+            scratchpad_ref = state.get('scratchpad', None)
+            for i, f in enumerate(enriched):
+                d = f if isinstance(f, dict) else (f.dict() if hasattr(f, 'dict') else None)
+                if not isinstance(d, dict):
+                    continue
+                try:
+                    model_f = _F(**d)
+                except Exception:
+                    # Try to coerce minimal fields
+                    try:
+                        model_f = _F(issue=str(d.get('issue','')), confidence=float(d.get('confidence',0.0)))
+                    except Exception:
+                        continue
+                context_for_assess = {
+                    "retrieved_documents": [],
+                    "query": d.get('issue','')[:160],
+                    "expected_complexity": ((getattr(scratchpad_ref, 'shared_context', {}) or {}).get('expected_complexity') if scratchpad_ref else ""),
+                    "all_findings": enriched,
+                    "scratchpad": scratchpad_ref,
+                }
+                try:
+                    cm = assessor.assess_confidence(model_f, context_for_assess)
+                    # Write back metrics and normalized confidence
+                    d['confidence_metrics'] = {
+                        "overall_confidence": cm.overall_confidence,
+                        "factors": cm.factors,
+                        "reasoning": cm.reasoning,
+                        "needs_additional_sources": cm.needs_additional_sources,
+                        "recommended_actions": cm.recommended_actions,
+                    }
+                    d['confidence'] = cm.overall_confidence
+                    enriched[i] = d
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
         validated_findings = enriched
 
         return {
@@ -879,13 +1045,25 @@ def build_faiss_graph():
         validated_findings = state.get("validated_findings", state.get("findings", []))
         blocked_findings = state.get("blocked_findings", [])
 
-        # Use only validated findings for reporting
+        # Use only validated findings for reporting; if empty, fall back to raw findings to avoid empty reports
         vf_json_list = []
-        for vf in validated_findings:
-            if hasattr(vf, 'dict'):
-                vf_json_list.append(vf.dict())
-            elif isinstance(vf, dict):
-                vf_json_list.append(vf)
+        if validated_findings:
+            for vf in validated_findings:
+                if hasattr(vf, 'dict'):
+                    vf_json_list.append(vf.dict())
+                elif isinstance(vf, dict):
+                    vf_json_list.append(vf)
+        else:
+            # fallback: use raw findings (minus hard errors) to ensure report content exists
+            for rf in state.get("findings", []) or []:
+                if hasattr(rf, 'severity') and getattr(rf, 'severity') == 'error':
+                    continue
+                if isinstance(rf, dict) and rf.get('severity') == 'error':
+                    continue
+                if hasattr(rf, 'dict'):
+                    vf_json_list.append(rf.dict())
+                elif isinstance(rf, dict):
+                    vf_json_list.append(rf)
         findings_json = json.dumps(vf_json_list, ensure_ascii=False, indent=2)
 
         # Helper: append authoritative links footer for all pinpoint citations
@@ -954,15 +1132,27 @@ def build_faiss_graph():
             try:
                 if resolve_links_for_citations:
                     link_rows = resolve_links_for_citations(uniq[:20])
-                    for row in link_rows:
-                        # Nur autoritative Originalquellen ausgeben (kein Tavily-Search-Link)
-                        primary = row.get('primary_url')
-                        secondary = row.get('secondary_url', primary)
-                        if not primary or 'api.tavily.com' in str(primary):
-                            continue
-                        if 'api.tavily.com' in str(secondary):
-                            secondary = primary
-                        lines.append(f"- {row['token']}: {primary} | Zweitcheck: {secondary}")
+                    # Map to canonical sources (publisher/version if available)
+                    try:
+                        from mas_legislative.tools.link_resolver import to_canonical_sources
+                        canon = to_canonical_sources(link_rows)
+                        for c in canon:
+                            primary = c.get('canonical_uri')
+                            if not primary or 'api.tavily.com' in str(primary):
+                                continue
+                            pub = c.get('publisher', '')
+                            vdate = c.get('version_date', '')
+                            meta = f" [{pub}{(' – ' + vdate) if vdate else ''}]" if pub or vdate else ""
+                            lines.append(f"- {c.get('token')}: {primary}{meta}")
+                    except Exception:
+                        for row in link_rows:
+                            primary = row.get('primary_url')
+                            secondary = row.get('secondary_url', primary)
+                            if not primary or 'api.tavily.com' in str(primary):
+                                continue
+                            if 'api.tavily.com' in str(secondary):
+                                secondary = primary
+                            lines.append(f"- {row['token']}: {primary} | Zweitcheck: {secondary}")
                 else:
                     for t in uniq[:20]:
                         lines.append(f"- {t}")
@@ -1089,6 +1279,14 @@ def build_faiss_graph():
                 report_md += "\n\n---\n### Validierungs-Notizen (Phase 1)\n"
                 report_md += f"Es wurden {len(blocked)} Findings aufgrund fehlender Pinpoint-Zitate zurückgehalten.\n"
 
+            # Append confidence factor breakdown section (if confidence_metrics present)
+            try:
+                from mas_legislative.agents.explainer import ExplainerAgent as _X
+                _tmp_expl = _X()
+                report_md = _tmp_expl._append_confidence_breakdown_table(findings_json, report_md)
+            except Exception:
+                pass
+
             updates = {
                 "report_md": report_md,
                 "validated_findings": validated_findings,
@@ -1187,8 +1385,11 @@ def build_faiss_graph():
     # Add agent nodes
     for agent_key in CANONICAL_AGENT_KEYS:
         g.add_node(agent_key, _run_agent(agent_key))
-        # after each agent, go back to route for next decision
-        g.add_edge(agent_key, "route")
+        # after each agent, go to judge, then back to route for next decision
+        g.add_edge(agent_key, "judge")
+    # Judge node between agents
+    g.add_node("judge", judge_node)
+    g.add_edge("judge", "route")
 
     # Conditional edges from router with explicit path map
     path_map = {key: key for key in CANONICAL_AGENT_KEYS}

@@ -28,9 +28,9 @@ class AdvancedDelegationChecker(BaseAgent):
     def __init__(self):
         super().__init__()
         
-        # O3 Model for detailed reasoning
+        # O3 Model for detailed reasoning (no temperature for O-models)
         self.o3_model = ChatOpenAI(
-            model="o3",
+            model=AGENT_MODEL,
             temperature=1
         )
         
@@ -67,6 +67,7 @@ class AdvancedDelegationChecker(BaseAgent):
             "Nutze verfügbare METADATEN (law_title, paragraph_number, references, legal_terms) "
             "für präzise Analyse.\n\n"
             "VERPFLICHTEND: Mindestens EIN Pinpoint-Zitat im Feld 'citations' (ECLI+Rn. bei Rechtsprechung ODER Art./§ mit Abs./Satz bei Normen).\n\n"
+            "Quellenpräferenz: BVerfG/BGH/Curia/EUR‑Lex/gii (autoritative Links), Aktualität der Rechtsprechung beachten.\n\n"
             
             "Antworte als JSON mit vollständiger Art. 80 GG Analyse:\n"
             "{{\n"
@@ -96,9 +97,18 @@ class AdvancedDelegationChecker(BaseAgent):
             "  'citation_sources': ['BGH-Standard Format mit Qdrant-IDs']\n"
             "}}"
         )
+        self.system_prompt_standard += (
+            "\n\nCONSTRAINTS:\n"
+            "- Gib ausschließlich valides JSON gemäß Schema zurück (keine Prosa).\n"
+            "- Doppelter Evidenznachweis (Pinpoint + Kurz‑Zitatfenster mit Validierung) Pflicht; bei Mangel abstain + needs_additional_sources=true.\n"
+            "CHECKLISTE (nicht ausgeben): [Pinpoint] [Zitatfenster] [Zitiergebot] [Adressat] [Hard‑Truths wenn erkennbar]\n"
+        )
         
         self.model_name = AGENT_MODEL
-        self.llm = ChatOpenAI(model=self.model_name, temperature=0.0, openai_api_key=OPENAI_API_KEY)
+        if str(self.model_name).lower().startswith("o"):
+            self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+        else:
+            self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
         
         # O3 Reasoning Prompt für detaillierte Art. 80 GG Begründungen
         self.o3_reasoning_prompt = ChatPromptTemplate.from_messages([
@@ -140,7 +150,10 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
                 "RETRIEVED_CONTEXT:\n{context}\n\n"
                 "SCRATCHPAD_KOLLISIONEN:\n{collision_context}\n\n"
                 "CUSTOM_PROMPT:\n{custom_prompt}\n\n"
-                "Führe eine systematische Delegationsanalyse mit Kollisions-Awareness durch."
+                "Führe eine systematische Delegationsanalyse mit Kollisions-Awareness durch.\n\n"
+                "Wenn Themen mit verfügbaren Hard‑Truths betroffen sind (z. B. Incident/Bußgelder/Governance/Kategorien),"
+                " stelle die relevanten EU‑Pinpoints (Art./Abs.) und die nationalen Pinpoints (§/Abs.) zwingend dar und"
+                " prüfe gegen die Kernvorgaben (Fristen, Sanktionsrahmen, Pflichtschulungen, Kategorien)."
             ))
         ])
         

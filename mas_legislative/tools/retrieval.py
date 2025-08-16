@@ -430,6 +430,18 @@ def _generate_query_variants(query: str) -> List[str]:
     variants.append(f"Deutschland Recht Gesetz {q}")
     # Add EU focus
     variants.append(f"EU Recht Richtlinie Verordnung {q}")
+    # NIS2 hard‑truth topic seeds (anchors)
+    try:
+        from mas_legislative.tools.hard_truths import match_topics, required_anchors_for_topic
+        topics = match_topics(q)
+        for tid in topics:
+            eu_req, nat_req = required_anchors_for_topic(tid)
+            if eu_req:
+                variants.append("NIS2 " + " ".join(list(dict.fromkeys(eu_req[:6]))))
+            if nat_req:
+                variants.append("BSIG-E " + " ".join(list(dict.fromkeys(nat_req[:6]))))
+    except Exception:
+        pass
     # Extract simple citations and emphasize
     try:
         import re

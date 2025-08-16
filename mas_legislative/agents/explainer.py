@@ -16,10 +16,11 @@ from mas_legislative.utils.prompt_loader import load_prompt
 class ExplainerAgent(BaseAgent):
     def __init__(self):
         # O3 Model for enhanced reasoning and recommendations
-        self.o3_model = ChatOpenAI(
-            model="o3",
-            temperature=1
-        )
+        # Ensure O-models are called with supported temperature (default 1). For non-O models, temperature set via llm below.
+        if str(AGENT_MODEL).lower().startswith("o"):
+            self.o3_model = ChatOpenAI(model=AGENT_MODEL, temperature=1)
+        else:
+            self.o3_model = ChatOpenAI(model=AGENT_MODEL, temperature=AGENT_TEMPERATURE)
         
         _pb = load_prompt("explainer", lang="de")
         self.system_prompt = _pb.text if _pb else (
@@ -75,7 +76,10 @@ class ExplainerAgent(BaseAgent):
         )
         
         self.model_name = AGENT_MODEL
-        self.llm = ChatOpenAI(model=self.model_name, temperature=0.0, openai_api_key=OPENAI_API_KEY)
+        if str(AGENT_MODEL).lower().startswith("o"):
+            self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+        else:
+            self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
         
         # 🆕 Enhanced citation formatting with verification
         self.citation_formatter = {
@@ -162,7 +166,7 @@ class ExplainerAgent(BaseAgent):
             # Check if enhanced features are beneficial
             should_enhance = self.should_use_web_search(findings_data)
             
-            if should_enhance:
+            if should_enhance or int(os.getenv("REASONING_FORCE", "0")) == 1:
                 logger.log_agent_progress("EXPLAINER", "O3-Enhanced report generation with web context")
                 md = self.run_with_web_context(findings_json, enable_web_search=True, custom_prompt=custom_prompt)
                 return self._normalize_report_dates(md + gold_header)
@@ -321,6 +325,46 @@ class ExplainerAgent(BaseAgent):
             md = self._normalize_report_dates(md)
 
         return md
+
+    def _append_confidence_breakdown_table(self, findings_json: str, md: str) -> str:
+        """Append a compact confidence factor breakdown for validated findings, if available."""
+        try:
+            data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
+            rows = []
+            for f in data[:12]:  # cap to 12 rows for brevity
+                cm = f.get("confidence_metrics") if isinstance(f, dict) else None
+                if not isinstance(cm, dict):
+                    continue
+                fac = cm.get("factors") or {}
+                rows.append((
+                    (f.get("issue", "") or "")[:48],
+                    f.get("confidence", 0.0),
+                    round(float(fac.get("source_quality", 0.0)), 2),
+                    round(float(fac.get("reasoning_consistency", 0.0)), 2),
+                    round(float(fac.get("technical_performance", 0.0)), 2),
+                    round(float(fac.get("content_complexity", 0.0)), 2),
+                ))
+            if not rows:
+                return md
+            lines = [
+                "\n\n---\n### Confidence‑Faktoren (Auszug)",
+                "| Finding | Conf | Source | Reasoning | Consensus | Tech | Complexity |",
+                "|---|---:|---:|---:|---:|---:|---:|",
+            ]
+            for f in data[:12]:
+                cm = f.get("confidence_metrics") or {}
+                fac = cm.get("factors") or {}
+                title = (f.get("issue", "") or "")[:48]
+                conf = float(f.get("confidence", 0.0))
+                src = float(fac.get("source_quality", 0.0) or 0.0)
+                rea = float(fac.get("reasoning_consistency", 0.0) or 0.0)
+                con = float(fac.get("cross_agent_consensus", 0.0) or 0.0)
+                tec = float(fac.get("technical_performance", 0.0) or 0.0)
+                com = float(fac.get("content_complexity", 0.0) or 0.0)
+                lines.append(f"| {title} | {conf:.2f} | {src:.2f} | {rea:.2f} | {con:.2f} | {tec:.2f} | {com:.2f} |")
+            return md + "\n" + "\n".join(lines)
+        except Exception:
+            return md
 
     def should_use_web_search(self, findings_data: List[Dict]) -> bool:
         """

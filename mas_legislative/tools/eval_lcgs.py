@@ -339,12 +339,17 @@ def _pred_findings_to_section_checks(preds_findings: List[Any], gold_index: Dict
 
     for f in preds_findings:
         d = _to_dict(f)
-        # Skip gap-only items to avoid noisy queries
-        if (d.get("type") or "").lower() == "gap":
-            continue
-        total_findings += 1
+        # Previously: skipped all gaps. New: include gap findings if they carry anchors/citations/refs
+        is_gap = (d.get("type") or "").lower() == "gap"
         refs = _extract_refs(d)
         citations = _extract_citations(d, refs)
+        details = d.get("details", {}) or {}
+        has_anchors = isinstance(details.get("anchors"), list) and len(details.get("anchors") or []) > 0
+        if is_gap and not (citations or refs or has_anchors):
+            # drop only unanchored gaps
+            continue
+        total_findings += 1
+        # refs/citations already computed above
         # If gold is BVerfG and finding is purely EU‑oriented, skip it to avoid false negatives,
         # because BVerfG reviews only against the German Constitution (GG).
         if is_bverfg and _is_pure_eu(refs, citations, d.get("issue", "")):
@@ -787,6 +792,122 @@ def _pinpoint_accuracy(preds: List[Any]) -> float:
         if any(_tokenize_citation(c)["is_pinpoint"] for c in cits):
             pin += 1
     return (pin / total) if total else 0.0
+
+
+def _dual_evidence_pass_rate(preds: List[Any]) -> float:
+    total = 0
+    passed = 0
+    for f in preds:
+        d = _to_dict(f)
+        det = d.get("details", {}) or {}
+        ev = det.get("evidence_validation") if isinstance(det, dict) else None
+        if isinstance(ev, dict):
+            total += 1
+            if bool(ev.get("passed")):
+                passed += 1
+    return (passed / total) if total else 0.0
+
+
+def _canonical_compliance_rate(preds: List[Any]) -> float:
+    official = {"eur-lex.europa.eu", "curia.europa.eu", "www.gesetze-im-internet.de", "www.bundesverfassungsgericht.de", "juris.bundesverfassungsgericht.de"}
+    def _domain(u: str) -> str:
+        try:
+            from urllib.parse import urlparse
+            return urlparse(u).netloc.lower()
+        except Exception:
+            return ""
+    total = 0
+    ok = 0
+    for f in preds:
+        d = _to_dict(f)
+        det = d.get("details", {}) or {}
+        canon = det.get("canonical_sources") or d.get("canonical_sources") or []
+        if not isinstance(canon, list):
+            continue
+        if not canon:
+            continue
+        total += 1
+        has_official = any(_domain(x.get("canonical_uri", "")) in official for x in canon if isinstance(x, dict))
+        if has_official:
+            ok += 1
+    return (ok / total) if total else 0.0
+
+
+def _has_case_without_ecli(preds: List[Any]) -> bool:
+    import re
+    pat_ecli = r"ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+"
+    for f in preds:
+        d = _to_dict(f)
+        cits = (d.get("citations") or []) + (d.get("details", {}).get("citations") or [])
+        if not cits:
+            continue
+        case_like = any(re.search(r"\b(BVerfG|BGH|BVerwG|EuGH|Urteil|Beschluss|Az\.)\b", str(c), flags=re.IGNORECASE) for c in cits)
+        has_ecli = any(re.search(pat_ecli, str(c)) for c in cits)
+        if case_like and not has_ecli:
+            return True
+    return False
+
+
+def _consensus_score(preds: List[Any]) -> float:
+    import re
+    items = []
+    for f in preds:
+        d = _to_dict(f)
+        issue = str(d.get("issue", ""))
+        cits = [str(c) for c in (d.get("citations") or [])]
+        toks = set(re.findall(r"(art\.?\s*\d+|§\s*\d+[a-z]*|ecli:[^\s]+|gg|aeuv|tfeu|nis2|richtlinie|vo\s*\(eu\))", (issue + " " + " ".join(cits)), flags=re.IGNORECASE))
+        items.append(toks)
+    n = len(items)
+    if n <= 1:
+        return 0.5
+    scores = []
+    for i in range(n):
+        agree = 0
+        total = 0
+        for j in range(n):
+            if i == j:
+                continue
+            total += 1
+            if items[i] & items[j]:
+                agree += 1
+        scores.append(agree / total if total else 0.5)
+    return float(sum(scores) / len(scores)) if scores else 0.5
+
+
+def _compute_bundle_score(preds: List[Any], lcgs_value: float | None) -> Dict[str, Any]:
+    # Submetrics
+    lcgs_c = float(lcgs_value or 0.0)
+    pin_rate = _pinpoint_accuracy(preds)
+    dual_rate = _dual_evidence_pass_rate(preds)
+    canon_rate = _canonical_compliance_rate(preds)
+    consensus = _consensus_score(preds)
+    # Weighted bundle
+    score = 0.40 * lcgs_c + 0.20 * pin_rate + 0.20 * dual_rate + 0.10 * canon_rate + 0.10 * consensus
+    # Hard gate violations
+    hard_fail = _has_case_without_ecli(preds)
+    # Decision thresholds
+    min_part = min(pin_rate, dual_rate, canon_rate, consensus, lcgs_c)
+    if hard_fail:
+        decision = "fail"
+    elif score >= 0.70 and min_part >= 0.55:
+        decision = "pass"
+    elif score >= 0.50:
+        decision = "warn"
+    else:
+        decision = "fail"
+    return {
+        "score": round(float(score), 4),
+        "decision": decision,
+        "subs": {
+            "bundle_lcgs_content": round(lcgs_c, 4),
+            "bundle_pinpoint_rate": round(pin_rate, 4),
+            "bundle_dual_evidence_rate": round(dual_rate, 4),
+            "bundle_canonical_rate": round(canon_rate, 4),
+            "bundle_consensus": round(consensus, 4),
+            "bundle_hard_fail": hard_fail,
+            "bundle_min_part": round(min_part, 4),
+        },
+    }
 
 
 def _ece_from_confidences(preds: List[Any], num_bins: int = 10) -> Dict[str, Any]:

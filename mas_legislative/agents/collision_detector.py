@@ -32,9 +32,9 @@ class AdvancedCollisionDetector(BaseAgent):
     def __init__(self):
         super().__init__()
         
-        # O3 Model for detailed reasoning
+        # O3 Model for detailed reasoning (no temperature for O-models)
         self.o3_model = ChatOpenAI(
-            model="o3",
+            model=AGENT_MODEL,
             temperature=1
         )
         
@@ -43,6 +43,8 @@ class AdvancedCollisionDetector(BaseAgent):
             "Du bist ein hochspezialisierter Kollisionsdetektor für deutsche und EU-Rechtsanalyse. "
             "Analysiere JEDEN Textabschnitt systematisch auf drei Kollisionstypen. Nutze den RETRIEVED_CONTEXT "
             "(Qdrant: 'bundesgesetze' und 'eu_law') PRIORITÄR als Belegbasis und liefere präzise Pinpoint‑Zitate.\n\n"
+            "Bevorzuge autoritative Quellen (BVerfG, BGH, EuGH/Curia, EUR‑Lex) und beachte Aktualität der Rechtsprechung. "
+            "Kennzeichne Pinpoints (ECLI/Rn. bei Rechtsprechung; Art./§ + Abs./Satz bei Normen).\n\n"
             
             "**VERTIKALE KONFLIKTE** (EU-Recht ↔ Deutsches Recht):\n"
             "- Prüfe Vorrang des EU-Rechts (Art. 23 GG)\n"
@@ -90,9 +92,22 @@ class AdvancedCollisionDetector(BaseAgent):
             "  'norm_refs': ['vollständige normbezeichnungen mit anker (z. B. Art. 23(1), §24(2) S. 2)']\n"
             "}}"
         )
+
+        # Reasoning best practices (o3): klare Constraints & Ausgabeformat
+        self.system_prompt_standard += (
+            "\n\nCONSTRAINTS:\n"
+            "- Gib ausschließlich valides JSON gemäß OUTPUT_SCHEMA zurück. Keine zusätzliche Prosa.\n"
+            "- Doppelter Evidenznachweis: (1) Pinpoint MUSS vorhanden sein; (2) Kurz‑Zitatfenster (±N Tokens) um den Anker mit Validierung.\n"
+            "- Wenn Belege fehlen oder unsicher: antworte mit einem JSON, das 'details.abstain=true' und 'details.needs_additional_sources=true' enthält.\n"
+            "CHECKLISTE (nicht ausgeben): [Pinpoint] [Zitatfenster] [Hard‑Truths‑Abgleich, falls erkennbar] [Hierarchy/Remedy bei Kollision]\n"
+        )
         
         self.model_name = AGENT_MODEL
-        self.llm = ChatOpenAI(model=self.model_name, temperature=0.0, openai_api_key=OPENAI_API_KEY)
+        # Reasoning models (o*) ignore/forbid temperature; pass only when supported
+        if str(self.model_name).lower().startswith("o"):
+            self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+        else:
+            self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
         
         # O3 Reasoning Prompt (retrieval-aware, remedy/hierarchy consistency)
         self.o3_reasoning_prompt = ChatPromptTemplate.from_messages([
@@ -132,7 +147,10 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 "DRAFT_CHUNK:\n{chunk}\n\n"
                 "RETRIEVED_CONTEXT:\n{context}\n\n" 
                 "CUSTOM_PROMPT:\n{custom_prompt}\n\n"
-                "Führe eine systematische Kollisionsanalyse durch."
+                "Führe eine systematische Kollisionsanalyse durch.\n\n"
+                "Wenn das Thema zu bekannten Hard‑Truths gehört (z. B. NIS2 Incident/Bußgelder/Art.20/Kategorien),"
+                " gib ZWINGEND die relevanten EU‑Pinpoints (Art./Abs.) und nationalen Pinpoints (§/Abs.) an und prüfe die Aussagen"
+                " gegen die Kernvorgaben."
             ))
         ])
         
@@ -181,6 +199,14 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             "mode": scratchpad.research_mode,
             "collision_detected": bool(finding.collision_data)
         })
+        # Attach minimal performance metrics for downstream confidence assessment
+        try:
+            if isinstance(finding.performance_metrics, dict):
+                finding.performance_metrics["analysis_duration"] = duration
+            else:
+                finding.performance_metrics = {"analysis_duration": duration}
+        except Exception:
+            pass
         
         logger.log_agent_output("ADVANCED_COLLISION_DETECTOR", "collision_analysis", {
             "collision_detected": bool(finding.collision_data),
@@ -265,9 +291,9 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             if parsed_data.get("requires_web_research", False) or parsed_data.get("collision_type") == "vertical":
                 web_research_results = self._conduct_eugh_research(parsed_data)
             
-            # 5. O3-Enhanced reasoning if required
+            # 5. O3-Enhanced reasoning (forced by config or when required)
             detailed_reasoning = ""
-            if parsed_data.get("requires_o3_reasoning", False) or parsed_data.get("collision_severity") in ["critical", "high"]:
+            if int(os.getenv("REASONING_FORCE", "0")) == 1 or parsed_data.get("requires_o3_reasoning", False) or parsed_data.get("collision_severity") in ["critical", "high"]:
                 detailed_reasoning = self._generate_o3_reasoning(parsed_data, web_research_results, context)
             
             # 6. Enhanced citation formatting

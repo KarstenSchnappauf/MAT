@@ -373,11 +373,21 @@ The system employs a confidence assessment framework that evaluates the reliabil
 - **Source Verification**: Web sources undergo accessibility and credibility validation
 - **Collection Coverage**: Comprehensive search across both `bundesgesetze` and `eu_law` collections
 
+Implementation (no code):
+- The retrieval layer computes an overall retrieval‑confidence from result quality (top and average similarity), number of results, and collection diversity. This gives the system a quantitative signal of source quality and coverage across `bundesgesetze` and `eu_law`.
+- Web sources are automatically verified for reachability and categorized (e.g., BVerfG/BGH/EU‑Institution/Legal DB). Verified sources are preferred and clearly labeled in the report. Authority level and recency are reflected in reporting and source summaries; they are currently not hard‑weighted into the numeric finding‑confidence.
+- Low coverage or weak retrieval‑confidence triggers adaptive retries with query variants, higher `top_k`, and EU‑biased weighting when EU cues are present.
+
 #### **2. Legal Reasoning Consistency (Weight: 30%)**
 - **Logical Coherence**: Step-by-step reasoning follows established legal methodology
 - **Precedent Alignment**: Analysis consistent with established jurisprudence and doctrine
 - **Constitutional Hierarchy**: Proper respect for norm hierarchy (GG > Federal Law > Regulations)
 - **O3-Enhanced Validation**: Advanced reasoning model validates logical conclusions (cf. reasoning‑aware planning and contract enforcement; Hevner et al., 2004, "Design Science in Information Systems Research")
+
+Implementation (no code):
+- Agents produce structured findings (issue, citations, doctrine, hierarchy, remedy). Validation gates normalize and enforce key fields so that doctrinal and hierarchy signals are consistently present before reporting.
+- When findings are weak, an O3‑enhanced pass is invoked to complete missing elements (remedy/hierarchy/citations) and to strengthen the reasoning narrative.
+- Finding‑confidence includes proxies that reward specificity (e.g., precise norm references and detailed issue descriptions). Full step‑by‑step reasoning is captured in details and surfaced in reports, while numeric confidence remains a compact signal.
 
 #### **3. Cross-Agent Consensus (Weight: 20%)**
 - **Multi-Agent Agreement**: Independent agents reaching similar conclusions increases confidence
@@ -385,17 +395,30 @@ The system employs a confidence assessment framework that evaluates the reliabil
 - **Collision Consistency**: Collision findings corroborated across specialized agents
 - **Contradiction Detection**: Automatic identification and resolution of conflicting findings
 
+Implementation (no code):
+- A shared scratchpad propagates intermediate collision findings and insights so downstream agents operate with awareness of prior results (e.g., delegation/temporal/language agents read collision context).
+- When findings are merged, higher‑confidence results prevail and omissions/citations are conservatively unified. This reduces contradictions in the final set.
+- An explicit “consensus score” is not yet computed; agreement currently manifests via reuse of shared context and consistent gating before reporting. A dedicated consensus metric is planned.
+
 #### **4. Technical Performance Metrics (Weight: 15%)**
 - **Retrieval Quality**: Semantic similarity scores and document relevance assessment
 - **Processing Completeness**: Successful completion of all planned analysis steps
 - **Error Rate**: Absence of system errors or fallback conditions
 - **Response Time**: Analysis completion within expected timeframes
 
+Implementation (no code):
+- Each agent tracks timing and attaches lightweight diagnostics (e.g., retrieval attempts, confidence of searches, applied fallbacks). These metrics feed the dashboard and audit logs.
+- Robust fallbacks (adaptive retrieval, EU‑bias, web context) keep error rates low and make processing completeness visible. Technical metrics are not yet folded into the numeric finding‑confidence but are used for transparency and triage.
+
 #### **5. Content Complexity Assessment (Weight: 10%)**
 - **Legal Domain Complexity**: EU law, constitutional law considered more complex
 - **Norm Interaction Density**: Higher number of interacting legal provisions increases complexity
 - **Temporal Dimension**: Transitional periods and implementation deadlines add complexity
 - **Custom Prompt Specificity**: More specific user instructions generally improve focus and confidence
+
+Implementation (no code):
+- The planner estimates complexity from the task/document/prompt and defaults to deep‑research for complex topics (EU/constitutional/collision). Deep mode increases search breadth (`top_k`), biases collection selection, and sequences agents accordingly.
+- Complexity affects research depth and sequencing; the numeric finding‑confidence itself remains a compact four‑signal score for stability.
 
 ### **Dynamic Confidence Thresholds & Automated Actions**
 
@@ -404,10 +427,16 @@ The system employs a confidence assessment framework that evaluates the reliabil
 - Professional-grade analysis suitable for legal review
 - Complete citation standards and source verification
 
+Implementation (no code):
+- Findings are reported as‑is with dashboard surfacing and authoritative link resolution. No additional retrieval/web escalation is required.
+
 #### **🟡 Medium Confidence (0.5-0.79)**
 - Analysis with confidence warnings and limitations
 - Recommendation for additional expert review
 - Suggestions for supplementary research or sources
+
+Implementation (no code):
+- The reporter considers web‑enhancement for current context (authoritative domains). Confidence reasoning and recommendations are attached to guide follow‑up research.
 
 #### **🔴 Low Confidence (<0.5)**
 - **Automatic Deep Research Mode** activation (activate retrieval fusions consistent with HyPA‑RAG style adaptivity; Kalra et al., 2025, "HyPA‑RAG: A Hybrid Parameter‑Adaptive RAG System")
@@ -415,6 +444,9 @@ The system employs a confidence assessment framework that evaluates the reliabil
 - **Expert Review Requirements** clearly flagged
 - **Additional Collection Search** recommendations
 - **Specific Research Gaps** identified for manual investigation
+
+Implementation (no code):
+- A feedback loop retries retrieval with query variants, higher `top_k`, and EU‑biased weighting when indicated; optional web‑context is added. If a constitutional/EU finding remains weak, an O3‑enforced pass supplies missing remedy/hierarchy/citations. Very low scores are filtered during validation to protect report quality.
 
 ### **Transparency & Quality Assurance**
 
@@ -424,6 +456,10 @@ Every analysis includes:
 - **Quality Limitations**: Specific factors that may limit analysis reliability
 - **Improvement Recommendations**: Concrete steps to enhance analysis quality
 - **Source Traceability**: Complete audit trail of all sources and reasoning steps
+
+Implementation (no code):
+- Each finding carries a per‑finding confidence with a short, human‑readable explanation and actionable recommendations. The dashboard shows confidence values; reports append authoritative source links for cited pinpoints.
+- Audit JSONL captures retrieval context, agents involved, and key fields for traceability. Evaluation provides a lightweight calibration proxy (ECE and reliability bins) to monitor how well confidence aligns with supported pinpoints over time.
 
 ## 🏗️ **Technical Architecture & Implementation**
 
@@ -471,7 +507,8 @@ graph TD
     C --> D["Scratchpad Initialization"]
     D --> E["Primary Collision Detection"]
     E --> F["Per-Agent Execution (Router)"]
-    F --> V["Phase-1 Validation (Evidence + Hierarchy + Normalization)"]
+    F --> J["Judge Node (Runtime Eval + Conditional Retry)"]
+    J --> V["Phase-1 Validation (Evidence + Hierarchy + Normalization)"]
     V --> G["Collision Dashboard Generation"]
     G --> H["Web Enhancement Decision"]
     H --> I["Professional Report Output"]
@@ -503,8 +540,9 @@ graph LR
         P["AdvancedPlannerAgent (O3)"]
     end
 
-    subgraph Flow ["Router & Validation"]
+    subgraph Flow ["Router, Judge & Validation"]
         R["Router (explicit path_map)"]
+        J["Judge Node (Runtime Eval)"]
         V["Phase-1 Validation (Evidence + Hierarchy + Normalization)"]
     end
 
@@ -524,7 +562,7 @@ graph LR
 
     subgraph Infrastructure ["Infrastructure Layer"]
         F["FAISS (full PDF) Semantic Search"]
-        Q["Qdrant: bundesgesetze(0.4) + eu_law(0.6)"]
+        Q["Qdrant: bundesgesetze + eu_law"]
         T["Tavily Web Search"]
         D["Collision Dashboard"]
     end
@@ -536,6 +574,12 @@ graph LR
     R --> A4 --> S
     R --> A5 --> S
     R --> A6 --> S
+    A1 --> J --> R
+    A2 --> J --> R
+    A3 --> J --> R
+    A4 --> J --> R
+    A5 --> J --> R
+    A6 --> J --> R
     S --> V --> X
     X --> D
 
@@ -635,7 +679,7 @@ Notes:
 ### Was der neue LCGS misst (High‑level)
 The LCGS is a content‑only metric: it measures whether the normative anchors cited in the predictions (articles/paragraphs/Randnummern) are indeed findable in the reference judgment (Gold PDF). It does not assess doctrinal subsumption but evidence coverage — “can the claimed pinpoint be located in the gold text?” This aligns with evidence‑level evaluation in legal RAG where precision/recall/F1 are computed at citation granularity (see Park et al., 2025, "LRAGE: Legal Retrieval Augmented Generation Evaluation Tool").
 
-### Schritt‑für‑Schritt Berechnung
+### Schritt‑für‑Schritt Berechnung (Content‑only + Bundle)
 1) Gold‑PDF aufbereiten
    - Was: Referenzdatei `BVerfG_Klimaschutz_2021_Urteil.pdf` wird geladen und indexiert.
    - Wie: Volltext laden und in die PDF‑FAISS‑Schicht geben (`load_pdf_to_faiss`). Chunking erkennt juristische Struktur inkl. Leitsätze, Tenor, Gründe, Randnummern (`chunk_type ∈ {leitsaetze, tenor, gruende, randnummer, article, paragraph}`) mit `anchor`/`page_id`.
@@ -656,10 +700,19 @@ The LCGS is a content‑only metric: it measures whether the normative anchors c
    - Wie (weiche Regeln): Treffer `chunk_type ∈ {randnummer, article, paragraph}` UND normalisierter Score ≥ 0.6 ODER die Query (Anchor) ist als Substring im Treffertext enthalten. Falls Hybrid leer, aber Heuristik `find_matches` fündig: ebenfalls bestätigt.
    - Warum: Typ‑Filter begrenzt auf evidenztragende Einheiten. Score‑Schwelle + Substring‑Backup balanciert Robustheit (OCR/Noise) und Präzision. Heuristik dient als Fallback bei harten Fällen.
 
-5) Aggregation zum Score
-   - Was: LCGS = bestätigte Items / alle geprüften Items (0–1); „raw“ ist identisch.
-   - Wie: Zähler „confirmed“ und „total“ aus Schritt 4. CSV‑Logging mit Diagnostik (confirmed, total, Gold‑Meta).
-   - Warum: Einfach, interpretierbar, direkt auf Evidenz‑Deckung bezogen. Für Masterthesis gut begründbar.
+5) Aggregation zum Content‑Score
+   - Was: LCGS_content = confirmed / total (0–1); „raw“ identisch.
+   - Wie: Zähler „confirmed“ und „total“ aus Schritt 4. CSV‑Logging mit Diagnostik (confirmed, total, Gold‑Meta, coverage).
+   - Warum: Einfach, interpretierbar, evidenzfokussiert.
+
+6) Bundle‑Score (Systemqualität)
+   - Teilmetriken:
+     - LCGS_content (40%)
+     - Pinpoint‑Rate (20%) — Anteil Befunde mit Pinpoint (ECLI+Rn oder §/Art.+Abs./Satz)
+     - Dual‑Evidence‑Pass‑Rate (20%) — Anteil Befunde mit bestandenem Zitatfenster‑Fuzzy
+     - Canonical‑Compliance (10%) — CELEX/ECLI/amtliche URI vorhanden
+     - Cross‑Agent‑Consensus (10%) — Token‑/Label‑Übereinstimmung über Befunde
+   - Entscheidung: pass (≥0.70, jede Teilmetrik ≥0.55), warn (0.50–0.69), fail (<0.50 oder harter Gate‑Verstoß)
 
 6) Logging/Output
    - Was: Ergebnis und Diagnostik werden in `--eval-csv` geschrieben; im Terminal zusätzlich Skalen (Prozent und 0–1).

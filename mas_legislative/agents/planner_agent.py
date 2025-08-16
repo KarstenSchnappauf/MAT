@@ -20,8 +20,8 @@ class AdvancedPlannerAgent(BaseAgent):
         
         # 🆕 O3 Model for intelligent planning with reasoning traces
         self.o3_model = ChatOpenAI(
-            model="o3",
-            temperature=1  # 🔧 O3 uses default completion token limits
+            model=PLANNER_MODEL,
+            temperature=1
         )
         
         self.system_prompt = (
@@ -70,8 +70,11 @@ class AdvancedPlannerAgent(BaseAgent):
             "  'expected_complexity': 'low|medium|high|critical'\n"
             "}}"
         )
-        self.model_name = AGENT_MODEL  # Use same model as other agents
-        self.llm = ChatOpenAI(model=self.model_name, openai_api_key=OPENAI_API_KEY)
+        self.model_name = AGENT_MODEL  # centrally controlled
+        if str(self.model_name).lower().startswith("o"):
+            self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+        else:
+            self.llm = ChatOpenAI(model=self.model_name, openai_api_key=OPENAI_API_KEY)
         
         # 🆕 O3-Enhanced Planning Prompt with Reasoning Traces
         self.o3_planning_prompt = ChatPromptTemplate.from_messages([

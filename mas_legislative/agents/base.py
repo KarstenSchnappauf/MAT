@@ -140,6 +140,8 @@ class Finding(BaseModel):
     timeframe: str = ""      # e.g., "as of 2024-07-01" or law version tag
     citations: List[str] = [] # normalized pinpoint citations (Art./§ + Abs./Rn./ECLI/Aktenzeichen)
     hierarchy: str = ""      # e.g., "gg_supremacy" | "eu_primacy" | "lex_specialis" | "lex_posterior"
+    # Canonical source binding (list to support multiple citations in one finding)
+    canonical_sources: List[Dict[str, Any]] = []  # [{token, canonical_uri, publisher, version_date?, verified?}]
     # 🆕 Normalized fields (non-breaking, optional) for stricter downstream processing
     collision_type: Optional[CollisionType] = None
     principle: Optional[LegalPrinciple] = None
@@ -502,42 +504,54 @@ class RunRecord(BaseModel):
 
     def assess_confidence(self, finding: Finding, context: Dict[str, Any] = None) -> ConfidenceMetrics:
         """
-        Assess confidence in a finding based on various factors
-        
-        Args:
-            finding: The finding to assess
-            context: Additional context (retrieved documents, etc.)
-            
-        Returns:
-            ConfidenceMetrics with detailed confidence assessment
+        Assess confidence of a finding using the documented multi-dimensional framework
+        (source quality, legal reasoning consistency, technical performance, content complexity).
+
+        Returns a weighted score in [0,1] and a factor breakdown.
         """
         if context is None:
             context = {}
-        
-        # Base confidence factors
-        factors = {
-            "finding_confidence": finding.confidence,
-            "context_quality": self._assess_context_quality(context),
-            "norm_reference_strength": self._assess_norm_references(finding.norm_refs),
-            "issue_specificity": self._assess_issue_specificity(finding.issue)
-        }
-        
-        # Calculate weighted overall confidence
+
+        # 1) Source Quality (25%) → combines retrieval context quality with web authority/recency
+        source_quality = self._assess_source_quality(finding, context)
+
+        # 2) Legal Reasoning Consistency (30%) → citations/doctrine/hierarchy/remedy + reasoning presence
+        reasoning_consistency = self._assess_legal_reasoning_consistency(finding)
+
+        # 3) Technical Performance (15%) → timings/fallbacks success as a stability proxy
+        technical_performance = self._assess_technical_performance(finding, context)
+
+        # 4) Content Complexity (10%) → higher complexity reduces overconfidence unless well‑supported
+        content_complexity = self._assess_content_complexity(finding, context)
+
+        # 5) Cross‑Agent Consensus (20%) → alignment with other findings (issue/hierarchy/remedy/doctrine)
+        cross_agent_consensus = self._assess_cross_agent_consensus(finding, context)
+
+        # Weighted aggregation
         weights = {
-            "finding_confidence": 0.4,
-            "context_quality": 0.3,
-            "norm_reference_strength": 0.2,
-            "issue_specificity": 0.1
+            "source_quality": 0.25,
+            "reasoning_consistency": 0.30,
+            "cross_agent_consensus": 0.20,
+            "technical_performance": 0.15,
+            "content_complexity": 0.10,
         }
-        
-        overall_confidence = sum(factors[f] * weights[f] for f in factors)
-        
+
+        factors = {
+            "source_quality": float(max(0.0, min(1.0, source_quality))),
+            "reasoning_consistency": float(max(0.0, min(1.0, reasoning_consistency))),
+            "cross_agent_consensus": float(max(0.0, min(1.0, cross_agent_consensus))),
+            "technical_performance": float(max(0.0, min(1.0, technical_performance))),
+            "content_complexity": float(max(0.0, min(1.0, content_complexity))),
+        }
+
+        overall_confidence = sum(factors[k] * weights[k] for k in factors)
+
         # Determine if additional sources are needed
         needs_additional = overall_confidence < self.confidence_threshold
-        
+
         # Generate recommendations
         recommendations = self._generate_recommendations(factors, overall_confidence, context)
-        
+
         return ConfidenceMetrics(
             overall_confidence=overall_confidence,
             factors=factors,
@@ -569,6 +583,34 @@ class RunRecord(BaseModel):
         
         return (doc_count_score + relevance_score + diversity_score) / 3
 
+    def _assess_source_quality(self, finding: Finding, context: Dict[str, Any]) -> float:
+        """Combine retrieval quality and web source authority/recency into a single score."""
+        base = self._assess_context_quality(context)
+        # Web authority / recency (best-effort, optional)
+        web = 0.5
+        try:
+            web_results = []
+            if getattr(finding, "web_research_results", None):
+                web_results = finding.web_research_results
+            elif isinstance(finding.details, dict) and finding.details.get("web_research_results"):
+                web_results = finding.details.get("web_research_results") or []
+            authority_bonus = 0.0
+            recency_bonus = 0.0
+            for r in web_results[:5]:
+                st = str(r.get("source_type", "")).lower()
+                if any(k in st for k in ["bverfg", "bundesverfassungsgericht"]):
+                    authority_bonus += 0.15
+                elif any(k in st for k in ["bgh", "bundesgerichtshof", "eu-institution", "eugh", "curia"]):
+                    authority_bonus += 0.1
+                # Simplified recency: prefer if a 20xx year is detected in title/content
+                txt = (str(r.get("title", "")) + " " + str(r.get("content", ""))).lower()
+                recency_bonus += 0.05 if any(y in txt for y in ["2025", "2024", "2023", "2022"]) else 0.0
+            web = min(1.0, 0.5 + authority_bonus + recency_bonus)
+        except Exception:
+            web = 0.5
+        # Blend: retrieval quality has stronger influence
+        return min(1.0, max(0.0, 0.7 * base + 0.3 * web))
+
     def _assess_norm_references(self, norm_refs: List[str]) -> float:
         """Assess strength of legal norm references"""
         if not norm_refs:
@@ -585,6 +627,126 @@ class RunRecord(BaseModel):
                 specificity_score += 0.1
         
         return min(specificity_score / len(norm_refs), 1.0)
+
+    def _assess_legal_reasoning_consistency(self, finding: Finding) -> float:
+        """Heuristic score for doctrinal completeness and structured reasoning presence."""
+        score = 0.0
+        # Pinpoint citations present
+        try:
+            has_citations = bool(getattr(finding, "citations", []) or (isinstance(finding.details, dict) and finding.details.get("citations")))
+        except Exception:
+            has_citations = False
+        score += 0.3 if has_citations else 0.0
+        # Doctrine / hierarchy / remedy consistency
+        if getattr(finding, "doctrine", []):
+            score += 0.1
+        if getattr(finding, "hierarchy", ""):
+            score += 0.1
+        if getattr(finding, "remedy", ""):
+            score += 0.1
+        # Collision data present → structured legal conflict
+        if getattr(finding, "collision_data", None) is not None:
+            score += 0.1
+        # Specificity proxies reused
+        score += 0.15 * self._assess_norm_references(getattr(finding, "norm_refs", []))
+        score += 0.15 * self._assess_issue_specificity(getattr(finding, "issue", ""))
+        # O3 reasoning present in details boosts consistency
+        try:
+            det = finding.details if isinstance(finding.details, dict) else {}
+            if any(k in det for k in ["o3_detailed_reasoning", "o3_constitutional_reasoning", "constitutional_analysis", "eu_law_analysis"]):
+                score += 0.1
+        except Exception:
+            pass
+        return min(1.0, score)
+
+    def _assess_technical_performance(self, finding: Finding, context: Dict[str, Any]) -> float:
+        """Approximate stability/quality from timings and fallback usage (best-effort)."""
+        perf = 0.5
+        try:
+            pm = getattr(finding, "performance_metrics", None) or context.get("performance_metrics") or {}
+            duration = float(pm.get("analysis_duration", 0.0)) if isinstance(pm, dict) else 0.0
+            # Short to moderate durations are preferred; excessively long without gain penalized slightly
+            if duration <= 1.0:
+                perf += 0.2
+            elif duration <= 5.0:
+                perf += 0.1
+            else:
+                perf += 0.0
+            # If retrieval diagnostics indicate multiple successful attempts, reward slightly
+            diag = context.get("retrieval_diagnostics", {})
+            if isinstance(diag, dict) and diag.get("needs_additional_search") is False:
+                perf += 0.1
+        except Exception:
+            pass
+        return float(max(0.0, min(1.0, perf)))
+
+    def _assess_content_complexity(self, finding: Finding, context: Dict[str, Any]) -> float:
+        """Higher complexity reduces the confidence unless other factors are strong.
+        We map complexity labels to a baseline and then let other factors lift the overall score.
+        """
+        label = str(context.get("expected_complexity", "")).lower()
+        issue = (getattr(finding, "issue", "") or "").lower()
+        # Infer if label missing
+        if not label:
+            if any(k in issue for k in ["verfassung", "grundrecht", "eu-recht", "richtlinie", "verordnung", "eugh", "bverfg"]):
+                label = "high"
+            elif any(k in issue for k in ["kollision", "delegation", "lex posterior", "frist", "übergang"]):
+                label = "medium"
+            else:
+                label = "low"
+        base = {"critical": 0.4, "high": 0.5, "medium": 0.6, "low": 0.7}.get(label, 0.6)
+        return base
+
+    # ===============
+    # Consensus Score
+    # ===============
+    def _assess_cross_agent_consensus(self, finding: Finding, context: Dict[str, Any]) -> float:
+        """Estimate consensus by checking alignment with other findings in the run.
+
+        Signals:
+        - Same/similar issues (norm tokens) across agents
+        - Shared hierarchy/remedy/doctrine
+        - Scratchpad collision alignment
+        """
+        try:
+            all_findings = context.get("all_findings") or []
+            if not all_findings or len(all_findings) <= 1:
+                return 0.5
+            import re
+            def _norm_tokens(text: str) -> set:
+                text = (text or "").lower()
+                toks = re.findall(r"(art\.?\s*\d+|§\s*\d+[a-z]*|ecli:[^\s]+|aeuv|gg|richtlinie|vo\s*\(eu\))", text, flags=re.IGNORECASE)
+                return set(t.strip().lower() for t in toks)
+            this_issue = getattr(finding, 'issue', '')
+            this_tokens = _norm_tokens(this_issue)
+            # Collect agreements
+            agree = 0
+            total = 0
+            for other in all_findings:
+                if other is finding:
+                    continue
+                d = other if isinstance(other, dict) else (other.dict() if hasattr(other, 'dict') else {})
+                o_issue = d.get('issue','')
+                o_tokens = _norm_tokens(o_issue)
+                overlap = len(this_tokens & o_tokens)
+                if overlap >= 1:
+                    total += 1
+                    # strengthen if hierarchy/remedy/doctrine align
+                    bonus = 0
+                    if d.get('hierarchy') and getattr(finding, 'hierarchy', '') and d.get('hierarchy') == getattr(finding, 'hierarchy', ''):
+                        bonus += 0.5
+                    if d.get('remedy') and getattr(finding, 'remedy', '') and d.get('remedy') == getattr(finding, 'remedy', ''):
+                        bonus += 0.25
+                    if (d.get('doctrine') or []) and (getattr(finding, 'doctrine', []) or []) and set(d.get('doctrine') or []) & set(getattr(finding, 'doctrine', []) or []):
+                        bonus += 0.25
+                    agree += 1 + bonus
+            if total == 0:
+                return 0.5
+            # Normalize to [0,1]
+            score = min(1.0, max(0.0, agree / (total * 2.0)))
+            return float(score)
+        except Exception:
+            return 0.5
 
     def _assess_issue_specificity(self, issue: str) -> float:
         """Assess how specific and detailed the issue description is"""
@@ -603,29 +765,22 @@ class RunRecord(BaseModel):
 
     def _explain_confidence_reasoning(self, factors: Dict[str, float], overall_confidence: float) -> str:
         """Generate human-readable reasoning for confidence assessment"""
-        reasoning_parts = []
-        
-        if factors["finding_confidence"] > 0.8:
-            reasoning_parts.append("Agent zeigt hohe Sicherheit in der Analyse")
-        elif factors["finding_confidence"] < 0.5:
-            reasoning_parts.append("Agent zeigt Unsicherheit in der Analyse")
-        
-        if factors["context_quality"] > 0.7:
-            reasoning_parts.append("Gute Qualität der abgerufenen Rechtsdokumente")
-        elif factors["context_quality"] < 0.4:
-            reasoning_parts.append("Schwache Kontextqualität aus Dokumentenabfrage")
-        
-        if factors["norm_reference_strength"] > 0.6:
-            reasoning_parts.append("Starke Bezugnahme auf spezifische Rechtsnormen")
-        elif factors["norm_reference_strength"] < 0.3:
-            reasoning_parts.append("Schwache oder unspezifische Normverweise")
-        
-        confidence_level = "hoch" if overall_confidence > 0.8 else "mittel" if overall_confidence > 0.5 else "niedrig"
-        
-        base_reasoning = f"Gesamtvertrauen: {confidence_level} ({overall_confidence:.2f})"
-        if reasoning_parts:
-            return base_reasoning + " - " + "; ".join(reasoning_parts)
-        return base_reasoning
+        parts: List[str] = []
+        if factors.get("source_quality", 0) >= 0.7:
+            parts.append("Quellenqualität hoch (Abdeckung/Autorität)")
+        elif factors.get("source_quality", 0) < 0.4:
+            parts.append("Quellenqualität niedrig (Abdeckung/Autorität)")
+        if factors.get("reasoning_consistency", 0) >= 0.7:
+            parts.append("Begründung vollständig (Zitate/Doktrin/Hierarchie)")
+        elif factors.get("reasoning_consistency", 0) < 0.4:
+            parts.append("Begründung unvollständig (Zitate/Doktrin/Hierarchie)")
+        if factors.get("technical_performance", 0) >= 0.7:
+            parts.append("Technische Stabilität gut")
+        if factors.get("content_complexity", 1) <= 0.5:
+            parts.append("Hohe inhaltliche Komplexität berücksichtigt")
+        level = "hoch" if overall_confidence >= 0.8 else ("mittel" if overall_confidence >= 0.5 else "niedrig")
+        head = f"Gesamtvertrauen: {level} ({overall_confidence:.2f})"
+        return head + (" - " + "; ".join(parts) if parts else "")
 
     def _generate_recommendations(self, factors: Dict[str, float], overall_confidence: float, context: Dict[str, Any]) -> List[str]:
         """Generate actionable recommendations based on confidence assessment"""

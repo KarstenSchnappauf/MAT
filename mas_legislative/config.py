@@ -22,9 +22,27 @@ QDRANT_COLLECTION = "bundesgesetze"
 # Embeddings
 EMBEDDING_MODEL = "text-embedding-3-large"
 
-# OpenAI models
-PLANNER_MODEL = "o3"
-AGENT_MODEL = "gpt-4o"
+# OpenAI models (centrally controlled)
+PLANNER_MODEL = os.getenv("PLANNER_MODEL", "o3")
+AGENT_MODEL = os.getenv("AGENT_MODEL", "o3")  # use reasoning model by default
+
+# Reasoning/generation controls
+AGENT_TEMPERATURE = float(os.getenv("AGENT_TEMPERATURE", "0.0"))
+O3_REASONING_TEMPERATURE = float(os.getenv("O3_REASONING_TEMPERATURE", "1.0"))
+REASONING_EFFORT = os.getenv("REASONING_EFFORT", "medium")  # hint for reasoning models
+REASONING_FORCE = int(os.getenv("REASONING_FORCE", "0"))  # 1 = always run O3 reasoning passes
+
+# Dual-evidence settings
+EVIDENCE_WINDOW_TOKENS = int(os.getenv("EVIDENCE_WINDOW_TOKENS", "40"))
+EVIDENCE_FUZZY_THRESHOLD = float(os.getenv("EVIDENCE_FUZZY_THRESHOLD", "0.72"))
+EVIDENCE_FUZZY_THRESHOLD_RN = float(os.getenv("EVIDENCE_FUZZY_THRESHOLD_RN", "0.62"))
+REQUIRE_PINPOINT_IN_QUERY = int(os.getenv("REQUIRE_PINPOINT_IN_QUERY", "1"))
+STRICT_DUAL_EVIDENCE = int(os.getenv("STRICT_DUAL_EVIDENCE", "1"))
+
+# Canonical link policy
+REQUIRE_CANONICAL = int(os.getenv("REQUIRE_CANONICAL", "1"))
+CANONICAL_STRICT = int(os.getenv("CANONICAL_STRICT", "1"))
+REQUIRE_ECLI_RN = int(os.getenv("REQUIRE_ECLI_RN", "1"))
 
 # Retrieval
 TOP_K = 12

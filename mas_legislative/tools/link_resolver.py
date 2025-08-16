@@ -213,3 +213,46 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
     return results
 
 
+def to_canonical_sources(link_rows: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    """Map resolved links to canonical sources with publisher and (optional) version_date.
+
+    Returns: list of {token, canonical_uri, publisher, version_date?, verified}
+    """
+    canon: List[Dict[str, str]] = []
+    for row in link_rows:
+        token = row.get("token", "")
+        primary = row.get("primary_url", "")
+        domain = _domain(primary)
+        publisher = ""
+        version_date = ""
+        verified = row.get("verified", "approx")
+
+        if domain == "eur-lex.europa.eu":
+            publisher = "EUR-Lex"
+            # Try to detect CELEX code
+            m = re.search(r"CELEX:([0-9A-Z]+)", primary)
+            if m:
+                # Keep CELEX as canonical
+                pass
+            # Attempt to detect consolidated/oj date token in URL
+            if "/eli/" in primary:
+                version_date = "OJ/ELI"  # placeholder if exact date not parsed
+        elif domain in ["curia.europa.eu"]:
+            publisher = "CURIA"
+        elif domain in ["www.gesetze-im-internet.de"]:
+            publisher = "Gesetze-im-Internet"
+        elif domain in ["www.bundesverfassungsgericht.de", "juris.bundesverfassungsgericht.de"]:
+            publisher = "BVerfG/Juris"
+        else:
+            publisher = domain or "unknown"
+
+        canon.append({
+            "token": token,
+            "canonical_uri": primary,
+            "publisher": publisher,
+            "version_date": version_date,
+            "verified": verified,
+        })
+    return canon
+
+

@@ -83,9 +83,18 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             "  'requires_web_research': bool\n"
             "}}"
         )
+        self.system_prompt_standard += (
+            "\n\nCONSTRAINTS:\n"
+            "- Gib ausschließlich valides JSON zurück.\n"
+            "- Doppelter Evidenznachweis (Pinpoint + Kurz‑Zitatfenster mit Validierung) Pflicht; bei Mangel abstain + needs_additional_sources=true.\n"
+            "CHECKLISTE (nicht ausgeben): [Pinpoint] [Zitatfenster] [lex posterior geprüft] [EU‑Frist vs. national]\n"
+        )
         
         self.model_name = AGENT_MODEL
-        self.llm = ChatOpenAI(model=self.model_name, temperature=0.0, openai_api_key=OPENAI_API_KEY)
+        if str(self.model_name).lower().startswith("o"):
+            self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+        else:
+            self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
         
         # Standard prompt
         self.prompt_standard = ChatPromptTemplate.from_messages([
