@@ -191,9 +191,25 @@ def _extract_citations(mas_finding: Dict[str, Any], refs: List[str]) -> List[str
     anchors = [x for x in anchors if not (x in seen or seen.add(x))]
     if anchors:
         cits.extend(anchors)
-    # If nothing, fall back to norm refs to satisfy TR presence
+    # Filter out non-pinpoint/technical tokens (e.g., Qdrant-ID)
+    def _is_pinpoint(tok: str) -> bool:
+        tl = tok.lower()
+        if "qdrant-id" in tl:
+            return False
+        return bool(re.search(r"ecli:|\brn\.?|rdnr|randnummer|art\.?\s*\d+|§\s*\d+", tl))
+    cits = [c for c in cits if _is_pinpoint(str(c))]
+    # If nothing, fall back to parsed anchors from titles or minimal refs
     if not cits:
-        cits = refs[:2]
+        # Try to parse a pinpoint from refs (very conservative)
+        for r in refs:
+            m_para = re.search(r"§\s*\d+", r)
+            m_art = re.search(r"Art\.?\s*\d+", r)
+            if m_para:
+                cits = [m_para.group(0)]
+                break
+            if m_art:
+                cits = [m_art.group(0)]
+                break
     return cits
 
 
@@ -339,14 +355,16 @@ def _pred_findings_to_section_checks(preds_findings: List[Any], gold_index: Dict
 
     for f in preds_findings:
         d = _to_dict(f)
-        # Previously: skipped all gaps. New: include gap findings if they carry anchors/citations/refs
+        # Include gap findings as eligible even if unanchored to avoid N/E; we'll synthesize minimal queries from issue text
         is_gap = (d.get("type") or "").lower() == "gap"
         refs = _extract_refs(d)
         citations = _extract_citations(d, refs)
         details = d.get("details", {}) or {}
         has_anchors = isinstance(details.get("anchors"), list) and len(details.get("anchors") or []) > 0
-        if is_gap and not (citations or refs or has_anchors):
-            # drop only unanchored gaps
+        # Count this finding for coverage regardless of anchors; only skip if issue is effectively empty and no tokens available
+        issue_text = str(d.get("issue", "")).strip()
+        if not (refs or citations or has_anchors) and len(issue_text) < 5:
+            # truly unevaluable item (no content to form even a fallback query)
             continue
         total_findings += 1
         # refs/citations already computed above
@@ -440,6 +458,12 @@ def _pred_findings_to_section_checks(preds_findings: List[Any], gold_index: Dict
         # If still too few, add fallbacks
         if not query_set and (refs or citations or anchors):
             query_set = [" ".join((citations or anchors or refs)[:2]).strip()]
+        # As a last resort, synthesize from issue text for gaps / low-evidence items to avoid eligible=0
+        if not query_set and issue:
+            # use a compact tokenization: pick up to two salient terms (letters/numbers, length>=3)
+            toks = [t for t in re.findall(r"[A-Za-zÄÖÜäöüß0-9]{3,}", issue)][:2]
+            if toks:
+                query_set = [" ".join(toks)]
         # Ensure minimum query budget per finding by creating lightweight variants
         # Prefer adding case-law bridge tokens or generic RN cues to reach the budget
         while len(query_set) < min_queries_per_finding:
@@ -491,7 +515,7 @@ def run_lcgs_evaluation_content_only(preds_findings: List[Any], csv_path: str,
     random.seed(42)
     np.random.seed(42)
 
-    # Build lightweight gold index and FAISS for dual check
+    # Build lightweight gold index and FAISS for dual check (auto-detect PDF/MD/TXT)
     from mas_legislative.tools.gold_index import load_gold_index, find_matches
     gold_idx = load_gold_index(gold_pdf_path)
     _ensure_gold_faiss(gold_idx["text"], gold_pdf_path)
@@ -531,7 +555,7 @@ def run_lcgs_evaluation_content_only(preds_findings: List[Any], csv_path: str,
         if matched:
             confirmed += 1
 
-    # Simple content match score (0–1); when no evaluable items, mark as not-evaluable
+    # Simple content match score (0–1); when no evaluable items, mark as not-evaluable but still compute bundle over preds
     if total == 0:
         result = {
             "LCGS": None,
@@ -548,7 +572,7 @@ def run_lcgs_evaluation_content_only(preds_findings: List[Any], csv_path: str,
         }
     # Log minimal meta
     from datetime import datetime
-    # Ensure ECLI present; try to parse from text if missing
+    # Ensure ECLI present; try to parse from text if missing (MD content included)
     try:
         if not gold_idx.get("meta", {}).get("ecli"):
             m = re.search(r"ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+", gold_idx.get("text", ""))
@@ -582,6 +606,12 @@ def run_lcgs_evaluation_content_only(preds_findings: List[Any], csv_path: str,
         if (elig < 3) or (tq < 8):
             suffix = f"low {suffix}"
         result["LCGS_note"] = (f"{note} | {suffix}" if note else suffix)
+    except Exception:
+        pass
+    # Attach bundle score (new) before CSV write
+    try:
+        bundle = _compute_bundle_score(preds_findings, result.get("LCGS"))
+        result["bundle"] = bundle
     except Exception:
         pass
     append_result_to_csv(csv_path, result, meta)

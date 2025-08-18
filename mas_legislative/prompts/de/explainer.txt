@@ -15,3 +15,14 @@ STRUKTUR:
 
 Benutzerhinweis: {{custom_prompt}}
 
+BEISPIEL (VIEWSHOT – nur Orientierung):
+// Eingabe: Validated Findings (Auszug)
+// - issue: "Terminologiekonflikt zwischen § 4 KSG und TEHG"
+// - citations: ["§ 4 Abs. 1 KSG", "§ 5 Abs. 1 KSG"]
+
+// Erwartete Ausgabeabschnitte:
+- Executive Summary: 2–3 Sätze, Kernergebnis und Risiko.
+- Kollisionsmatrix: Zeile „horizontal | lex_specialis | KSG ↔ TEHG“.
+- Analyse: Aussage + Zitatbeleg, z. B. „§ 4 Abs. 1 KSG … (Link)“.
+- Quellenliste: Autoritative Links aus canonical_sources.
+

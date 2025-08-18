@@ -14,6 +14,7 @@ import json
 from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
 from mas_legislative.tools.tavily_search import search_legal_topic
 from mas_legislative.utils.logger import logger
+from mas_legislative.utils.prompt_loader import load_prompt
 
 class AdvancedTemporalLogicAgent(BaseAgent):
     """
@@ -27,6 +28,7 @@ class AdvancedTemporalLogicAgent(BaseAgent):
     def __init__(self):
         super().__init__()
         
+        _pb = load_prompt("temporal_agent", lang="de")
         self.system_prompt_standard = (
             "Du bist ein spezialisierter Temporalanalyst für deutsche und EU-Rechtsanalyse mit "
             "KOLLISIONS-AWARENESS. Prüfe SYSTEMATISCH:\n\n"
@@ -59,6 +61,10 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             
             "Nutze verfügbare METADATEN (law_title, paragraph_number, references, legal_terms) "
             "für präzise zeitliche Analyse.\n\n"
+            "PINPOINT & METADATA HANDLING (verpflichtend):\n"
+            "- Wenn 'metadata.pinpoint'/'metadata.anchor' vorhanden ist, übernehme sie als Primärzitate ('citations') und in 'details.anchors'.\n"
+            "- Ergänze LAW‑HINTS aus 'parent_law' (Abkürzung/Titel) in die Zitation (z. B. '§ 4 Abs. 1 S. 2 KSG').\n"
+            "- Erzeuge bei Fehlen aus 'paragraph_number' + '(Abs.)' + Satz‑Heuristik einen Pinpoint.\n\n"
             "VERPFLICHTEND: Mindestens EIN Pinpoint-Zitat im Feld 'citations' (ECLI+Rn. bei Rechtsprechung ODER Art./§ mit Abs./Satz bei Normen).\n\n"
             
             "Antworte als JSON (inkl. remedy/hierarchy, falls Kollisionen bestehen):\n"
@@ -83,6 +89,8 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             "  'requires_web_research': bool\n"
             "}}"
         )
+        if _pb and _pb.text:
+            self.system_prompt_standard = _pb.text
         self.system_prompt_standard += (
             "\n\nCONSTRAINTS:\n"
             "- Gib ausschließlich valides JSON zurück.\n"
@@ -272,12 +280,17 @@ class AdvancedTemporalLogicAgent(BaseAgent):
                 },
                 performance_metrics={}
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding = _BA.ensure_top_level_citations(self, finding)
+            except Exception:
+                pass
             
             return finding
             
         except json.JSONDecodeError as e:
             # Graceful fallback: non-error, neutral finding to avoid penalization
-            return Finding(
+            f = Finding(
                 issue="Zeitanalyse durchgeführt (Fallback)",
                 confidence=0.4,
                 severity="info",
@@ -288,8 +301,14 @@ class AdvancedTemporalLogicAgent(BaseAgent):
                     "temporal_analysis_applied": False
                 }
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                f = _BA.ensure_top_level_citations(self, f)
+            except Exception:
+                pass
+            return f
         except Exception as e:
-            return Finding(
+            f = Finding(
                 issue=f"Unerwarteter Fehler in Zeitanalyse: {str(e)}",
                 confidence=0.2,
                 severity="error",
@@ -298,6 +317,12 @@ class AdvancedTemporalLogicAgent(BaseAgent):
                     "analysis_mode": mode
                 }
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                f = _BA.ensure_top_level_citations(self, f)
+            except Exception:
+                pass
+            return f
 
 # Backward compatibility
 TemporalLogicAgent = AdvancedTemporalLogicAgent

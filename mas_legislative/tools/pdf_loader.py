@@ -1,6 +1,7 @@
 import pdfplumber
 from typing import List
 import os
+import re
 from mas_legislative.utils.text_sanitizer import sanitize_pdf_text
 import os
 from mas_legislative.utils.logger import logger
@@ -115,13 +116,21 @@ def _ocr_page(pdf_path: str, page_number_one_based: int) -> str:
 def load_pdf(pdf_path: str) -> str:
     """Extract text from PDF pages with column handling and OCR fallback.
 
-    Also supports .txt files for testing. Inserts explicit page markers to enable
+    Also supports .txt and .md files. Inserts explicit page markers to enable
     downstream page-id mapping: a line with __PAGE_{i}__ between pages.
     """
-    # Support text files for testing
-    if pdf_path.endswith('.txt'):
-        with open(pdf_path, 'r', encoding='utf-8') as f:
-            return f.read()
+    # Support plain text and Markdown files as sources (auto-detected by extension)
+    if pdf_path.endswith('.txt') or pdf_path.endswith('.md') or pdf_path.endswith('.markdown'):
+        try:
+            with open(pdf_path, 'r', encoding='utf-8') as f:
+                raw = f.read()
+        except Exception as e:
+            logger.log_error("SYSTEM", e, {"action": "read_text_like_file", "path": pdf_path})
+            return ""
+        # If Markdown, strip common syntax to plain text for robust retrieval
+        if pdf_path.endswith('.md') or pdf_path.endswith('.markdown'):
+            raw = _markdown_to_text(raw)
+        return sanitize_pdf_text(raw)
 
     text_parts: List[str] = []
     try:
@@ -147,3 +156,33 @@ def load_pdf(pdf_path: str) -> str:
     raw = "\n".join(text_parts)
     # Final sanitize (idempotent)
     return sanitize_pdf_text(raw)
+
+
+def _markdown_to_text(md: str) -> str:
+    """Lightweight Markdown → plain text conversion for evaluation inputs.
+
+    Preserves headings and link text; removes code fences and most markup.
+    """
+    try:
+        text = md
+        # Remove code fences and inline code markers
+        text = re.sub(r"```[\s\S]*?```", "\n", text)
+        text = re.sub(r"`([^`]+)`", r"\1", text)
+        # Images: ![alt](url) → alt
+        text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
+        # Links: [label](url) → label
+        text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1", text)
+        # Strip heading markers
+        text = re.sub(r"^\s{0,3}#{1,6}\s*", "", text, flags=re.MULTILINE)
+        # Tables: drop pipes and delimiter rows
+        text = re.sub(r"^\s*\|", "", text, flags=re.MULTILINE)
+        text = re.sub(r"^\s*[-:]{3,}\s*(\|\s*[-:]{3,}\s*)+$", "", text, flags=re.MULTILINE)
+        # HTML tags (basic)
+        text = re.sub(r"<[^>]+>", " ", text)
+        # Collapse multiple spaces/newlines
+        text = re.sub(r"\r", "\n", text)
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        text = re.sub(r"[ \t]{2,}", " ", text)
+        return text.strip()
+    except Exception:
+        return md

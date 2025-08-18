@@ -53,6 +53,27 @@ def _bsig_paragraph_link(par_num: str) -> Tuple[str, str]:
     return primary, secondary
 
 
+def _gwb_paragraph_link(par_num: str) -> Tuple[str, str]:
+    # GWB on gesetze-im-internet under gwb path
+    primary = f"https://www.gesetze-im-internet.de/gwb/__{par_num}.html"
+    secondary = "https://www.gesetze-im-internet.de/gwb/"
+    return primary, secondary
+
+
+def _vgv_paragraph_link(par_num: str) -> Tuple[str, str]:
+    # VgV consolidated under vgv_2016 path
+    primary = f"https://www.gesetze-im-internet.de/vgv_2016/__{par_num}.html"
+    secondary = "https://www.gesetze-im-internet.de/vgv_2016/"
+    return primary, secondary
+
+
+def _tehg_paragraph_link(par_num: str) -> Tuple[str, str]:
+    # TEHG under tehg path
+    primary = f"https://www.gesetze-im-internet.de/tehg/__{par_num}.html"
+    secondary = "https://www.gesetze-im-internet.de/tehg/"
+    return primary, secondary
+
+
 def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
     """
     Resolve authoritative links for each citation token.
@@ -107,12 +128,30 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
             results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
             continue
 
-        # 4) BSIG paragraphs (if context mentions BSIG)
+        # 4) Paragraph mappings for selected federal laws
         m = re.match(r"^§\s*(\d+)[a-zA-Z\-]*", t)
-        if m and mentions_bsig:
-            primary, secondary = _bsig_paragraph_link(m.group(1))
-            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
-            continue
+        if m:
+            par_n = m.group(1)
+            # BSIG explicit context
+            if mentions_bsig:
+                primary, secondary = _bsig_paragraph_link(par_n)
+                results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+                continue
+            # GWB
+            if re.search(r"\bGWB\b", t):
+                primary, secondary = _gwb_paragraph_link(par_n)
+                results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+                continue
+            # VgV
+            if re.search(r"\bVgV\b", t, flags=re.IGNORECASE):
+                primary, secondary = _vgv_paragraph_link(par_n)
+                results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+                continue
+            # TEHG
+            if re.search(r"\bTEHG\b", t, flags=re.IGNORECASE):
+                primary, secondary = _tehg_paragraph_link(par_n)
+                results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+                continue
 
         # 5) Specific instruments by name
         if re.search(r"Richtlinie\s*\(EU\)\s*2022/2555", t, flags=re.IGNORECASE):
@@ -174,7 +213,6 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
                 def _contains_token(h: Dict) -> bool:
                     blob = (h.get("title", "") + "\n" + h.get("content", "")).lower()
                     qt = re.sub(r"\s+", " ", t).lower()
-                    # relax token match: check number and artifact (Art/§/ECLI)
                     if "ecli:" in qt:
                         return "ecli" in blob
                     if "§" in qt:
@@ -183,8 +221,11 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
                         return "art" in blob or "artikel" in blob
                     return any(x in blob for x in qt.split()[:2])
 
-                verified_hits = [h for h in hits if _contains_token(h)] or hits
-                primary = verified_hits[0].get("url", "")
+                # Filter to authoritative domains only; drop Tavily API endpoints
+                allowed = set(ALLOWED_DOMAINS.get("eu", []) + ALLOWED_DOMAINS.get("de", []))
+                domain_ok = lambda u: (_domain(u) in allowed) and ("api.tavily.com" not in str(u))
+                verified_hits = [h for h in hits if _contains_token(h) and domain_ok(h.get("url", ""))] or [h for h in hits if domain_ok(h.get("url", ""))]
+                primary = (verified_hits[0].get("url", "") if verified_hits else "")
                 # choose secondary from a different allowed domain when possible
                 for h in verified_hits[1:]:
                     d1 = _domain(primary)
@@ -241,6 +282,20 @@ def to_canonical_sources(link_rows: List[Dict[str, str]]) -> List[Dict[str, str]
             publisher = "CURIA"
         elif domain in ["www.gesetze-im-internet.de"]:
             publisher = "Gesetze-im-Internet"
+            # Attempt to add law code hint for KSG/TEHG/BEHG to improve canonical grouping
+            try:
+                if re.search(r"\bKSG\b|Klimaschutzgesetz", token, flags=re.IGNORECASE):
+                    publisher += " (KSG)"
+                elif re.search(r"\bTEHG\b|Treibhausgas", token, flags=re.IGNORECASE):
+                    publisher += " (TEHG)"
+                elif re.search(r"\bBEHG\b|Brennstoff-Emissionshandel", token, flags=re.IGNORECASE):
+                    publisher += " (BEHG)"
+                elif re.search(r"\bGWB\b", token):
+                    publisher += " (GWB)"
+                elif re.search(r"\bVgV\b", token, flags=re.IGNORECASE):
+                    publisher += " (VgV)"
+            except Exception:
+                pass
         elif domain in ["www.bundesverfassungsgericht.de", "juris.bundesverfassungsgericht.de"]:
             publisher = "BVerfG/Juris"
         else:

@@ -33,7 +33,36 @@ ANTWORT ALS JSON (nur JSON ausgeben):
   "details": {"anchors": ["§..(Abs.)", "Art..(Abs.)", "Rn.."], "policy_note": false}
 }
 
+PINPOINT & QUERY-KONSTRUKTION (verpflichtend):
+- Extrahiere Anker (Art./§/Abs./Satz/Rn./ECLI/CELEX) aus DRAFT_CHUNK und RETRIEVED_CONTEXT.
+- Nutze LAW-HINTS aus eckigen Präfixen (z. B. [KSG], [BHO]) oder `parent_law`-Hinweise, um Zitate zu vervollständigen (z. B. "§ 13 Abs. 1 S. 3 KSG").
+- Schreibe die stärksten 1–2 Pinpoints in `citations` und hinterlege die Roh-Anker zusätzlich in `details.anchors`.
+- Formuliere präzise Retrieval-Queries auf Basis der Pinpoints (z. B. "KSG §13 Abs.1 S.3"; "VO (EU) 2018/1999 Art. 4 Abs. 1").
+
 Fehlerfall (unzureichende Evidenz): Liefere eine kurze Begründung und markiere "confidence" ≤ 0.4; schlage zusätzlichen Retrieval-Nachschlag vor.
 
 Benutzerhinweis: {{custom_prompt}}
+
+BEISPIEL (VIEWSHOT – nur Orientierung, nicht wiederholen):
+// Eingabe-Kontext (aus Retrieval/PDF)
+// "§ 1 Zweck des Gesetzes … deutlich unter 2 °C und möglichst auf 1,5 °C …"
+// "§ 4 Jahresemissionsgesamtmengen … richten sich nach Anlage 2."
+
+// Erwartete Antwort (nur JSON)
+{
+  "issue": "Mögliche Normenkollision: § 4 KSG (Jahresemissionsgesamtmengen) vs. ETS-Pflichten (TEHG)",
+  "confidence": 0.68,
+  "norm_refs": ["§ 4 KSG", "§ 5 KSG", "TEHG § 7"],
+  "severity": "medium",
+  "constitutional_analysis": "Kein offenkundiger GG‑Verstoß; Art. 20a GG als Zielnorm.",
+  "eu_law_analysis": "ETS‑Pflichten sind unionsrechtlich determiniert; KSG wirkt planerisch. Lex specialis: TEHG/ETS vor.",
+  "final_assessment": "Kompatibel bei klarstellender Auslegung (planerische Steuerung).",
+  "remedy": "amend",
+  "hierarchy": "lex_specialis",
+  "citations": ["§ 4 Abs. 1 KSG", "§ 5 Abs. 1 KSG"],
+  "details": {
+    "anchors": ["§4(1)", "§5(1)"],
+    "policy_note": false
+  }
+}
 

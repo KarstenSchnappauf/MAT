@@ -80,6 +80,11 @@ def main():
         initial_state = {}
         if args.pdf_path:
             initial_state["pdf_path"] = args.pdf_path
+            # Expose CURRENT_PDF_PATH for downstream components (e.g., Tavily law hinting)
+            try:
+                os.environ["CURRENT_PDF_PATH"] = args.pdf_path
+            except Exception:
+                pass
         if args.prompt:
             initial_state["custom_prompt"] = args.prompt
             logger.log_agent_progress("SYSTEM", "Custom prompt integration", 

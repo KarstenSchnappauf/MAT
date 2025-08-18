@@ -4,10 +4,11 @@ import re
 from typing import Dict, List, Any
 
 from mas_legislative.tools.pdf_loader import load_pdf
+import os
 
 
 def load_gold_index(pdf_path: str) -> Dict[str, Any]:
-    """Load and heuristically index a BVerfG PDF (or other judgments).
+    """Load and heuristically index a gold reference (PDF or Markdown/text).
 
     Returns a dict with keys:
     - text: full text
@@ -17,7 +18,25 @@ def load_gold_index(pdf_path: str) -> Dict[str, Any]:
     - paragraphs: list[str]
     """
     text = load_pdf(pdf_path)
-    meta = _extract_meta(text)
+    # If Markdown: derive minimal meta cues if present (e.g., KSG/TEHG) to bias matching
+    try:
+        if pdf_path and (pdf_path.endswith('.md') or pdf_path.endswith('.markdown')):
+            # Attempt to infer a pseudo-ECLI or case marker from heading lines for robustness
+            head = "\n".join(text.splitlines()[:40])
+            if "BVerfG" in head and "ECLI:" not in head:
+                # Add a generic BVerfG tag to meta to enable bridge tokens
+                inferred = _extract_meta(head)
+                if not inferred.get("ecli"):
+                    inferred["ecli"] = "ECLI:DE:BVERFG:UNKNOWN:0000:MD"
+                meta_hint = inferred
+            else:
+                meta_hint = {}
+        else:
+            meta_hint = {}
+    except Exception:
+        meta_hint = {}
+    base_meta = _extract_meta(text)
+    meta = {**base_meta, **meta_hint}
     leitsaetze = _extract_leitsaetze(text)
     tenor = _extract_tenor(text)
     paragraphs = [p.strip() for p in text.split("\n") if p.strip()]

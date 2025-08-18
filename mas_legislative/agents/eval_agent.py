@@ -14,14 +14,13 @@ class EvalAgent(BaseAgent):
         super().__init__()
         self.system_prompt = (
             "Du bist ein strukturierter LCGS‑Evaluationsagent. Gib AUSSCHLIESSLICH JSON zurück. "
+            "Durchsuche das Scratchpad nach relevanten Informationen. Bis du einen Wert für die jeweilige Metrik berechnen kannst, "
             "Schema:{'LCGS': float|null, 'LCGS_raw': float|null, 'LCGS_note': str, "
             "'coverage': {'eligible_findings': int, 'total_findings': int, 'total_queries': int}, "
-            "'csv_row_written': bool}"
-            "Der LCGS-Wert ist der durchschnittliche LCGS-Wert der einzelnen Findings."
-            "Der LCGS_raw-Wert ist der durchschnittliche LCGS-Wert der einzelnen Findings."
-            "Der LCGS_note-Wert ist eine kurze Beschreibung des LCGS-Werts."
-            "Der coverage-Wert ist ein Objekt mit den drei Submetriken eligible_findings, total_findings und total_queries."
-            "Der csv_row_written-Wert ist ein boolescher Wert, der angibt, ob die Zeile in die CSV geschrieben wurde."
+            "'bundle': {'score': float|null, 'decision': str, 'subs': dict}, "
+            "'csv_row_written': bool}. "
+            "Hinweise: Prüfe, ob Findings Pinpoints aus Qdrant‑Metadaten ('details.pinpoint'/'details.anchors') korrekt nutzen, "
+            "ob Dual‑Evidence vorhanden ist und ob autoritative Links (gesetze‑im‑internet/EUR‑Lex/Curia/BVerfG) gesetzt wurden."
         )
         self.model_name = "eval-local"
 
@@ -204,6 +203,22 @@ class EvalAgent(BaseAgent):
         if not min_factor_ok:
             reasons.append("weak_factors")
 
+        # Reflective extension: fact coverage, stance consistency, manipulation risk
+        # Fact coverage: presence of citations + dual evidence + canonical
+        fact_coverage = (
+            (1.0 if checks.get("has_pinpoint") else 0.0) * 0.5 +
+            (1.0 if checks.get("dual_evidence_ok") else 0.0) * 0.3 +
+            (1.0 if checks.get("has_canonical_official") else 0.0) * 0.2
+        )
+        # Stance consistency: proxy via cross_agent_consensus if provided in context factors
+        stance_consistency = float((context or {}).get("stance_consistency", 0.5))
+        # Manipulation risk: prefer explicit manipulation_score in finding, else 0
+        try:
+            det = f.get("details", {}) if isinstance(f.get("details"), dict) else {}
+            manipulation_score = float(f.get("manipulation_score", det.get("manipulation_score", 0.0)) or 0.0)
+        except Exception:
+            manipulation_score = 0.0
+
         # Compose score (bounded)
         parts = [
             0.25 * (1.0 if schema_ok else 0.0),
@@ -214,8 +229,14 @@ class EvalAgent(BaseAgent):
         ]
         score = float(sum(parts))
         # Decision policy
+        # Reflective abstain: if evidence weak and manipulation high
+        reflective_abstain = (
+            (not has_pinpoint or not dual_ok) and (manipulation_score >= 0.4)
+        )
         if not schema_ok:
             decision = "abstain"
+        elif reflective_abstain:
+            decision = "reflect_and_abstain"
         elif score >= 0.75 and not checks["case_law_without_ecli"]:
             decision = "approve"
         elif score >= 0.5:
@@ -223,11 +244,16 @@ class EvalAgent(BaseAgent):
         else:
             decision = "retry_enforced"
 
+        guidance = self._build_guidance(reasons, checks, f, context)
         out = {
             "score": round(score, 3),
             "decision": decision,
             "reasons": reasons,
             "checks": checks,
+            "fact_coverage": round(float(fact_coverage), 3),
+            "stance_consistency": round(float(stance_consistency), 3),
+            "manipulation_risk": round(float(manipulation_score), 3),
+            "guidance": guidance,
         }
         try:
             logger.log_agent_progress("EVAL", "runtime_judge", f"decision={decision} score={out['score']}")
@@ -235,5 +261,59 @@ class EvalAgent(BaseAgent):
         except Exception:
             pass
         return out
+
+    def _build_guidance(self, reasons: List[str], checks: Dict[str, Any], f: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
+        """Construct actionable guidance for the workflow based on evaluation checks."""
+        guidance: Dict[str, Any] = {
+            "require_pinpoint": False,
+            "require_dual_evidence": False,
+            "require_canonical": False,
+            "require_ecli": False,
+            "use_deep_research": False,
+            "de_only": False,
+            "collections_override": None,
+            "top_k_override": None,
+            "max_retries": 1,
+            "seed_queries": [],
+        }
+        # Scope detection from custom prompt
+        try:
+            cp = str((context or {}).get("custom_prompt", "")).lower()
+            if cp:
+                guidance["de_only"] = (
+                    any(k in cp for k in ["nur deutsche bundesgesetze", "nur deutsches bundesrecht", "nur deutsches recht", "ohne eu", "keine eu"]) or
+                    ("bundesgesetze" in cp and not any(x in cp for x in [" eu", "richtlinie", "verordnung", "aeuv", "tfeu"]))
+                )
+        except Exception:
+            guidance["de_only"] = False
+        # Requirements
+        if not checks.get("has_pinpoint"):
+            guidance["require_pinpoint"] = True
+            guidance["top_k_override"] = 20
+            guidance["max_retries"] = 2
+        if not checks.get("dual_evidence_ok"):
+            guidance["require_dual_evidence"] = True
+        if not checks.get("has_canonical_official"):
+            guidance["require_canonical"] = True
+        if checks.get("case_law_without_ecli"):
+            guidance["require_ecli"] = True
+        # Seed queries from anchors/citations
+        try:
+            det = f.get("details", {}) if isinstance(f.get("details"), dict) else {}
+            anchors = det.get("anchors", []) if isinstance(det, dict) else []
+            for a in anchors[:3]:
+                guidance["seed_queries"].append(str(a))
+            for c in (f.get("citations") or [])[:2]:
+                guidance["seed_queries"].append(str(c))
+        except Exception:
+            pass
+        # Collections override
+        cols = (context or {}).get("collections", [])
+        if guidance["de_only"] and cols:
+            guidance["collections_override"] = [c for c in cols if c != "eu_law"] or ["bundesgesetze"]
+        # Deep research when factors weak or canonical missing
+        if (not checks.get("has_canonical_official")) or (not checks.get("dual_evidence_ok")):
+            guidance["use_deep_research"] = True
+        return guidance
 
 

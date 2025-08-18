@@ -25,7 +25,12 @@ class ConstitutionEUVerifier(BaseAgent):
             "Primärmaßstab: Grundgesetz, insbesondere Art. 20a GG (intertemporale Freiheitssicherung, CO₂‑Restbudget, Pfadpflicht). "
             "EU‑Recht nur, wenn unmittelbar entscheidungserheblich; sonst als Kontext notieren. "
             "Bevorzuge autoritative Quellen (BVerfG, BGH, EuGH/Curia, EUR‑Lex) und beachte Aktualität der Rechtsprechung. "
-            "Antworte als JSON: { 'issue': str, 'confidence': 0-1, 'norm_refs': list, 'citations': list, 'hierarchy': str, 'remedy': str }"
+            "Antworte als JSON: { 'issue': str, 'confidence': 0-1, 'norm_refs': list, 'citations': list, 'hierarchy': str, 'remedy': str }\n\n"
+            "PINPOINT & QUERY-KONSTRUKTION (verpflichtend):\n"
+            "- Extrahiere juristische Anker (Art./§/Abs./Satz/Rn./ECLI/CELEX) aus DRAFT_CHUNK und RETRIEVED_CONTEXT.\n"
+            "- Nutze vorhandene LAW-HINTS aus Klammerpräfixen (z. B. [KSG], [BHO]) und 'parent_law' um die Zitation zu vervollständigen.\n"
+            "- Baue aus dem stärksten Anker eine kanonische Pinpoint-Zeichenkette (z. B. '§ 4 Abs. 1 S. 2 KSG' oder 'Art. 23 Abs. 1 AEUV').\n"
+            "- Gib diese Pinpoints in 'citations' zurück und halte 'details.anchors' synchron.\n"
         )
         self.model_name = AGENT_MODEL
         if str(self.model_name).lower().startswith("o"):
@@ -39,7 +44,12 @@ class ConstitutionEUVerifier(BaseAgent):
             self.o3_model = None
         self.primary_prompt = ChatPromptTemplate.from_messages([
             ("system", self.system_prompt),
-            ("user", "DRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}")
+            ("user", (
+                "DRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}\n\n"
+                "BEISPIEL (VIEWSHOT – nur Orientierung):\n"
+                "// Kontext: § 1 KSG …; § 4 KSG …\n"
+                "// Erwartetes JSON: { 'issue': 'Normenklarheit § 1 KSG', 'citations': ['§ 1 KSG'] }\n"
+            ))
         ])
         
         # Enhanced prompt for comprehensive analysis
@@ -102,16 +112,16 @@ class ConstitutionEUVerifier(BaseAgent):
         # Step 1: Initial analysis with available context
         initial_finding = self._perform_initial_analysis(chunk, context)
         
-        # Step 2: Assess if we need additional EU law sources
+        # Step 2: Assess if we need additional EU law sources (respect planner whitelist)
         if initial_finding.confidence_metrics and initial_finding.confidence_metrics.needs_additional_sources:
             # Perform enhanced search if confidence is low
             best = initial_finding
-            enhanced_finding = self._perform_enhanced_analysis(chunk, collections, planning_context)
+            enhanced_finding = self._perform_enhanced_analysis(chunk, collections or self.preferred_collections, planning_context)
             if enhanced_finding and enhanced_finding.confidence > (best.confidence or 0.0):
                 best = enhanced_finding
-            # EU-focused retry
+            # EU-focused retry only if 'eu_law' explicitly in collections
             try:
-                eu_retry = self._eu_focused_retry(chunk, collections)
+                eu_retry = self._eu_focused_retry(chunk, collections or []) if (collections and (EU_LAW_COLLECTION in collections)) else None
             except Exception:
                 eu_retry = None
             if eu_retry and eu_retry.confidence > (best.confidence or 0.0):
@@ -191,6 +201,19 @@ class ConstitutionEUVerifier(BaseAgent):
             combined_context = "\n\n".join([r["content"] for r in retrieved_docs])
             finding = self._single_context_analysis(chunk, combined_context, custom_prompt)
         
+        # If retrieval provided pinpoint/anchor, surface them for gates
+        try:
+            if retrieved_docs:
+                m0 = retrieved_docs[0].get("metadata", {}) or {}
+                if m0.get("pinpoint"):
+                    finding.details.setdefault("pinpoint", m0.get("pinpoint"))
+                if m0.get("anchor"):
+                    finding.details.setdefault("anchor", m0.get("anchor"))
+                if retrieved_docs[0].get("parent_law"):
+                    finding.details.setdefault("parent_law", retrieved_docs[0].get("parent_law"))
+        except Exception:
+            pass
+
         # Enhance finding with confidence assessment
         finding.confidence_metrics = self.assess_confidence(finding, {
             "retrieved_documents": retrieved_docs,
@@ -228,14 +251,14 @@ class ConstitutionEUVerifier(BaseAgent):
         )
         return finding
 
-    def _o3_enforced_pass(self, chunk: str) -> Optional[Finding]:
+    def _o3_enforced_pass(self, chunk: str, collections: Optional[List[str]] = None) -> Optional[Finding]:
         if not self.o3_model:
             return None
         # Build fresh contexts for enforcement
+        use_cols = collections or [QDRANT_COLLECTION]
         sr = robust_smart_collection_search(
             query=chunk,
-            # favor EU and increase top_k for stronger context
-            collections=[QDRANT_COLLECTION, EU_LAW_COLLECTION],
+            collections=use_cols,
             top_k=max(24, TOP_K),
             confidence_threshold=0.6,
             max_retries=2,
@@ -257,7 +280,7 @@ class ConstitutionEUVerifier(BaseAgent):
             data.setdefault("hierarchy", "eu_primacy")
             if not data.get("citations"):
                 data["citations"] = []
-            return Finding(
+            finding_obj = Finding(
                 issue=data.get("issue", "Verfassungs-/EU-Prüfung (enforced)"),
                 confidence=data.get("confidence", 0.6),
                 norm_refs=data.get("norm_refs", []),
@@ -272,6 +295,12 @@ class ConstitutionEUVerifier(BaseAgent):
                     "analysis_type": "o3_enforced"
                 }
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding_obj = _BA.ensure_top_level_citations(self, finding_obj)
+            except Exception:
+                pass
+            return finding_obj
         except Exception:
             return None
 
@@ -289,6 +318,11 @@ class ConstitutionEUVerifier(BaseAgent):
                 severity=data.get("severity", "info"),
                 details=data
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding = _BA.ensure_top_level_citations(self, finding)
+            except Exception:
+                pass
             
             # Quick confidence assessment
             finding.confidence_metrics = self.assess_confidence(finding, {
@@ -348,7 +382,7 @@ class ConstitutionEUVerifier(BaseAgent):
         
         try:
             data = json.loads(raw)
-            return Finding(
+            finding_obj = Finding(
                 issue=data.get("issue", ""),
                 confidence=data.get("confidence", 0.5),
                 norm_refs=data.get("norm_refs", []),
@@ -360,13 +394,25 @@ class ConstitutionEUVerifier(BaseAgent):
                     "analysis_type": "comprehensive_dual_collection"
                 }
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding_obj = _BA.ensure_top_level_citations(self, finding_obj)
+            except Exception:
+                pass
+            return finding_obj
         except Exception as e:
-            return Finding(
+            finding_obj = Finding(
                 issue=raw[:200] if raw else "Comprehensive analysis failed",
                 confidence=0.4,
                 severity="error",
                 details={"error": str(e), "analysis_type": "comprehensive_dual_collection"}
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding_obj = _BA.ensure_top_level_citations(self, finding_obj)
+            except Exception:
+                pass
+            return finding_obj
 
     def _single_context_analysis(self, chunk: str, context: str, custom_prompt: str = "") -> Finding:
         """Fallback single context analysis with optional custom prompt"""
@@ -708,7 +754,12 @@ class ConstitutionEUVerifier(BaseAgent):
                     "custom_focus": data.get("custom_focus", "")
                 }
             )
-            
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding = _BA.ensure_top_level_citations(self, finding)
+            except Exception:
+                pass
+ 
             # Quick confidence assessment
             finding.confidence_metrics = self.assess_confidence(finding, {
                 "query": chunk,
@@ -717,9 +768,9 @@ class ConstitutionEUVerifier(BaseAgent):
             })
             
             return finding
-            
+         
         except Exception as e:
-            return Finding(
+            finding_obj = Finding(
                 issue=raw[:200] if raw else "Custom analysis failed",
                 confidence=0.3,
                 severity="error",
@@ -729,6 +780,12 @@ class ConstitutionEUVerifier(BaseAgent):
                     "custom_prompt_applied": True
                 }
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding_obj = _BA.ensure_top_level_citations(self, finding_obj)
+            except Exception:
+                pass
+            return finding_obj
 
     def _create_custom_comprehensive_prompt(self, custom_prompt: str) -> ChatPromptTemplate:
         """Create comprehensive analysis prompt with custom user instructions"""

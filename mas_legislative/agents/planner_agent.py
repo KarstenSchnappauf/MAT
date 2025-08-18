@@ -166,12 +166,25 @@ Analysiere die gegebene Aufgabe und erstelle einen optimalen Analyse-Plan mit de
                 collections = ["bundesgesetze", "eu_law"]
                 complexity = self._assess_complexity(task, "", custom_prompt)
 
-            # Ensure both core collections are available for general comparisons
-            # This keeps behavior general, but stabilizes evaluation across runs
-            if "bundesgesetze" not in collections:
-                collections.append("bundesgesetze")
-            if "eu_law" not in collections:
-                collections.append("eu_law")
+            # Respect scope strictly: user prompt can explicitly forbid EU scope regardless of preview
+            if custom_prompt:
+                txt_prompt = (custom_prompt or "").lower()
+                # Hard deny markers: force national-only even if preview mentions EU
+                deny_eu_markers = [
+                    "nur bundesgesetz", "nur bundesgesetze", "nur deutsches recht", "ohne eu",
+                    "kein eu", "keine eu-normen", "nur nationale normen", "nur deutsches bundesgesetz"
+                ]
+                if any(m in txt_prompt for m in deny_eu_markers):
+                    collections = [c for c in (collections or []) if c != "eu_law"] or ["bundesgesetze"]
+                else:
+                    # Default behavior: include EU only if explicit markers in prompt OR preview
+                    txt = f"{custom_prompt} {document_preview or ''}".lower()
+                    eu_markers = ["eu ", "verordnung (eu)", "richtlinie (eu)", "eur-lex", "celex", "aeuv", "tfeu"]
+                    if not any(m in txt for m in eu_markers):
+                        collections = [c for c in collections if c != "eu_law"] or ["bundesgesetze"]
+            if not collections:
+                collections = ["bundesgesetze"]
+            # If both present unintentionally, keep; otherwise don't upcast to EU unless detected
             
             # Determine research mode based on complexity
             research_mode = "deep" if complexity in ["high", "critical"] else "standard"

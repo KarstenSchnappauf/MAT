@@ -40,6 +40,136 @@ def sparse_vector(text:str) -> Dict[str, float]:
     # Map token -> weight (simple term frequency)
     return {token: float(count) for token, count in counts.items()}
 
+
+def _lookup_paragraph_number(collection_name: str, parent_law: Dict[str, Any], paragraph_index: Any) -> str:
+    """Best-effort lookup for the textual paragraph label (e.g., "§ 13")
+    when only `paragraph_index` is present in a semantic chunk.
+
+    We filter within the same law (`parent_law.file_name`) for a point where
+    `metadata.chunk_type == 'paragraph'` and `metadata.paragraph_index == X`.
+    If found, we read `metadata.paragraph_number` or try to extract a leading
+    "§ <num>" token from the paragraph content as a fallback.
+    """
+    try:
+        from qdrant_client.http import models as http_models
+        fn = str((parent_law or {}).get("file_name", ""))
+        if not fn or paragraph_index is None:
+            return ""
+        flt = http_models.Filter(
+            must=[
+                http_models.FieldCondition(
+                    key="parent_law.file_name", match=http_models.MatchValue(value=fn)
+                ),
+                http_models.FieldCondition(
+                    key="metadata.chunk_type", match=http_models.MatchValue(value="paragraph")
+                ),
+                http_models.FieldCondition(
+                    key="metadata.paragraph_index", match=http_models.MatchValue(value=paragraph_index)
+                ),
+            ]
+        )
+        scroll_res = client.scroll(
+            collection_name=collection_name,
+            scroll_filter=flt,
+            with_payload=True,
+            limit=1,
+        )
+        # qdrant_client returns tuple: (points, next_page)
+        pts = scroll_res[0] if isinstance(scroll_res, (list, tuple)) else []
+        if not pts:
+            return ""
+        payload = pts[0].payload or {}
+        pnum = (payload.get("metadata", {}) or {}).get("paragraph_number")
+        if pnum:
+            return str(pnum)
+        # Fallback: try to detect a leading "§ <num>" in content
+        import re as _re
+        content = str(payload.get("content", ""))
+        m = _re.search(r"§\s*\d+[a-zA-Z]*", content)
+        return m.group(0) if m else ""
+    except Exception:
+        return ""
+
+
+def _enrich_bundes_metadata(collection_name: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize and enrich metadata for the bundesgesetze collection.
+
+    Produces a compact shape optimized for pinpoint mapping used by agents:
+    - law_title, law_abbreviation
+    - paragraph_number (text label like "§ 13") if resolvable
+    - absatz (if detectable), satz (approx. from semantic_index for semantic chunks)
+    - pinpoint (human-readable citation without publisher), anchor (compact token)
+    """
+    meta = dict(payload.get("metadata", {}) or {})
+    parent = dict(payload.get("parent_law", {}) or {})
+    law_names = dict(meta.get("law_names", {}) or {})
+
+    law_title = parent.get("law_title") or law_names.get("haupttitel") or ""
+    law_abbr = parent.get("law_abbreviation") or law_names.get("jurabk") or ""
+    chunk_type = meta.get("chunk_type") or meta.get("type") or ""
+
+    paragraph_number = meta.get("paragraph_number")
+    paragraph_index = meta.get("paragraph_index")
+    if not paragraph_number and paragraph_index is not None:
+        paragraph_number = _lookup_paragraph_number(collection_name, parent, paragraph_index)
+
+    # Best-effort extraction of Abs./Satz from content patterns and indices
+    absatz = meta.get("absatz")
+    satz = meta.get("satz")
+    try:
+        import re as _re
+        if not absatz:
+            # Try to detect "(\d)" near the beginning of the content
+            m_abs = _re.search(r"\(\s*(\d{1,2})\s*\)", str(payload.get("content", ""))[:200])
+            if m_abs:
+                absatz = m_abs.group(1)
+    except Exception:
+        pass
+    # For semantic segments, approximate sentence number
+    if not satz and chunk_type == "semantic" and isinstance(meta.get("semantic_index"), (int, float)):
+        try:
+            satz = str(int(meta.get("semantic_index")) + 1)
+        except Exception:
+            satz = None
+
+    # Build pinpoint citation and anchor
+    parts: List[str] = []
+    if paragraph_number:
+        parts.append(str(paragraph_number))
+    if absatz:
+        parts.append(f"Abs. {absatz}")
+    if satz:
+        parts.append(f"S. {satz}")
+    pinpoint = " ".join(parts).strip()
+
+    anchor = ""
+    try:
+        import re as _re
+        par_digits = ""
+        if paragraph_number:
+            m = _re.search(r"(\d+[a-zA-Z]?)", str(paragraph_number))
+            par_digits = m.group(1) if m else ""
+        if par_digits:
+            anchor = f"§{par_digits}"
+            if absatz:
+                anchor += f"({absatz})"
+            if satz:
+                anchor += f"s{satz}"
+    except Exception:
+        anchor = ""
+
+    enriched = dict(meta)
+    enriched.update({
+        "law_title": law_title,
+        "law_abbreviation": law_abbr,
+        "paragraph_number": paragraph_number,
+        "absatz": absatz,
+        "satz": satz,
+        "pinpoint": pinpoint,
+        "anchor": anchor,
+    })
+    return enriched
+
 def dual_collection_search(query: str, collections: List[str] = None, top_k: int = TOP_K, collection_weights: Dict[str, float] = None) -> List[Dict]:
     """
     Advanced dual collection search with intelligent result fusion
@@ -55,6 +185,12 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
     """
     if collections is None:
         collections = [QDRANT_COLLECTION]  # Default to bundesgesetze only
+    # Hard override to disable EU collection when requested via env
+    try:
+        if str(os.getenv("DISABLE_EU_COLLECTION", "0")) == "1":
+            collections = [c for c in collections if c != EU_LAW_COLLECTION] or [QDRANT_COLLECTION]
+    except Exception:
+        pass
     
     if collection_weights is None:
         collection_weights = {col: 1.0 for col in collections}
@@ -103,6 +239,18 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
                 "results_found": 0
             }
     
+    # Per-query normalization (0..1) using original (unweighted) scores
+    try:
+        raw_scores = [float(r.get('original_score', 0.0) or 0.0) for r in all_results] or [0.0]
+        lo, hi = min(raw_scores), max(raw_scores)
+        rng = (hi - lo) if (hi - lo) > 1e-6 else 1.0
+        for r in all_results:
+            s = float(r.get('original_score', 0.0) or 0.0)
+            r['normalized_score'] = (s - lo) / rng
+    except Exception:
+        for r in all_results:
+            r['normalized_score'] = float(r.get('weighted_score', 0.0) or 0.0)
+
     # Sort by weighted score and take top results
     all_results.sort(key=lambda x: x['weighted_score'], reverse=True)
     final_results = all_results[:top_k]
@@ -115,6 +263,7 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
         "top_results": [
             {
                 "score": r["weighted_score"],
+                "normalized": r.get("normalized_score", 0.0),
                 "original_score": r["original_score"],
                 "collection": r["source_collection"],
                 "content_preview": r["content"][:100] + "..." if r.get("content") and len(r["content"]) > 100 else r.get("content")
@@ -145,6 +294,7 @@ def to_retrieval_items(results: List[Dict]) -> List[RetrievalItem]:
             rank=i + 1,
             content=r.get("content"),
             metadata=r.get("metadata", {}),
+            parent_law=r.get("parent_law", {}),
             evidence_spans=[],
         )
         items.append(item)
@@ -264,12 +414,14 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
             })
         else:
             # Bundesgesetze specific metadata
+            enriched_meta = _enrich_bundes_metadata(collection_name, payload)
+            # Maintain original parent law, add enriched metadata for downstream agents
             results.append({
                 "id": h.id,
                 "score": h.score,
                 "content": payload.get("content"),
-                "law_title": payload.get("parent_law", {}).get("law_title") if payload.get("parent_law") else None,
-                "metadata": payload.get("metadata", {}),
+                "law_title": enriched_meta.get("law_title"),
+                "metadata": enriched_meta,
                 "parent_law": payload.get("parent_law"),
                 "collection_type": "bundesgesetze"
             })
@@ -305,22 +457,34 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
         "confidence_threshold": confidence_threshold
     })
     
-    # Bias eu_law weight for EU/Verfassung keywords
+    # Bias eu_law weight for EU/Verfassung keywords ONLY when both collections are present
     weights = None
     ql = clean_q.lower()
-    if any(k in ql for k in ["eu", "european", "richtlinie", "verordnung", "grundrecht", "verfassung", "aeuv", "grch"]):
+    if (
+        EU_LAW_COLLECTION in (collections or [])
+        and QDRANT_COLLECTION in (collections or [])
+        and any(k in ql for k in ["eu", "european", "richtlinie", "verordnung", "grundrecht", "verfassung", "aeuv", "grch"])
+    ):
         weights = {c: (0.7 if c == EU_LAW_COLLECTION else 0.3) for c in collections}
 
+    # Respect global EU disable
+    try:
+        if str(os.getenv("DISABLE_EU_COLLECTION", "0")) == "1":
+            collections = [c for c in collections if c != EU_LAW_COLLECTION] or [QDRANT_COLLECTION]
+            if weights:
+                weights = {k: v for k, v in (weights or {}).items() if k != EU_LAW_COLLECTION}
+    except Exception:
+        pass
     # Search all collections
     all_results = dual_collection_search(clean_q, collections, top_k, collection_weights=weights)
     
     # Assess confidence based on score distribution and collection diversity
     confidence_metrics = _assess_search_confidence(all_results, collections)
     
-    # Filter results by confidence if needed
+    # Filter results by normalized confidence (stable across queries)
     high_confidence_results = [
         r for r in all_results 
-        if r.get('weighted_score', 0) >= confidence_threshold
+        if float(r.get('normalized_score', r.get('weighted_score', 0.0)) or 0.0) >= confidence_threshold
     ]
     
     search_assessment = {
@@ -351,7 +515,8 @@ def _assess_search_confidence(results: List[Dict], collections: List[str]) -> Di
             "top_score": 0.0
         }
     
-    scores = [r.get('weighted_score', 0) for r in results]
+    # Prefer original (unweighted) similarity scores for confidence assessment
+    scores = [r.get('original_score', r.get('weighted_score', 0)) for r in results]
     top_score = max(scores) if scores else 0
     avg_score = sum(scores) / len(scores) if scores else 0
     
@@ -590,6 +755,21 @@ def deep_web_research(query: str, max_results: int = 6) -> List[Dict[str, Any]]:
         f"{query} Kommentar Auslegung",
     ]
 
+    # Heuristic law hint from current PDF path for bare anchors like "§ 1 Abs. 2"
+    law_hint = ""
+    try:
+        pdf_path = os.getenv("CURRENT_PDF_PATH", "")
+        pflat = (pdf_path or "").lower()
+        if "ksg" in pflat or "klimaschutz" in pflat:
+            law_hint = "KSG"
+        elif "grundgesetz" in pflat or "bverfg" in pflat or "gg" in pflat:
+            law_hint = "GG"
+    except Exception:
+        law_hint = ""
+    import re as _re
+    if _re.match(r"^(?:art\.|§)\s*", query, flags=_re.IGNORECASE) and law_hint:
+        topic_variants = topic_variants + [f"{query} {law_hint}"]
+
     results: List[Dict[str, Any]] = []
     for topics in topic_variants:
         # progressively widen operators/domains
@@ -598,7 +778,8 @@ def deep_web_research(query: str, max_results: int = 6) -> List[Dict[str, Any]]:
                 break
             topic_with_sites = f"{topics} site:" + " OR site:".join(domains)
             try:
-                res = search_legal_topic(topic_with_sites, context="Deep web legal research")
+                ctx = f"Deep web legal research{(' | LAW_HINT:'+law_hint) if law_hint else ''}"
+                res = search_legal_topic(topic_with_sites, context=ctx)
                 packed = _pack(res)
                 results.extend([x for x in packed if x])
             except Exception:

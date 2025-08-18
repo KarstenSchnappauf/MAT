@@ -131,9 +131,21 @@ class TavilyLegalSearch:
                 logger.log_agent_progress("TAVILY", f"Executing search {i+1}/{len(search_queries)}", query[:100])
                 
                 # Execute search with German legal context (extended domain whitelist)
+                # Domain targeting from curated legal sources
+                domain_whitelist = [
+                    "site:gesetze-im-internet.de",
+                    "site:bgbl.de",
+                    "site:juris.de",
+                    "site:beck-online.de",
+                    "site:eur-lex.europa.eu",
+                    "site:dejure.org",
+                    "site:bundestag.de",
+                    "site:gesetze-bayern.de",
+                    "site:landesrecht-bw.de",
+                    "site:justiz.de",
+                ]
                 enhanced_query = (
-                    f"Deutschland Recht Gesetz {query} "
-                    f"site:bverfg.de OR site:juris.de OR site:eur-lex.europa.eu OR site:curia.europa.eu OR site:gesetze-im-internet.de"
+                    f"Deutschland Recht Gesetz {query} " + " OR ".join(domain_whitelist)
                 )
                 results_raw = None
                 try:
@@ -231,10 +243,34 @@ class TavilyLegalSearch:
         topic = sanitize_query(topic)
         context = sanitize_query(context)
         query_parts = ["Deutschland", "Recht", "Gesetz", topic]
+        # If topic looks like a bare anchor (e.g., § 1 Abs. 2), add law hint from CURRENT_PDF_PATH
+        try:
+            import re as _re
+            if _re.match(r"^(?:art\.|§)\s*", topic, flags=_re.IGNORECASE):
+                pdf_path = os.getenv("CURRENT_PDF_PATH", "")
+                pflat = (pdf_path or "").lower()
+                if "ksg" in pflat or "klimaschutz" in pflat:
+                    query_parts.append("Klimaschutzgesetz KSG")
+                elif "grundgesetz" in pflat or "bverfg" in pflat or "gg" in pflat:
+                    query_parts.append("Grundgesetz GG")
+        except Exception:
+            pass
         if context:
             query_parts.append(context[:100])  # Limit context length
         
-        query = " ".join(query_parts) + " site:bverfg.de OR site:juris.de OR site:eur-lex.europa.eu OR site:curia.europa.eu OR site:gesetze-im-internet.de"
+        domain_whitelist = [
+            "site:gesetze-im-internet.de",
+            "site:bgbl.de",
+            "site:juris.de",
+            "site:beck-online.de",
+            "site:eur-lex.europa.eu",
+            "site:dejure.org",
+            "site:bundestag.de",
+            "site:gesetze-bayern.de",
+            "site:landesrecht-bw.de",
+            "site:justiz.de",
+        ]
+        query = " ".join(query_parts) + " " + " OR ".join(domain_whitelist)
         
         try:
             results_raw = None
@@ -445,6 +481,70 @@ class TavilyLegalSearch:
             summary_parts.append(f"- {source_type}: {len(source_results)} Quelle(n)")
         
         return " | ".join(summary_parts)
+
+    # New: Deep research with explicit source targeting table
+    def deep_research(self, intent: str, anchors: Optional[List[str]] = None, de_only: bool = False) -> Dict[str, Any]:
+        """Perform a deep research pass using curated German/EU legal sources.
+
+        - intent: short description of what to find (e.g., "KSG §13 interne CO2-Preis Methodenkonflikt BHO §7")
+        - anchors: optional list of pinpoints to seed queries
+        - de_only: restricts to German sources (excludes EUR-Lex/Curia)
+        """
+        if DISABLE_WEB_SEARCH:
+            return {"available": False, "results": [], "error": "Web search disabled by configuration"}
+        if not self.available:
+            return {"available": False, "results": [], "error": "Tavily search not available"}
+
+        base_domains = [
+            "site:gesetze-im-internet.de",
+            "site:bgbl.de",
+            "site:juris.de",
+            "site:beck-online.de",
+            "site:dejure.org",
+            "site:bundestag.de",
+            "site:gesetze-bayern.de",
+            "site:landesrecht-bw.de",
+            "site:justiz.de",
+        ]
+        eu_domains = ["site:eur-lex.europa.eu", "site:curia.europa.eu"]
+        domains = base_domains if de_only else (base_domains + eu_domains)
+
+        seeds: List[str] = []
+        try:
+            if anchors:
+                for a in anchors[:3]:
+                    seeds.append(f"{a} Kommentar Auslegung")
+        except Exception:
+            pass
+        if not seeds:
+            seeds = [intent]
+
+        queries = []
+        for s in seeds:
+            queries.append(f"Deutschland Recht {sanitize_query(s)} " + " OR ".join(domains))
+
+        all_results: List[Dict[str, Any]] = []
+        meta = {"queries": queries, "executed": 0}
+        for q in queries:
+            try:
+                raw = None
+                try:
+                    raw = self.search_tool.invoke({"query": q})
+                except Exception:
+                    raw = self.search_tool.run(q)
+                norm = self._normalize_tool_output(raw)
+                proc = self._process_search_results(norm, q)
+                all_results.extend(proc)
+                meta["executed"] += 1
+            except Exception as e:
+                logger.log_error("TAVILY", e, {"action": "deep_research", "query": q})
+
+        return {
+            "available": True,
+            "results": all_results,
+            "summary": self._generate_search_summary(all_results),
+            "metadata": meta,
+        }
 
 
 # Global instance for easy access

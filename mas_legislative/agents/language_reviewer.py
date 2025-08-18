@@ -14,6 +14,7 @@ import json
 from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
 from mas_legislative.tools.tavily_search import search_legal_topic
 from mas_legislative.utils.logger import logger
+from mas_legislative.utils.prompt_loader import load_prompt
 
 class AdvancedLanguageReviewer(BaseAgent):
     """
@@ -27,6 +28,7 @@ class AdvancedLanguageReviewer(BaseAgent):
     def __init__(self):
         super().__init__()
         
+        _pb = load_prompt("language_reviewer", lang="de")
         self.system_prompt_standard = (
             "Du bist ein spezialisierter Sprachanalyst für deutsche und EU-Rechtsanalyse mit "
             "KOLLISIONS-AWARENESS. Prüfe SYSTEMATISCH:\n\n"
@@ -59,6 +61,10 @@ class AdvancedLanguageReviewer(BaseAgent):
             "- Relevante Sprachrichtlinien und -standards\n\n"
             
             "Nutze verfügbare METADATEN (legal_terms, law_title) für präzise Sprachanalyse.\n\n"
+            "PINPOINT & METADATA HANDLING (verpflichtend):\n"
+            "- Wenn 'metadata.pinpoint'/'metadata.anchor' vorhanden ist, verwende sie als Primärzitat und lege 'details.anchors' an.\n"
+            "- Nutze 'law_title'/'parent_law.law_abbreviation' als LAW‑HINTS zur Vervollständigung der Zitation.\n"
+            "- Formuliere daraus präzise Queries für Folge‑Retrieval, falls Confidence niedrig ist.\n\n"
             "VERPFLICHTEND: Mindestens EIN Pinpoint-Zitat im Feld 'citations' (ECLI+Rn. bei Rechtsprechung ODER Art./§ mit Abs./Satz bei Normen).\n\n"
             
             "Antworte als JSON (inkl. remedy/hierarchy/citations bei Kollisionen):\n"
@@ -81,9 +87,13 @@ class AdvancedLanguageReviewer(BaseAgent):
             "  'hierarchy': 'eu_primacy|lex_specialis|lex_posterior|gg_supremacy',\n"
             "  'confidence': 0.0-1.0,\n"
             "  'detailed_analysis': 'umfassende sprachanalyse',\n"
-            "  'requires_web_research': bool\n"
+            "  'requires_web_research': bool,\n"
+            "  'manipulation_flags': ['übertreibung'|'absolutismen'|'angstrhetorik'|'interpunktionsdruck'|...],\n"
+            "  'manipulation_score': 0.0-1.0\n"
             "}}"
         )
+        if _pb and _pb.text:
+            self.system_prompt_standard = _pb.text
         self.system_prompt_standard += (
             "\n\nCONSTRAINTS:\n"
             "- Gib ausschließlich valides JSON zurück.\n"
@@ -320,6 +330,26 @@ class AdvancedLanguageReviewer(BaseAgent):
             if terminology_conflicts and severity == "info":
                 severity = "medium"
             
+            # Heuristic+LLM manipulation detector
+            manipulation_flags: List[str] = []
+            manipulation_score = 0.0
+            try:
+                text_blob = (data.get("detailed_analysis", "") + "\n" + json.dumps(data))[:3000].lower()
+                heuristics = [
+                    (r"\bsehr\s+schwerwiegend\b|\bäußerst\b|\bkatastrophal\b|\bskandal\w*\b", 0.15, "übertreibung"),
+                    (r"\bimmer\b|\bnie\b|\bzweifellos\b|\bzweifelsfrei\b", 0.1, "absolutismen"),
+                    (r"\bverängstig\w*\b|\bangst\b|\bschock\w*\b", 0.1, "angstrhetorik"),
+                    (r"!?{2,}$", 0.1, "interpunktionsdruck")
+                ]
+                import re
+                for pat, inc, tag in heuristics:
+                    if re.search(pat, text_blob, flags=re.IGNORECASE):
+                        manipulation_score += inc
+                        manipulation_flags.append(tag)
+                manipulation_score = float(max(0.0, min(1.0, manipulation_score)))
+            except Exception:
+                manipulation_score = 0.0
+
             finding = Finding(
                 issue=data.get("detailed_analysis", "Sprachanalyse durchgeführt"),
                 confidence=data.get("confidence", 0.5),
@@ -328,16 +358,23 @@ class AdvancedLanguageReviewer(BaseAgent):
                 details={
                     **data,
                     "analysis_mode": mode,
-                    "language_analysis_applied": True
+                    "language_analysis_applied": True,
+                    "manipulation_flags": manipulation_flags
                 },
                 performance_metrics={}
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding = _BA.ensure_top_level_citations(self, finding)
+            except Exception:
+                pass
+            finding.manipulation_score = manipulation_score
             
             return finding
             
         except json.JSONDecodeError as e:
             # Graceful fallback: non-error, neutral finding to avoid penalization
-            return Finding(
+            f = Finding(
                 issue="Sprachanalyse durchgeführt (Fallback)",
                 confidence=0.4,
                 severity="info",
@@ -348,8 +385,14 @@ class AdvancedLanguageReviewer(BaseAgent):
                     "language_analysis_applied": False
                 }
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                f = _BA.ensure_top_level_citations(self, f)
+            except Exception:
+                pass
+            return f
         except Exception as e:
-            return Finding(
+            f = Finding(
                 issue=f"Unerwarteter Fehler in Sprachanalyse: {str(e)}",
                 confidence=0.2,
                 severity="error",
@@ -358,6 +401,12 @@ class AdvancedLanguageReviewer(BaseAgent):
                     "analysis_mode": mode
                 }
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                f = _BA.ensure_top_level_citations(self, f)
+            except Exception:
+                pass
+            return f
 
 # Backward compatibility
 LanguageReviewer = AdvancedLanguageReviewer

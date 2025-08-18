@@ -114,6 +114,19 @@ def evidence_tagger(finding: Finding) -> Finding:
                     candidate_texts.append(str(s))
     except Exception:
         pass
+    # Prefer Qdrant retrieval metadata pinpoints when available in finding.details
+    try:
+        if isinstance(getattr(finding, "details", None), dict):
+            # Some agents attach retrieval context; scan for pinpoints
+            if "retrieval_diagnostics" in finding.details:
+                pass  # diagnostics only
+            # Look for propagated pinpoint fields
+            if finding.details.get("pinpoint"):
+                candidate_texts.insert(0, str(finding.details.get("pinpoint")))
+            if finding.details.get("anchor"):
+                candidate_texts.insert(0, str(finding.details.get("anchor")))
+    except Exception:
+        pass
     citations = resolve_and_normalize_citations(candidate_texts)
     # Harden normalization with Law-Hints and CELEX/Instrument tags where detectable
     base = normalize_citations_list(citations)
@@ -220,6 +233,10 @@ def citation_enricher(finding: Finding) -> Finding:
                 for v in finding.details.values():
                     if isinstance(v, str) and v:
                         texts.append(v)
+                # Prefer evidence_text for pinpoint enrichment
+                evtxt = finding.details.get("evidence_text")
+                if isinstance(evtxt, str) and evtxt:
+                    texts.append(evtxt)
             for wr in getattr(finding, "web_research_results", []) or []:
                 if isinstance(wr, dict):
                     t = (wr.get("title") or "") + "\n" + (wr.get("content") or "")
@@ -503,6 +520,40 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
         except Exception:
             pass
 
+        # Reflective abstain gate (paper-aligned):
+        # abstain when (a) evidence weak (dual fuzzy fail or missing pinpoint)
+        # AND (b) triad consensus uncertain (proxy: cross_agent_consensus < 0.5 in confidence_metrics.factors or missing)
+        # AND (c) manipulation score high (>= 0.4)
+        try:
+            det = f.details if isinstance(f.details, dict) else {}
+            ev = det.get("evidence_validation", {}) if isinstance(det, dict) else {}
+            dual_ok = bool(ev.get("passed"))
+            has_pinpoint = any(isinstance(c, str) and ("§" in c or "Art." in c or "ECLI:" in c or "Rn." in c) for c in (f.citations or []))
+            factors = (getattr(f, "confidence_metrics", None) or {}).dict().get("factors", {}) if getattr(f, "confidence_metrics", None) else {}
+            triad_uncertain = float(factors.get("cross_agent_consensus", 0.5)) < 0.5
+            manipulation_score = float(getattr(f, "manipulation_score", det.get("manipulation_score", 0.0) if isinstance(det, dict) else 0.0) or 0.0)
+            evidence_weak = (not dual_ok) or (not has_pinpoint)
+            if evidence_weak and triad_uncertain and manipulation_score >= 0.4:
+                strict_eval = bool(int(os.getenv("EVAL_STRICT", "0")))
+                if strict_eval:
+                    blocked.append({
+                        "issue": f.issue,
+                        "reason": "reflective_abstain",
+                        "severity": f.severity,
+                    })
+                    # Skip further processing in strict eval
+                    continue
+                else:
+                    # Non-strict: downgrade to note and mark as abstained, keep in validated
+                    f.type = "note"
+                    f.severity = "info"
+                    f.abstained = True
+                    if isinstance(f.details, dict):
+                        f.details.setdefault("policy_note", True)
+                        f.details.setdefault("validation_warning", "reflective_abstain")
+        except Exception:
+            pass
+
         if not disable_hierarchy:
             f = hierarchy_tagger(f)
         # Mapping/EU competence guards after citations are present
@@ -576,9 +627,18 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
                 continue
             # Require pinpoint token present in the search query (guard)
             if REQUIRE_PINPOINT_IN_QUERY:
-                # Heuristic: at least one citation token must be present in issue text
-                issue = (f.issue or "").lower()
-                token_present = any(str(c).lower().split()[0] in issue for c in f.citations)
+                # Extended heuristic: allow presence in issue OR details text (evidence_text/analysis)
+                issue_blob = (f.issue or "").lower()
+                details_blob = ""
+                try:
+                    if isinstance(getattr(f, "details", {}), dict):
+                        for v in f.details.values():
+                            if isinstance(v, str):
+                                details_blob += "\n" + v.lower()
+                except Exception:
+                    details_blob = ""
+                haystack = issue_blob + "\n" + details_blob
+                token_present = any(str(c).lower().split()[0] in haystack for c in f.citations)
                 if not token_present:
                     if STRICT_DUAL_EVIDENCE:
                         blocked.append({
@@ -591,9 +651,9 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
                         f.confidence = max(0.0, float(getattr(f, "confidence", 0.5)) - 0.15)
 
         # If evidence gate is disabled, do not block on missing citations
-        if disable_evidence or f.citations:
-            # Relabel if no concrete counter-norm
-            if not has_counter_norm:
+        if disable_evidence or f.citations or getattr(f, "abstained", False):
+            # Relabel nur, wenn weder Gegen-Norm noch Pinpoints vorhanden
+            if not has_counter_norm and not any(isinstance(c, str) and ("§" in c or "Art." in c or "ECLI:" in c or "Rn." in c) for c in (getattr(f, "citations", []) or [])):
                 f.type = "note"
                 f.severity = "info"
                 f.details = dict(f.details or {})

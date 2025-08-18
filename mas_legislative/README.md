@@ -39,17 +39,17 @@ This project is the implementation artifact for a Master Thesis that follows the
 
 - **RL‑04 LCGS‑Scope & Evaluation‑Hardening**
   - Intervention:
-    - Strict GG scope when the Gold is a BVerfG judgment: EU‑only findings are considered “out of eval scope” (still reported qualitatively).
+    - Strict GG scope when the Gold is a BVerfG judgment: EU‑only findings are considered "out of eval scope" (still reported qualitatively).
     - Minimum per‑finding query budget (≥8–12) for the Gold search; no global de‑duplication across findings to avoid undersampling artifacts.
     - Pinpoint enforcement in gates/prompts: ECLI/Rn for case‑law or §/Art. with Absatz/Satz for statutes; case‑law without ECLI is blocked in strict mode.
     - Hybrid Gold retrieval: FAISS dense + sparse (TF‑IDF) fusion with optional cross‑encoder reranking (env‑toggle) and RRF‑style merging.
     - Tightened acceptance: require (pinpoint token present in query) AND (score threshold met); substring match only as corroborator.
-    - Metric transparency: coverage is reported as “eligible findings / total; queries”, and N/E is emitted for zero evaluable items instead of artificial perfect scores.
+    - Metric transparency: coverage is reported as "eligible findings / total; queries", and N/E is emitted for zero evaluable items instead of artificial perfect scores.
     - Calibration hook: Expected Calibration Error (ECE) + reliability curve available in the two‑set evaluation; design aligned with LRAGE (evidence‑level evaluation, Park et al., 2025) and HyPA‑RAG (hybrid retrieval adaptivity, Kalra et al., 2025); multi‑agent cohesion (Yuan et al., 2024) justifies the system‑level enforcement of pinpoints.
   - Justification: Content‑only, corpus‑sensitive evaluation avoids scope mismatch artifacts (e.g., EU‑only claims against a GG‑only Gold) and stabilizes evidence coverage. Per‑finding query budgets and stricter acceptance criteria reduce small‑N volatility and reward true pinpoints.
   - Experiment (KSG vs. BVerfG 2021):
     - Setup: `EVAL_STRICT=1`; `MIN_QUERIES_PER_FINDING=8` (cap 12); Hybrid Gold on; optional cross‑encoder rerank toggle.
-    - Result: LCGS = 0.8974 (35/39 confirmed) at coverage 5/5 findings; queries = 39; Gold ECLI recognized (`ECLI:DE:BVerfG:2021:rs20210324.1bvr265618`). Prior “1.0 at low coverage” artifacts removed by broadened query budgets and scope filtering.
+    - Result: LCGS = 0.8974 (35/39 confirmed) at coverage 5/5 findings; queries = 39; Gold ECLI recognized (`ECLI:DE:BVerfG:2021:rs20210324.1bvr265618`). Prior "1.0 at low coverage" artifacts removed by broadened query budgets and scope filtering.
   - Implementation notes (for reproducibility):
     - Scope & coverage: evaluator detects BVerfG Gold via ECLI; EU‑only findings are excluded from scoring; coverage line written to CSV/notes.
     - Query budget: env `MIN_QUERIES_PER_FINDING` (default 8), `MAX_QUERIES_PER_FINDING` (default 12); de‑dup only within a finding.
@@ -70,12 +70,12 @@ This project is the implementation artifact for a Master Thesis that follows the
 ### Experimental design (reproducible)
 
 - A/B protocol: baseline vs. improved configurations with identical inputs and seeds. Use the CLI with `--eval --eval-pdf --eval-csv` to append results to `reports/eval_results.csv`.
-- Content‑only evaluation: Predictions are validated against a reference “Gold PDF” (BVerfG judgment) using FAISS hybrid search and section‑level heuristics; see section “Evaluation & Metrics (LCGS)”.
+- Content‑only evaluation: Predictions are validated against a reference "Gold PDF" (BVerfG judgment) using FAISS hybrid search and section‑level heuristics; see section "Evaluation & Metrics (LCGS)".
 - Logging: Each run writes an audit JSONL and a CSV line with sub‑metrics, ablation flags, and a compact config hash.
 
 ### Legal drafting alignment (Handbuch der Rechtsförmlichkeit)
 
-Citation normalization, hierarchy labeling, and drafting structure adhere to principles from the German “Handbuch der Rechtsförmlichkeit” (BMI). Concretely:
+Citation normalization, hierarchy labeling, and drafting structure adhere to principles from the German "Handbuch der Rechtsförmlichkeit" (BMI). Concretely:
 - Precise Art./§ with Absatz/Satz are used for pinpoints; standardized abbreviations (e.g., GG, VO (EU), AEUV).
 - Preference for authoritative identifiers (ECLI, CELEX) and official sources for link resolution.
 - Separation of normative text, references, and explanatory notes in outputs.
@@ -212,12 +212,14 @@ The MAS Legislative system employs a sophisticated **3-stage workflow** with **7
 - **Translation Quality**: EU directive to German law terminology
 - **Definitional Conflicts**: Competing term definitions
 - **Language-Based Collision Detection**: Terminology conflicts
+ - **Manipulation Detector**: Heuristics for emotive language, absolutisms, fear rhetoric; writes `details.manipulation_flags` and `manipulation_score` (0..1)
 
 #### 📊 **ExplainerAgent** (Report Generation Specialist)
 - **Dashboard Integration**: Comprehensive collision overview formatting
 - **Web Context Enhancement**: Current legal developments integration
 - **Custom Report Generation**: User-focused analysis presentation
 - **O3-Enhanced Recommendations**: Concrete action plans with timelines
+ - **Triad Rendering**: Optional Pro/Contra/Replik section using `stance` and `argument_triad_id` when available
 
 ### 🌐 **Web Enhancement System**
 - **Tavily Search Integration**: High-quality legal source identification
@@ -312,7 +314,7 @@ The system generates comprehensive reports with the following structure, optimiz
 
 Planner (AdvancedPlannerAgent) builds the sequence and scratchpad; FAISS preview of the PDF is loaded (`load_pdf_to_faiss`).
 
-The PDF is indexed in `faiss_pdf_store` with legal‑aware chunks (Articles/Paragraphs, “Headnotes/Tenor/Reasons”, “Randnummern”) including `anchor`/`page_id`; a parallel TF‑IDF index supports hybrid search. Agents run with a shared scratchpad.
+The PDF is indexed in `faiss_pdf_store` with legal‑aware chunks (Articles/Paragraphs, "Headnotes/Tenor/Reasons", "Randnummern") including `anchor`/`page_id`; a parallel TF‑IDF index supports hybrid search. Agents run with a shared scratchpad.
 
 Typical order: ConstitutionEUVerifier → AdvancedCollisionDetector → AdvancedDelegationChecker → AdvancedTemporalLogicAgent → AdvancedStructureAgent → AdvancedLanguageReviewer.
 
@@ -326,8 +328,8 @@ Each agent receives: the current chunk, top results from `search_pdf_hybrid`, an
 
 **Case‑law bridge**
 - FAISS pinpoints (`anchors/page_id`) are merged into `finding.details`.
-- Citation normalization enforces law hints (e.g., “§ x Abs. y KSG”, “Art. x VO (EU) 2018/1999/2021/1119”, AEUV).
-- Reporting adds a “Reference to the BVerfG judgment (Art. 20a GG)” section with up to 3 Rn. snippets when available.
+- Citation normalization enforces law hints (e.g., "§ x Abs. y KSG", "Art. x VO (EU) 2018/1999/2021/1119", AEUV).
+- Reporting adds a "Reference to the BVerfG judgment (Art. 20a GG)" section with up to 3 Rn. snippets when available.
 
 **Quality gates and contract**
 
@@ -398,7 +400,7 @@ Implementation (no code):
 Implementation (no code):
 - A shared scratchpad propagates intermediate collision findings and insights so downstream agents operate with awareness of prior results (e.g., delegation/temporal/language agents read collision context).
 - When findings are merged, higher‑confidence results prevail and omissions/citations are conservatively unified. This reduces contradictions in the final set.
-- An explicit “consensus score” is not yet computed; agreement currently manifests via reuse of shared context and consistent gating before reporting. A dedicated consensus metric is planned.
+- An explicit "consensus score" is not yet computed; agreement currently manifests via reuse of shared context and consistent gating before reporting. A dedicated consensus metric is planned.
 
 #### **4. Technical Performance Metrics (Weight: 15%)**
 - **Retrieval Quality**: Semantic similarity scores and document relevance assessment
@@ -507,7 +509,7 @@ graph TD
     C --> D["Scratchpad Initialization"]
     D --> E["Primary Collision Detection"]
     E --> F["Per-Agent Execution (Router)"]
-    F --> J["Judge Node (Runtime Eval + Conditional Retry)"]
+    F --> J["Judge Node (Runtime Eval + Guidance)"]
     J --> V["Phase-1 Validation (Evidence + Hierarchy + Normalization)"]
     V --> G["Collision Dashboard Generation"]
     G --> H["Web Enhancement Decision"]
@@ -540,9 +542,9 @@ graph LR
         P["AdvancedPlannerAgent (O3)"]
     end
 
-    subgraph Flow ["Router, Judge & Validation"]
+    subgraph Flow ["Router, Judge (Guidance) & Validation"]
         R["Router (explicit path_map)"]
-        J["Judge Node (Runtime Eval)"]
+        J["Judge Node (Runtime Eval + Guidance → retries)"]
         V["Phase-1 Validation (Evidence + Hierarchy + Normalization)"]
     end
 
@@ -563,7 +565,7 @@ graph LR
     subgraph Infrastructure ["Infrastructure Layer"]
         F["FAISS (full PDF) Semantic Search"]
         Q["Qdrant: bundesgesetze + eu_law"]
-        T["Tavily Web Search"]
+        T["Tavily Web Search (curated domains)"]
         D["Collision Dashboard"]
     end
 
@@ -597,7 +599,7 @@ graph LR
     Q --> A5
     Q --> A6
 
-    T -. "low conf." .-> A2
+    T -. "low conf. / guidance.use_deep_research" .-> A2
 ```
 
 ## 🎛️ **Command Line Interface & Usage**
@@ -677,7 +679,7 @@ Notes:
 ## 🧪 **Evaluation & Metrics (LCGS)**
 
 ### Was der neue LCGS misst (High‑level)
-The LCGS is a content‑only metric: it measures whether the normative anchors cited in the predictions (articles/paragraphs/Randnummern) are indeed findable in the reference judgment (Gold PDF). It does not assess doctrinal subsumption but evidence coverage — “can the claimed pinpoint be located in the gold text?” This aligns with evidence‑level evaluation in legal RAG where precision/recall/F1 are computed at citation granularity (see Park et al., 2025, "LRAGE: Legal Retrieval Augmented Generation Evaluation Tool").
+The LCGS is a content‑only metric: it measures whether the normative anchors cited in the predictions (articles/paragraphs/Randnummern) are indeed findable in the reference judgment (Gold PDF). It does not assess doctrinal subsumption but evidence coverage — "can the claimed pinpoint be located in the gold text?" This aligns with evidence‑level evaluation in legal RAG where precision/recall/F1 are computed at citation granularity (see Park et al., 2025, "LRAGE: Legal Retrieval Augmented Generation Evaluation Tool").
 
 ### Schritt‑für‑Schritt Berechnung (Content‑only + Bundle)
 1) Gold‑PDF aufbereiten
@@ -687,7 +689,7 @@ The LCGS is a content‑only metric: it measures whether the normative anchors c
 
 2) Predictions in Such‑Checks umwandeln
    - Was: Aus jedem Finding wird genau 1 Such‑Item gebaut: `{ "query", "refs", "citations", ... }`.
-   - Wie (Anchor‑first): Anchors ziehen (z. B. `§3(1)` oder `art6(1)`) aus `details.anchors` und aus `citations`/`pdf_section_matches`; Queries dedupliziert; „gap“‑Findings übersprungen; KEIN Fallback auf Freitext‑Issue.
+   - Wie (Anchor‑first): Anchors ziehen (z. B. `§3(1)` oder `art6(1)`) aus `details.anchors` und aus `citations`/`pdf_section_matches`; Queries dedupliziert; „gap"‑Findings übersprungen; KEIN Fallback auf Freitext‑Issue.
    - Warum: Vermeidet generische Suchen, erhöht Präzision. Gaps sind für Pinpoints unbrauchbar.
 
 3) Hybrid‑Suche im Gold (pro Item)
@@ -696,13 +698,13 @@ The LCGS is a content‑only metric: it measures whether the normative anchors c
    - Warum: Dense deckt Semantik ab, Sparse deckt Wortformen/Anker‑Strings robust ab. Das senkt Ausfälle durch OCR/Orthografie.
 
 4) Match‑Entscheidung (Bestätigung)
-   - Was: Ein Finding gilt als „bestätigt“, wenn mindestens ein Hybrid‑Treffer die Evidenz plausibel trägt.
+   - Was: Ein Finding gilt als „bestätigt", wenn mindestens ein Hybrid‑Treffer die Evidenz plausibel trägt.
    - Wie (weiche Regeln): Treffer `chunk_type ∈ {randnummer, article, paragraph}` UND normalisierter Score ≥ 0.6 ODER die Query (Anchor) ist als Substring im Treffertext enthalten. Falls Hybrid leer, aber Heuristik `find_matches` fündig: ebenfalls bestätigt.
    - Warum: Typ‑Filter begrenzt auf evidenztragende Einheiten. Score‑Schwelle + Substring‑Backup balanciert Robustheit (OCR/Noise) und Präzision. Heuristik dient als Fallback bei harten Fällen.
 
 5) Aggregation zum Content‑Score
-   - Was: LCGS_content = confirmed / total (0–1); „raw“ identisch.
-   - Wie: Zähler „confirmed“ und „total“ aus Schritt 4. CSV‑Logging mit Diagnostik (confirmed, total, Gold‑Meta, coverage).
+   - Was: LCGS_content = confirmed / total (0–1); „raw" identisch.
+   - Wie: Zähler „confirmed" und „total" aus Schritt 4. CSV‑Logging mit Diagnostik (confirmed, total, Gold‑Meta, coverage).
    - Warum: Einfach, interpretierbar, evidenzfokussiert.
 
 6) Bundle‑Score (Systemqualität)
@@ -719,7 +721,7 @@ The LCGS is a content‑only metric: it measures whether the normative anchors c
    - Warum: Nachvollziehbarkeit, Reproduzierbarkeit und Reporting.
 
 ### Design‑Entscheidungen und Begründung
-- Anchor‑first statt Freitext: Minimiert Query‑Drift, maximiert Pinpoint‑Treffer. Anchors sind juristische „Primär‑Schlüssel“ (Art./§/Abs./Satz/Rn.).
+- Anchor‑first statt Freitext: Minimiert Query‑Drift, maximiert Pinpoint‑Treffer. Anchors sind juristische „Primär‑Schlüssel" (Art./§/Abs./Satz/Rn.).
 - Strukturierte Gold‑Chunks: Randnummern/Artikel/Paragraphen als `chunk_type` erlauben Pinpoint‑nahe Prüfung statt diffuser Ganztextsuche.
 - Hybrid (Dense+Sparse): Dense fängt semantische Umschreibungen ab. Sparse ist robust gegenüber Schreibweisen/Abkürzungen (Rn./Rdnr./Randnummer).
 - Weiche Schwelle (≥0.6) + Substring: Praktischer Kompromiss zwischen Genauigkeit und Robustheit (PDF‑Artefakte, OCR), empirisch stabil.
@@ -730,7 +732,7 @@ The LCGS is a content‑only metric: it measures whether the normative anchors c
 - Top‑k: 6–16 (konfiguriert je nach Stelle)
 - `chunk_type`‑Filter: `{randnummer, article, paragraph}`
 - Match‑Bedingung: `normalized_score ≥ 0.6` ODER Anchor‑Substring‑Vorkommen
-- Query‑Quelle: `details.anchors` und Pinpoint‑`citations`; kein Fallback auf Freitext; „gap“ ausgeschlossen
+- Query‑Quelle: `details.anchors` und Pinpoint‑`citations`; kein Fallback auf Freitext; „gap" ausgeschlossen
 - Hybrid‑Merge: Score‑Normalisierung pro Quelle, Max‑Fusion pro Chunk
 
 ### Warum das belegt, dass MAS funktioniert
@@ -860,7 +862,7 @@ timestamp,pdf_path,report_path,gold_path,LCGS,LCGS_raw,SCOPE_penalty,HERR_penalt
 
 ### Erweiterte Metriken (Evidence, Robustheit, Kalibrierung, Doktrin/Hierarchie)
 
-Warum: Ergänzend zum content‑only LCGS wollen wir (a) Evidenz‑Treue granular messen, (b) Robustheit gegenüber Ablationen/Noise sichtbar machen, (c) die Modell‑Kalibrierung der Confidence einschätzen und (d) doktrinäre/hierarchische Korrektheit separat beziffern. Die Konzeption der erweiterten Evidenz‑ und Robustheitsmetriken ist primär von „LRAGE: Legal Retrieval Augmented Generation Evaluation Tool“ inspiriert (Evidence‑P/R/F1 je Zitationsebene, ablations/robustness sweeps). Für die Kalibrierung greifen wir auf den Standard‑Begriff ECE und Reliability‑Diagrams nach Guo et al. 2017 („On Calibration of Modern Neural Networks“) zurück.
+Warum: Ergänzend zum content‑only LCGS wollen wir (a) Evidenz‑Treue granular messen, (b) Robustheit gegenüber Ablationen/Noise sichtbar machen, (c) die Modell‑Kalibrierung der Confidence einschätzen und (d) doktrinäre/hierarchische Korrektheit separat beziffern. Die Konzeption der erweiterten Evidenz‑ und Robustheitsmetriken ist primär von „LRAGE: Legal Retrieval Augmented Generation Evaluation Tool" inspiriert (Evidence‑P/R/F1 je Zitationsebene, ablations/robustness sweeps). Für die Kalibrierung greifen wir auf den Standard‑Begriff ECE und Reliability‑Diagrams nach Guo et al. 2017 („On Calibration of Modern Neural Networks") zurück.
 
 Wie: Alle Metriken werden aus bereits vorliegenden Findings/Golds berechnet und in die CSV als `sub_*` (Submetriken) bzw. Top‑Level‑Felder ergänzt. Zusätzlich wird ein Reliability‑Curve‑Artefakt (`reliability_bins_path`) in `reports/` geschrieben.
 
@@ -886,7 +888,7 @@ Wie: Alle Metriken werden aus bereits vorliegenden Findings/Golds berechnet und 
 
 - **Kalibrierung (ECE + Reliability Curve)**
   - Idee: Guo et al. 2017. Misst, wie gut die ausgegebene `confidence` die tatsächliche Treffgenauigkeit widerspiegelt.
-  - Berechnet: Expected Calibration Error (ECE) über 10 Bins; als „Korrektheits‑Proxy“ wird das Vorliegen eines Pinpoint‑Zitats genutzt (leichtgewichtige Approximation ohne manuelle Labels). Zusätzlich wird eine Reliability‑Kurve als JSON gespeichert.
+  - Berechnet: Expected Calibration Error (ECE) über 10 Bins; als „Korrektheits‑Proxy" wird das Vorliegen eines Pinpoint‑Zitats genutzt (leichtgewichtige Approximation ohne manuelle Labels). Zusätzlich wird eine Reliability‑Kurve als JSON gespeichert.
   - Felder: `ECE` (Top‑Level), `reliability_bins_path` (Pfad der JSON für Dashboard‑Plots).
   - Ziel/Interpretation: Niedriger ist besser. ECE≤0.05 sehr gut, ≤0.1 gut; die Reliability‑Kurve sollte nahe der Diagonalen liegen.
 
@@ -907,17 +909,17 @@ Wie: Alle Metriken werden aus bereits vorliegenden Findings/Golds berechnet und 
 Hinweise
 - **ECE‑Proxy**: Zur einfachen Integration wird Pinpoint‑Vorliegen als Korrektheits‑Proxy genutzt. Das ermöglicht Kalibrierungs‑Monitoring ohne zusätzliche Annotation und genügt für Trend‑Analysen. Die Reliability‑Kurve wird als JSON (`reliability_bins_path`) gespeichert und kann im Dashboard visualisiert werden.
 
-(CE-Proxy: Normalerweise braucht man „wahr/falsch“-Labels, um Expected Calibration Error (ECE) zu messen. Statt teurer Human-Labels nehmen wir ein leicht verfügbares Surrogat: Ein Finding gilt als „korrekt“ (für die Kalibrierung), wenn es einen Pinpoint trägt. So können wir ECE und eine Reliability-Kurve berechnen, ohne zusätzliche Annotationen. Das ist gut für Trends/Regressions, nicht für absolute Qualitätsurteile.
-Was ist „Pinpoint“ hier?
+(CE-Proxy: Normalerweise braucht man „wahr/falsch"-Labels, um Expected Calibration Error (ECE) zu messen. Statt teurer Human-Labels nehmen wir ein leicht verfügbares Surrogat: Ein Finding gilt als „korrekt" (für die Kalibrierung), wenn es einen Pinpoint trägt. So können wir ECE und eine Reliability-Kurve berechnen, ohne zusätzliche Annotationen. Das ist gut für Trends/Regressions, nicht für absolute Qualitätsurteile.
+Was ist „Pinpoint" hier?
 
 Ein präziser Nachweis auf Quellen‑Ebene, z. B.:
-Gericht: ECLI/ Aktenzeichen + Randnummer (z. B. „ECLI:DE:BVerfG:2021:… Rn. 183“)
-EU/Gesetz: Artikel mit Absatz/Satz (z. B. „Art. 23(1)“, „§ 24 Abs. 2 S. 2“)
+Gericht: ECLI/ Aktenzeichen + Randnummer (z. B. „ECLI:DE:BVerfG:2021:… Rn. 183")
+EU/Gesetz: Artikel mit Absatz/Satz (z. B. „Art. 23(1)", „§ 24 Abs. 2 S. 2")
 Kurz: kein vager Verweis, sondern eine konkret ansteuerbare Stelle (Art./§/Abs./Satz/Rn./ECLI).
 
 Wie wird ECE berechnet?
 
-Wir „bucken“ die Modell‑Confidences (z. B. 10 Bins) und vergleichen je Bin die mittlere Confidence mit der beobachteten „Trefferquote“, wobei „Treffer“ = „Pinpoint vorhanden“ ist.
+Wir „bucken" die Modell‑Confidences (z. B. 10 Bins) und vergleichen je Bin die mittlere Confidence mit der beobachteten „Trefferquote", wobei „Treffer" = „Pinpoint vorhanden" ist.
 ECE ist die gewichtete Abweichung (kleiner ist besser). Zusätzlich speichern wir die Reliability‑Kurve (Accuracy vs. Confidence) als JSON unter reliability_bins_path.
 
 Wofür gut?
@@ -926,7 +928,7 @@ Schnelles Kalibrierungs‑Monitoring (über Zeit/Commits/Ablationen).
 Dashboard‑Plot der Kurve hilft, Over‑/Underconfidence zu erkennen.
 
 Einschränkung:
-Pinpoint≠garantiert „dogmatisch korrekt“; es ist ein praktischer Proxy. Gut für Trends, nicht als alleinige Qualitätsmetrik.)
+Pinpoint≠garantiert „dogmatisch korrekt"; es ist ein praktischer Proxy. Gut für Trends, nicht als alleinige Qualitätsmetrik.)
 
 
 
@@ -1041,7 +1043,7 @@ python main.py test_document.pdf --prompt "Basic system test"
 
 ### 🇩🇪 German Federal Laws Vector Collection: `bundesgesetze`
 
-This system ships with and expects a local Qdrant collection that indexes German federal statutes from “Gesetze im Internet”. The collection powers hybrid retrieval across dense and lexical representations and is used by all agents when German law is relevant.
+This system ships with and expects a local Qdrant collection that indexes German federal statutes from "Gesetze im Internet". The collection powers hybrid retrieval across dense and lexical representations and is used by all agents when German law is relevant.
 
 #### Purpose
 - Provide a legally structured, citation-ready corpus of German laws for semantic and lexical retrieval.
@@ -1119,7 +1121,7 @@ Example point (abridged) as returned by `scroll`:
 }
 ```
 
-Note: Qdrant’s `payload_schema` is intentionally empty to allow evolution of legal metadata without migrations.
+Note: Qdrant's `payload_schema` is intentionally empty to allow evolution of legal metadata without migrations.
 
 #### Retrieval Method (Hybrid Search)
 - The MAS retrieval layer performs hybrid search per collection by combining:
@@ -1253,7 +1255,7 @@ EU_LAW_COLLECTION = "eu_law"
   - `LANGCHAIN_ENDPOINT=https://api.smith.langchain.com`
   - `LANGCHAIN_API_KEY=ls-...`
   - `LANGCHAIN_PROJECT=mas_legislative` (optional, defaults to your default project)
-- **How it’s integrated**: The app loads `.env` at startup so tracing activates automatically. No CLI flags required.
+- **How it's integrated**: The app loads `.env` at startup so tracing activates automatically. No CLI flags required.
 - **Scope**: All `langchain_openai`-based LLM calls (e.g., O3 planning, agent runs, FAISS embeddings via `OpenAIEmbeddings`) are auto-traced when enabled.
 - **Privacy**: Ensure your LangSmith project settings align with your data policies before enabling in production.
 
@@ -1470,7 +1472,7 @@ Each analysis provides:
 ## 📈 Improvements — Phase 1: Evidence and Hierarchy Quality Gates
 
 ### Motivation and research questions
-- Why: Increase scientific reliability of findings by making (a) pinpoint citations mandatory (Traceability, TR) and (b) norm hierarchy explicit (Hierarchy Consistency, HC). This aligns directly with the LCGS submetrics and prevents “soft” quality lapses.
+- Why: Increase scientific reliability of findings by making (a) pinpoint citations mandatory (Traceability, TR) and (b) norm hierarchy explicit (Hierarchy Consistency, HC). This aligns directly with the LCGS submetrics and prevents "soft" quality lapses.
 - Research Questions:
   - RQ1: Do mandatory pinpoint citations (Art./§ + Abs./Rn./ECLI/Aktenzeichen) drive TR→1.0 without harming other submetrics?
   - RQ2: Does explicit hierarchy tagging stabilize HC at 1.0 and reduce hierarchy penalties (HERR) to 0 on realistic pairs (e.g., BKAG 2018 vs. BVerfG 2016)?
@@ -1479,7 +1481,7 @@ Each analysis provides:
 - Findings carry an explicit contract (backward compatible): type, doctrine, remedy, timeframe, citations, hierarchy.
 - Evidence Gate (EvidenceTagger): Findings must contain at least one normalized pinpoint citation before they are eligible for reporting.
 - Hierarchy Gate (HierarchyTagger): If not already set by agents, the system infers and writes an explicit hierarchy label (e.g., `gg_supremacy`, `eu_primacy`) using transparent heuristics.
-- Validation-before-report: Only validated findings reach the reporter; blocked findings are summarized in the report under “Validation Notes (Phase 1)” for full auditability.
+- Validation-before-report: Only validated findings reach the reporter; blocked findings are summarized in the report under "Validation Notes (Phase 1)" for full auditability.
 
 ### How it works in the workflow
 1. Multi-agent analysis produces raw findings.
@@ -1494,7 +1496,7 @@ Each analysis provides:
 - Other submetrics (DA/RERR/TV/F1_gap) are intentionally unaffected in Phase 1 and targeted in later phases.
 
 ### Threats to validity and mitigations
-- Regex coverage for citations: mitigated through normalization (e.g., “Artikel”→“Art.”, “Grundgesetz”→“GG”) and iterative pattern extension.
+- Regex coverage for citations: mitigated through normalization (e.g., "Artikel"→"Art.", "Grundgesetz"→"GG") and iterative pattern extension.
 - False negatives (blocking valid findings with unusual citations): mitigated by audit notes and iterative refinement.
 - Edge cases in hierarchy (e.g., lex specialis/posterior nuances): agents may still override; gates only fill in when missing.
 - Runtime overhead: minimal; gates are single-pass, lightweight.
@@ -1519,18 +1521,18 @@ python -m mas_legislative.main \
 ```
 
 Inspect:
-- Markdown report for “Validation Notes (Phase 1)” (counts of blocked findings).
+- Markdown report for "Validation Notes (Phase 1)" (counts of blocked findings).
 - CSV for updated submetrics (TR/HC/HERR) with config hash and ablations.
 
 ### Phase‑1 conclusion
-Phase 1 enforces citation completeness and explicit hierarchy, turning quality from “best effort” into “by contract”. It is transparent (blocked counts in the report), reproducible (seeds, config hash), and minimally invasive (no change to agent reasoning), thereby strengthening scientific validity of the system’s outputs.
+Phase 1 enforces citation completeness and explicit hierarchy, turning quality from "best effort" into "by contract". It is transparent (blocked counts in the report), reproducible (seeds, config hash), and minimally invasive (no change to agent reasoning), thereby strengthening scientific validity of the system's outputs.
 
 ## 🔬 Research‑aligned features already implemented (from the attached papers)
 
 - **Can Large Language Models Enhance Legal Reasoning with Insights from Multi‑Agent Collaboration? (Findings of EMNLP 2024)** — Weikang Yuan, Junjie Cao, Zhuoren Jiang, Yangyang Kang, Jun Lin, Kaisong Song, Tianqianjin Lin, Pengwei Yan, Changlong Sun, Xiaozhong Liu
   - **Übernommene Maßnahmen**:
     - Multi‑Agent‑Architektur mit planungsgeführter Orchestrierung und Scratchpad‑Kommunikation (siehe `agents/*`, `graph/mas_graph_faiss.py`, O3‑Planner [[memory:5445979]]).
-    - „Insight‑first“ Evidenzfluss: Anker/Pinpoints aus FAISS‑PDF‑Suche werden in Findings gespiegelt (`details.anchors`, `pdf_section_matches.similarities`) und durch Evidence‑/Citation‑Gates verpflichtend gemacht (`tools/quality_gates.py`).
+    - „Insight‑first" Evidenzfluss: Anker/Pinpoints aus FAISS‑PDF‑Suche werden in Findings gespiegelt (`details.anchors`, `pdf_section_matches.similarities`) und durch Evidence‑/Citation‑Gates verpflichtend gemacht (`tools/quality_gates.py`).
     - Deterministische Sequenzierung und erzwungene Felder in EU/GG‑Pfaden (Remedy/Hierarchy/Citations) zur Stabilisierung der Reasoning‑Konsistenz.
   - **Beobachtetes Ergebnis**:
     - **Weniger unsupported claims** durch harte Evidence‑Gates (mehr Block/Abstention bei fehlenden Pinpoints); **TR** steigt typischerweise auf hohe Werte.
@@ -1552,8 +1554,8 @@ Phase 1 enforces citation completeness and explicit hierarchy, turning quality f
 
 - **Mitigating Manipulation and Enhancing Persuasion: A Reflective Multi‑Agent Approach for Legal Argument Generation (ICAIL 2025 Workshop)** — Li Zhang, Kevin D. Ashley
   - **Übernommene Maßnahmen**:
-    - „Abstention by design“ durch Strict‑Evidence‑Gates: Findings ohne Pinpoint‑Zitate oder ohne ECLI bei Rechtsprechung werden geblockt oder zu `policy_note` herabgestuft (`tools/quality_gates.py`).
-    - Report führt blockierte Findings transparent in „Validation Notes (Phase 1)“; unterstützt verantwortungsvolle Zurückhaltung statt halluzinierter Begründungen.
+    - „Abstention by design" durch Strict‑Evidence‑Gates: Findings ohne Pinpoint‑Zitate oder ohne ECLI bei Rechtsprechung werden geblockt oder zu `policy_note` herabgestuft (`tools/quality_gates.py`).
+    - Report führt blockierte Findings transparent in „Validation Notes (Phase 1)"; unterstützt verantwortungsvolle Zurückhaltung statt halluzinierter Begründungen.
   - **Beobachtetes Ergebnis**:
     - **Reduktion von Halluzination/Manipulation** durch erhöhte Block‑Rate bei nicht belegten Thesen; **Unsupported‑Claim‑Rate** sinkt in strengen Läufen; Auswirkungen sichtbar in den Validierungs‑Zählungen und CSV‑Feldern.
 
@@ -1579,7 +1581,7 @@ Hinweise zur Reproduzierbarkeit und Speicherung:
 
 ### Technical mapping
 - `planner_agent.py`: deterministic `collection_weights`; consistent logs; enforced agent sequence.
-- `agents/constitution_eu_verifier.py`: enhanced search → EU‑focused retry (eu_law bias, top_k≥24) → if conf < 0.65, O3-enforced pass requiring `remedy|hierarchy|citations`.
+- `agents/constitution_eu_verifier.py`: enhanced search → EU‑focused retry (eu_law bias, top_k≥24) → if conf < 0.65, O3‑enforced pass requiring `remedy|hierarchy|citations`.
 - `graph/mas_graph_faiss.py` → `validate_findings`: filter low-confidence/errors; normalize citations; fill `remedy/hierarchy` if missing; enforce citations for collisions; structured gap synthesis.
 
 ### Expected LCGS impact
@@ -1654,7 +1656,7 @@ Erwartete Wirkung:
 - Agent prompting: `ConstitutionEUVerifier` in judge mode (Art. 20a focus, mandatory pinpoints and hierarchy/remedy; EU law only when decision‑relevant).
 - Quality gates: `evidence_tagger` also extracts from `norm_refs` (Art./§/Abs.).
 - Citation resolver: ECLI regex hardened; Randnummer variants supported (Rn./Rdnr./Randnummer, ranges/ff.).
-- Gold‑index matching: Bias toward “Art. 20a GG”, Randnummern, and key theses (intertemporal freedom, remaining carbon budget, path obligation).
+- Gold‑index matching: Bias toward "Art. 20a GG", Randnummern, and key theses (intertemporal freedom, remaining carbon budget, path obligation).
 - Eval queries: Prioritize pinpoints (ECLI/Rn./Art./§); generic fallbacks rarer.
 
 ### Updated MAS Graph Flow
@@ -1702,9 +1704,9 @@ graph TD
 - Nicht alle Agenten erzwingen `citations|hierarchy|remedy` gleichermaßen; Doctrine/Evidence bleibt inkonsistent.
 
 ### Planned next steps
-- Gates: In Strict‑Eval bei starkem GG‑Bezug minimal „Art. 20a GG“ ergänzen, um TR‑Gate zu bestehen (nur eval‑scope).
-- Prompts: Alle Agenten verpflichten, mind. ein Pinpoint‑Zitat in `citations` auszugeben (ECLI+Rn bevorzugt, sonst Art./§+Abs./S.).
-- Eval: Bei mehreren Pinpoints Query‑Tokens kombinieren (z. B. „Art. 20a GG Rn. 183“) statt solo; stärkt FAISS‑Match im Urteil.
+- Gates: In Strict‑Eval bei starkem GG‑Bezug minimal "Art. 20a GG" ergänzen, um TR‑Gate zu bestehen (nur eval‑scope).
+- Prompts: Alle Agenten verpflichten, mind. ein Pinpoint‑Zitat in `citations` auszugeben (ECLI+Rn bevorzugt, sonst Art./§+Abs./.).
+- Eval: Bei mehreren Pinpoints Query‑Tokens kombinieren (z. B. "Art. 20a GG Rn. 183") statt solo; stärkt FAISS‑Match im Urteil.
 - Doctrine‑Aware Matching: Bias weiter ausbauen (intertemporale Freiheit, Restbudget, Pfadpflicht), optional Abschnitts‑Tagging für Leitsätze/Tenor.
 
 ### Critique of LCGS (methodological)
@@ -1768,9 +1770,9 @@ For each agent: Input, Method, Why, Output → Next.
 
 ## Glossary (legal and technical abbreviations)
 
-- AEUV / TFEU: Treaty on the Functioning of the European Union. Primary EU law; articles are cited as “Art. X AEUV”.
+- AEUV / TFEU: Treaty on the Functioning of the European Union. Primary EU law; articles are cited as "Art. X AEUV".
 - A/B test: Controlled comparison between a baseline and an improved configuration with identical inputs/seeds.
-- Abs. / Satz: German drafting units “Absatz” (sub‑paragraph) and “Satz” (sentence); used as pinpoints.
+- Abs. / Satz: German drafting units "Absatz" (sub‑paragraph) and "Satz" (sentence); used as pinpoints.
 - BM25: Classical lexical ranking function used in sparse retrieval; here as part of hybrid search heuristics.
 - CELEX: Persistent identifier for EU law in EUR‑Lex (e.g., CELEX:32022L2555).
 - CJEU / EuGH: Court of Justice of the European Union.
@@ -1781,7 +1783,7 @@ For each agent: Input, Method, Why, Output → Next.
 - Hevner DSR: Design Science Research framework by Hevner et al. (MISQ 2004) guiding artifact relevance/rigor/evaluation.
 - Hybrid search: Fusion of dense embeddings (semantic) and sparse vectors (TF‑IDF/BM25) for robust retrieval.
 - KPI: Key Performance Indicator used to judge DSR cycle success (e.g., Pinpoint‑Rate, LCGS, ECE).
-- KSG: “Klimaschutzgesetz” (German Federal Climate Change Act); used as an example evaluation document.
+- KSG: "Klimaschutzgesetz" (German Federal Climate Change Act); used as an example evaluation document.
 - LCGS: Legal Collision & Gap Score — evidence‑oriented content‑only metric computed against a Gold PDF.
 - LRAGE: Legal Retrieval Augmented Generation Evaluation Tool (arXiv:2504.01840); inspires evidence sub‑metrics.
 - sub_cit_P_page / sub_cit_R_page / sub_cit_F1_page: Precision / Recall / F1 computed at page‑level for predicted vs. gold citations; measures page‑granular evidence alignment.
@@ -1795,7 +1797,7 @@ For each agent: Input, Method, Why, Output → Next.
 - RL‑02 / RL‑03: DSR rigor loops implemented — RL‑02 (ingestion & sanitization), RL‑03 (agent contract enforcement).
 - Tavily: Web search provider integrated for curated legal context (policy whitelist of authoritative domains).
 - TF‑IDF: Term Frequency–Inverse Document Frequency; sparse vector representation for lexical retrieval.
-- “Handbuch der Rechtsförmlichkeit”: German federal handbook for legislative drafting; informs normalization and links.
+- "Handbuch der Rechtsförmlichkeit": German federal handbook for legislative drafting; informs normalization and links.
 
 ## References (APA)
 
@@ -1804,3 +1806,68 @@ For each agent: Input, Method, Why, Output → Next.
 - Kalra, R., Wu, Z., Gulley, A., Hilliard, A., Guan, X., Koshiyama, A., & Treleaven, P. (2025). HyPA‑RAG: A Hybrid Parameter‑Adaptive RAG System for AI Legal and Policy Applications. NAACL Industry Track.
 - Park, M., Oh, H., Choi, E., & Hwang, W. (2025). LRAGE: Legal Retrieval Augmented Generation Evaluation Tool. arXiv:2504.01840.
 - Yuan, W., Cao, J., Jiang, Z., Kang, Y., Lin, J., Song, K., Lin, T., Yan, P., Sun, C., & Liu, X. (2024). Can Large Language Models Enhance Legal Reasoning with Insights from Multi‑Agent Collaboration? Findings of EMNLP.
+
+## Improvements — Version 0.3 (Pinpoints, Metadata & Guidance)
+
+- Qdrant metadata pipeline (end-to-end):
+  - Retrieval enriches bundesgesetze payloads: resolves `paragraph_number` via same‑law scroll, derives `absatz` and `satz`, builds human‑readable `pinpoint` (e.g., "§ 13 Abs. 1 S. 2") and compact `anchor` (e.g., "§13(1)s2").
+  - Agents propagate `metadata.pinpoint`/`metadata.anchor`/`parent_law` into `finding.details` and elevate citations to top‑level via `ensure_top_level_citations`.
+  - Audit records (`RunRecord`) now consistently include retrieval items with full `metadata` and `parent_law` so dashboards/JSONL show source law context.
+
+- Judge‑guided improvement loop (runtime):
+  - Pinpoint‑first retry: seeds queries from `details.anchors`, `details.pinpoint` and existing citations to force statutory pinpoints.
+  - Canonical link resolution: authoritative link mapping for citations (gesetze‑im‑internet/EUR‑Lex/Curia/BVerfG/juris).
+  - Dual‑evidence snippet: attaches a short quote window to `details.quote_span` and validates fuzzy match.
+  - Case‑law ECLI completion: targeted deep search to complete ECLI (+ optional Rn.).
+
+- Curated Deep‑Research integration:
+  - Tavily legal search uses a whitelist of authoritative domains (gesetze‑im‑internet.de, bgbl.de, juris.de, beck‑online.de, eur‑lex.europa.eu, dejure.org, bundestag.de, gesetze‑bayern.de, landesrecht‑bw.de, justiz.de).
+  - New API `TavilyLegalSearch.deep_research(intent, anchors=None, de_only=False)` to support guided retries.
+
+- Confidence and retrieval score normalization:
+  - Per‑query `normalized_score` (0..1) is computed for each retrieval result; logs include both `weighted_score` and `normalized`.
+  - High‑confidence filtering uses `normalized_score` for stable thresholds across queries.
+
+- Scope handling and custom prompts:
+  - DE‑only scope detection from `--prompt` (e.g., "nur deutsche bundesgesetze"/"ohne EU") removes `eu_law` from planned collections.
+  - Prompt‑only runs feed the custom prompt text to agents (no "No PDF text available" placeholder), improving alignment with user intent.
+
+- Validation gates hardening:
+  - Evidence gate enforces presence of at least one pinpoint; citation enricher adds missing Abs./Satz and ECLI/Rn. when detectable.
+  - Canonical policy: prefer official sources; mirrors downgraded or blocked under strict settings.
+  - Reflective abstention: weak evidence + uncertainty triggers conservative downgrade in non‑eval runs; blocks in strict eval.
+  - Remedy/hierarchy defaults reduce variance (e.g., `remedy=amend` when collision present but empty).
+
+- Evaluation agent guidance:
+  - Runtime evaluator returns structured `guidance` (require_pinpoint/dual_evidence/canonical/ECLI, `seed_queries`, `collections_override`, `top_k_override`, `max_retries`, `de_only`).
+  - Workflow consumes guidance to run targeted retries and deep‑research, lifting pinpoint rate and canonical compliance.
+
+- Audit and traceability enhancements:
+  - Retrieval from ConstitutionEUVerifier is captured into audit (`retrieval_items_for_audit`) so `metadata.pinpoint` and `parent_law.law_abbreviation` appear in JSONL.
+  - Findings carry `citation_doc_ids` when resolvable from Qdrant IDs in enhanced citations or retrieval context.
+
+### Example: top_results logging (normalized scores)
+```json
+{
+  "top_results": [
+    { "score": 0.42, "normalized": 0.98, "original_score": 0.37, "collection": "bundesgesetze", "content_preview": "…" },
+    { "score": 0.33, "normalized": 0.73, "original_score": 0.28, "collection": "bundesgesetze", "content_preview": "…" }
+  ]
+}
+```
+
+### Retrieval payload (bundesgesetze) — enriched fields used by agents and gates
+```json
+{
+  "metadata": {
+    "law_title": "Klimaschutzgesetz",
+    "law_abbreviation": "KSG",
+    "paragraph_number": "§ 13",
+    "absatz": "1",
+    "satz": "2",
+    "pinpoint": "§ 13 Abs. 1 S. 2",
+    "anchor": "§13(1)s2"
+  },
+  "parent_law": { "law_abbreviation": "KSG", "file_name": "BJNR…xml" }
+}
+```

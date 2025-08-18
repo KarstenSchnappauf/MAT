@@ -14,6 +14,7 @@ import json
 from mas_legislative.tools.retrieval import smart_collection_search, dual_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION, robust_smart_collection_search
 from mas_legislative.tools.tavily_search import search_legal_topic
 from mas_legislative.utils.logger import logger
+from mas_legislative.utils.prompt_loader import load_prompt
 
 class AdvancedCollisionDetector(BaseAgent):
     """
@@ -39,6 +40,8 @@ class AdvancedCollisionDetector(BaseAgent):
         )
         
         # Enhanced collision detection prompts (retrieval-aware, citations required)
+        # Load externalized prompt if available; fallback to built-in
+        _pb = load_prompt("collision_detector", lang="de")
         self.system_prompt_standard = (
             "Du bist ein hochspezialisierter Kollisionsdetektor für deutsche und EU-Rechtsanalyse. "
             "Analysiere JEDEN Textabschnitt systematisch auf drei Kollisionstypen. Nutze den RETRIEVED_CONTEXT "
@@ -70,6 +73,13 @@ class AdvancedCollisionDetector(BaseAgent):
             "- Exakte Artikel/Paragraph/Absatz/Satz-Angaben (Art./§, Abs., Satz; ECLI/Rn. bei Rechtsprechung)\n"
             "- Vollständige Gesetzes-/EU-Normenbezeichnungen\n"
             "- Qdrant-Quelle angeben, falls vorhanden (Qdrant-ID + Normstelle)\n\n"
+
+            "**PINPOINT-PFLICHT & QUERY-KONSTRUKTION**:\n"
+            "- Extrahiere ANKER aus DRAFT_CHUNK und RETRIEVED_CONTEXT: Muster wie '§ <num> (Abs) (Satz)', 'Art. <num> (Abs)', 'Rn. <num>', CELEX/ECLI.\n"
+            "- Wenn im Kontext Gesetzeshinweise wie '[KSG]' oder Abkürzungen vorkommen, verwende sie als LAW-HINT (z. B. '§ 13 Abs. 1 S. 3 KSG').\n"
+            "- Baue aus den Ankern eine 'details.anchors' Liste und eine kanonische 'details.pinpoint' Zeichenkette.\n"
+            "- Formuliere daraus präzise RETRIEVAL-QUERIES (z. B. 'KSG §13 Abs.1 S.3', 'TEHG §7 Abs.1', 'VO (EU) 2018/1999 Art. 4 Abs.1').\n"
+            "- Wenn mehrere Pinpoints erkennbar sind, gib die relevantesten zwei als 'citations' zurück.\n\n"
             
             "Antworte als JSON mit detaillierter Kollisionsanalyse (Pflicht: remedy, hierarchy, citations):\n"
             "{{\n"
@@ -92,6 +102,8 @@ class AdvancedCollisionDetector(BaseAgent):
             "  'norm_refs': ['vollständige normbezeichnungen mit anker (z. B. Art. 23(1), §24(2) S. 2)']\n"
             "}}"
         )
+        if _pb and _pb.text:
+            self.system_prompt_standard = _pb.text
 
         # Reasoning best practices (o3): klare Constraints & Ausgabeformat
         self.system_prompt_standard += (
@@ -259,6 +271,19 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 if joined:
                     # Prepend retrieval context to any incoming context for better grounding
                     effective_context = (joined[:4000] + ("\n\n" + effective_context if effective_context else ""))
+
+            # Propagate pinpoint/anchor from retrieval metadata if present (first high-score doc)
+            try:
+                if retrieved:
+                    m0 = retrieved[0].get("metadata", {}) or {}
+                    if m0.get("pinpoint"):
+                        retrieval_diag["pinpoint"] = m0.get("pinpoint")
+                    if m0.get("anchor"):
+                        retrieval_diag["anchor"] = m0.get("anchor")
+                    if retrieved[0].get("parent_law"):
+                        retrieval_diag["parent_law"] = retrieved[0].get("parent_law")
+            except Exception:
+                pass
 
             retrieval_diag.update({
                 "collections_used": [QDRANT_COLLECTION, EU_LAW_COLLECTION],
@@ -537,13 +562,16 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
         if detailed_reasoning:
             details["o3_detailed_reasoning"] = detailed_reasoning
         
+        # Populate top-level citations directly; mirror into details.enhanced_citations (already set)
+        top_level_citations = [str(c) for c in (citations or [])][:2]
         return Finding(
             issue=issue_description,
             confidence=collision_data.get("confidence", 0.0),
             severity=collision_data.get("collision_severity", "info"),
             details=details,
             collision_data=collision_obj,
-            web_research_results=web_research
+            web_research_results=web_research,
+            citations=top_level_citations
         )
     
     def _create_basic_finding(self, collision_data: Dict[str, Any]) -> Finding:

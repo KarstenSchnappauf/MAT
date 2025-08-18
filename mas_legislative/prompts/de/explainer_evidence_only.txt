@@ -11,3 +11,10 @@ FORMAT:
 
 Benutzerhinweis: {{custom_prompt}}
 
+BEISPIEL (VIEWSHOT – Evidence-only):
+// Eingabe-Span (aus PDF/Qdrant):
+// "§ 4 … Die Jahresemissionsgesamtmengen … richten sich nach Anlage 2."
+
+// Erwartete Bullet:
+- Festlegung der Jahresemissionsgesamtmengen als Grundlage für Monitoring (citation_id: § 4 Abs. 1 KSG)
+

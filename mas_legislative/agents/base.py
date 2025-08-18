@@ -120,6 +120,7 @@ class RetrievalItem(BaseModel):
     rank: Optional[int] = None
     content: Optional[str] = None
     metadata: Dict[str, Any] = {}
+    parent_law: Dict[str, Any] = {}
     evidence_spans: List[EvidenceSpan] = []
 
 class Finding(BaseModel):
@@ -149,6 +150,12 @@ class Finding(BaseModel):
     explanation: Optional[str] = None
     # Link citations to retrieval evidence via doc ids for validation
     citation_doc_ids: List[str] = []
+    # \ud83c\udf0c Minimal-invasive schema extensions for reflective abstention & triads
+    stance: Optional[str] = None  # 'pro' | 'con' | 'rebuttal'
+    argument_triad_id: Optional[str] = None
+    manipulation_score: Optional[float] = None  # 0..1
+    abstained: bool = False
+    reflection_notes: Optional[str] = None
 
 
 class AuditLogLevel(str, Enum):
@@ -217,12 +224,14 @@ class BaseAgent(ABC):
             law_name = metadata.get("law_title", metadata.get("haupttitel", "Unbekannt"))
             paragraph = metadata.get("paragraph_number", "Unbekannt")
             
-            # Build full citation
+            # Build full citation using enriched pinpoint fields if present
             full_citation = f"{law_name}"
             if paragraph != "Unbekannt":
                 full_citation += f", {paragraph}"
             if metadata.get("absatz"):
                 full_citation += f" Abs. {metadata.get('absatz')}"
+            if metadata.get("satz") and "S." not in full_citation:
+                full_citation += f" S. {metadata.get('satz')}"
             
             reference = NormReference(
                 document_id=doc.get("id", ""),
@@ -251,6 +260,38 @@ class BaseAgent(ABC):
         }
         self.performance_tracker[operation].append(metric)
 
+
+    def ensure_top_level_citations(self, finding: Finding) -> Finding:
+        """Ensure pinpoint citations are present at top level and mirrored into details.enhanced_citations.
+
+        - If finding.citations is empty, try details.citations or details.enhanced_citations
+        - Mirror union into details.enhanced_citations (deduplicated)
+        """
+        try:
+            details = finding.details if isinstance(finding.details, dict) else {}
+            existing_top = [str(c) for c in (finding.citations or [])]
+            from_details = []
+            if isinstance(details.get("citations"), list):
+                from_details.extend([str(x) for x in details.get("citations", [])])
+            if isinstance(details.get("enhanced_citations"), list):
+                from_details.extend([str(x) for x in details.get("enhanced_citations", [])])
+            # Promote if top-level empty
+            if not existing_top and from_details:
+                finding.citations = list(dict.fromkeys(from_details))[:2]
+                existing_top = list(finding.citations)
+            # Mirror into enhanced_citations (union)
+            union_list: List[str] = []
+            seen = set()
+            for x in (from_details + existing_top):
+                k = str(x)
+                if k and k not in seen:
+                    seen.add(k)
+                    union_list.append(k)
+            if isinstance(finding.details, dict):
+                finding.details["enhanced_citations"] = union_list
+        except Exception:
+            pass
+        return finding
 
 # ==========================================================
 # Central RunRecord for append-only JSONL audit trails

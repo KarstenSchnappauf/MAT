@@ -14,6 +14,7 @@ import json
 from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
 from mas_legislative.tools.tavily_search import search_legal_topic
 from mas_legislative.utils.logger import logger
+from mas_legislative.tools.json_sanitizer import sanitize_jsonish
 
 class AdvancedDelegationChecker(BaseAgent):
     """
@@ -66,6 +67,10 @@ class AdvancedDelegationChecker(BaseAgent):
             
             "Nutze verfügbare METADATEN (law_title, paragraph_number, references, legal_terms) "
             "für präzise Analyse.\n\n"
+            "PINPOINT & METADATA HANDLING (verpflichtend):\n"
+            "- Wenn im RETRIEVED_CONTEXT 'metadata.pinpoint' oder 'metadata.anchor' vorhanden ist, übernehme diese als primäre Zitate ('citations') und in 'details.anchors'.\n"
+            "- Ergänze LAW‑HINTS aus 'parent_law.law_abbreviation' (z. B. KSG/BHO) in die Zitation (z. B. § x Abs. y S. z KSG).\n"
+            "- Fehlt ein expliziter Pinpoint, konstruiere ihn aus 'paragraph_number' + erkannter '(Abs.)' + Satz‑Heuristik.\n\n"
             "VERPFLICHTEND: Mindestens EIN Pinpoint-Zitat im Feld 'citations' (ECLI+Rn. bei Rechtsprechung ODER Art./§ mit Abs./Satz bei Normen).\n\n"
             "Quellenpräferenz: BVerfG/BGH/Curia/EUR‑Lex/gii (autoritative Links), Aktualität der Rechtsprechung beachten.\n\n"
             
@@ -153,7 +158,10 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
                 "Führe eine systematische Delegationsanalyse mit Kollisions-Awareness durch.\n\n"
                 "Wenn Themen mit verfügbaren Hard‑Truths betroffen sind (z. B. Incident/Bußgelder/Governance/Kategorien),"
                 " stelle die relevanten EU‑Pinpoints (Art./Abs.) und die nationalen Pinpoints (§/Abs.) zwingend dar und"
-                " prüfe gegen die Kernvorgaben (Fristen, Sanktionsrahmen, Pflichtschulungen, Kategorien)."
+                " prüfe gegen die Kernvorgaben (Fristen, Sanktionsrahmen, Pflichtschulungen, Kategorien).\n\n"
+                "BEISPIEL (VIEWSHOT – nur Orientierung, nicht reproduzieren):\n"
+                "// Kontext: § 4 KSG …; TEHG § 7 …\n"
+                "// Erwartetes JSON (Kurzform): { 'issue': 'Delegationsmangel: Zitiergebot unvollständig', 'citations': ['§ 4 Abs. 1 KSG'] }\n"
             ))
         ])
         
@@ -255,7 +263,7 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
         })
         
         # 2. Parse initial response
-        parsed_data = self._parse_delegation_json(raw)
+        parsed_data = self._parse_delegation_json(sanitize_jsonish(raw))
         
         # 3. Enhanced processing if issues detected
         if parsed_data.get("delegation_issues_detected", False):
@@ -278,7 +286,14 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
             enhanced_citations = self._format_constitutional_citations(parsed_data, web_research_results)
             
             # 7. Create enhanced finding
-            return self._create_enhanced_delegation_finding(parsed_data, web_research_results, detailed_reasoning, enhanced_citations)
+            f = self._create_enhanced_delegation_finding(parsed_data, web_research_results, detailed_reasoning, enhanced_citations)
+            # Promote citations to top-level and mirror to enhanced_citations
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                f = _BA.ensure_top_level_citations(self, f)
+            except Exception:
+                pass
+            return f
         
         return self._create_basic_delegation_finding(parsed_data)
     
@@ -536,12 +551,15 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
         if detailed_reasoning:
             details["o3_constitutional_reasoning"] = detailed_reasoning
         
+        # Populate top-level citations directly; mirror into details.enhanced_citations
+        top_level_citations = [str(c) for c in (citations or [])][:2]
         return Finding(
             issue=issue_description,
             confidence=delegation_data.get("confidence", 0.0),
             severity="critical" if any("critical" in str(issue) for issue in issues) else "high",
             details=details,
             web_research_results=web_research
+            , citations=top_level_citations
         )
     
     def _create_basic_delegation_finding(self, delegation_data: Dict[str, Any]) -> Finding:

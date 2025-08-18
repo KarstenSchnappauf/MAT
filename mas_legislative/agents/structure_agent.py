@@ -14,6 +14,7 @@ import json
 from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
 from mas_legislative.tools.tavily_search import search_legal_topic
 from mas_legislative.utils.logger import logger
+from mas_legislative.utils.prompt_loader import load_prompt
 
 class AdvancedStructureAgent(BaseAgent):
     """
@@ -27,6 +28,7 @@ class AdvancedStructureAgent(BaseAgent):
     def __init__(self):
         super().__init__()
         
+        _pb = load_prompt("structure_agent", lang="de")
         self.system_prompt_standard = (
             "Du bist ein spezialisierter Strukturanalyst für deutsche und EU-Rechtsanalyse mit "
             "KOLLISIONS-AWARENESS. Prüfe SYSTEMATISCH:\n\n"
@@ -60,6 +62,10 @@ class AdvancedStructureAgent(BaseAgent):
             
             "Nutze verfügbare METADATEN (chunk_type, paragraph_level, references, law_title) "
             "für präzise Strukturanalyse.\n\n"
+            "PINPOINT & METADATA HANDLING (verpflichtend):\n"
+            "- Wenn 'metadata.pinpoint'/'metadata.anchor' vorhanden ist, verwende sie als Primärzitat ('citations') und spiegele in 'details.anchors'.\n"
+            "- Nutze 'parent_law.law_abbreviation' als LAW‑HINTS, um Verweisungen/Zitationen zu vervollständigen.\n"
+            "- Bei strukturellen Verweisen: setze Verweisungsfehler mit konkreten §/Art.‑Pinpoints.\n\n"
             "VERPFLICHTEND: Mindestens EIN Pinpoint-Zitat im Feld 'citations' (ECLI+Rn. bei Rechtsprechung ODER Art./§ mit Abs./Satz bei Normen).\n\n"
             
             "Antworte als JSON (inkl. remedy/hierarchy/citations bei Kollisionen):\n"
@@ -84,6 +90,8 @@ class AdvancedStructureAgent(BaseAgent):
             "  'requires_web_research': bool\n"
             "}}"
         )
+        if _pb and _pb.text:
+            self.system_prompt_standard = _pb.text
         self.system_prompt_standard += (
             "\n\nCONSTRAINTS:\n"
             "- Gib ausschließlich valides JSON zurück.\n"
@@ -277,11 +285,16 @@ class AdvancedStructureAgent(BaseAgent):
                 },
                 performance_metrics={}
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding = _BA.ensure_top_level_citations(self, finding)
+            except Exception:
+                pass
             
             return finding
             
         except json.JSONDecodeError as e:
-            return Finding(
+            f = Finding(
                 issue=f"Strukturanalyse-Fehler: {raw_response[:200]}",
                 confidence=0.3,
                 severity="error",
@@ -291,8 +304,14 @@ class AdvancedStructureAgent(BaseAgent):
                     "analysis_mode": mode
                 }
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                f = _BA.ensure_top_level_citations(self, f)
+            except Exception:
+                pass
+            return f
         except Exception as e:
-            return Finding(
+            f = Finding(
                 issue=f"Unerwarteter Fehler in Strukturanalyse: {str(e)}",
                 confidence=0.2,
                 severity="error",
@@ -301,6 +320,12 @@ class AdvancedStructureAgent(BaseAgent):
                     "analysis_mode": mode
                 }
             )
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                f = _BA.ensure_top_level_citations(self, f)
+            except Exception:
+                pass
+            return f
 
 # Backward compatibility
 StructureAgent = AdvancedStructureAgent

@@ -324,6 +324,14 @@ class ExplainerAgent(BaseAgent):
         except Exception:
             md = self._normalize_report_dates(md)
 
+        # Append triad section if present
+        try:
+            data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
+            triad_md = self._render_triad_section(data)
+            if triad_md:
+                md = md + triad_md
+        except Exception:
+            pass
         return md
 
     def _append_confidence_breakdown_table(self, findings_json: str, md: str) -> str:
@@ -365,6 +373,36 @@ class ExplainerAgent(BaseAgent):
             return md + "\n" + "\n".join(lines)
         except Exception:
             return md
+
+    def _render_triad_section(self, findings_data: list) -> str:
+        try:
+            triads = {}
+            for f in findings_data:
+                tid = f.get("argument_triad_id")
+                if not tid:
+                    continue
+                triads.setdefault(tid, {"pro": [], "con": [], "rebuttal": []})
+                stance = (f.get("stance") or "").lower()
+                if stance in triads[tid]:
+                    triads[tid][stance].append(f)
+            if not triads:
+                return ""
+            lines = ["\n\n---\n### Triadische Argumente (Pro/Contra/Replik)"]
+            for tid, buckets in triads.items():
+                lines.append(f"\n#### Triad {tid}")
+                for label in ("pro", "con", "rebuttal"):
+                    arr = buckets.get(label, [])
+                    if not arr:
+                        continue
+                    lines.append(f"- {label.upper()}: ")
+                    for x in arr[:3]:
+                        title = (x.get("issue", "") or "")[:140]
+                        conf = x.get("confidence", 0.0)
+                        cites = ", ".join((x.get("citations") or [])[:2])
+                        lines.append(f"  - {title} (conf {conf:.2f}) — {cites}")
+            return "\n".join(lines)
+        except Exception:
+            return ""
 
     def should_use_web_search(self, findings_data: List[Dict]) -> bool:
         """
