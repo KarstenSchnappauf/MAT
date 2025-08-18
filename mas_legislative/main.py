@@ -90,7 +90,8 @@ def main():
             logger.log_agent_progress("SYSTEM", "Custom prompt integration", 
                                     f"User instructions: {args.prompt[:150]}{'...' if len(args.prompt) > 150 else ''}")
         
-        final_state = workflow.invoke(initial_state)
+        # Raise recursion limit to reduce GraphRecursionError risk on complex runs
+        final_state = workflow.invoke(initial_state, config={"recursion_limit": 35})
 
         # Ensure output directory exists
         out_dir = os.path.dirname(args.output) or OUTPUT_DIR

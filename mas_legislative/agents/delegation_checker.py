@@ -22,7 +22,7 @@ class AdvancedDelegationChecker(BaseAgent):
     - Vollständige Art. 80 GG Drei-Kriterien-Prüfung (Inhalt, Zweck, Ausmaß)
     - Automatische Zitiergebot-Korrektur und Ermächtigungsadressat-Identifikation
     - EU-Delegierte Rechtsakte vs. Deutsche Ermächtigungen  
-    - O3-Model für detaillierte Begründungen und Handlungsempfehlungen
+    - O3-Model für detaillierte Begründungen
     - BGH-Standard Zitierformat mit Qdrant-Referenzen
     """
     
@@ -126,7 +126,7 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
 2. **Zitiergebot-Korrektur**: Formuliere korrekte Zitierung falls fehlerhaft
 3. **Ermächtigungsadressat-Bestimmung**: Identifiziere verfassungsrechtlich korrekten Adressaten
 4. **EU-Delegations-Konflikt**: Analysiere Vorrang des EU-Rechts bei Delegationskonflikten
-5. **Handlungsempfehlungen**: Gib konkrete Änderungsvorschläge für Verfassungskonformität
+5. **Hinweis**: Keine Handlungsempfehlungen; gib nur Befund + Belege aus
 
 **FORMAT:**
 - **Art. 80 GG Inhalt**: [Textpassage] → [Bewertung] → [Verbesserungsvorschlag]

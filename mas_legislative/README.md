@@ -188,6 +188,12 @@ The MAS Legislative system employs a sophisticated **3-stage workflow** with **7
 - **EU Law Integration**: Directive and regulation conformity analysis
 - **Web Enhancement**: Current constitutional court decisions
 - **Custom Prompt Sensitivity**: Focused analysis based on user instructions
+- **Reflection (LangGraph)**: Bei schwacher Evidenz (confidence < 0.65 oder fehlende Pinpoints) 1‑Iteration Generate→Reflect→Generate‑Zyklus; übernimmt nur, wenn Confidence/Pinpoints steigen (ENV `ENABLE_REFLECTION=1`).
+
+##### Begründung
+- **Evidenzbasierte Validität**: Evidence‑first Evaluationsansätze wie LRAGE priorisieren Pinpoint‑Nachweise (Art./§/Abs./Satz; ECLI/Rn.) als überprüfbare Evidenzanker; der Agent erzwingt diese Anker und harmonisiert sie mit Hierarchie/Remedy.
+- **Rechtsquellen‑Autorität**: Präferenz für amtliche Quellen (EUR‑Lex/Curia/BVerfG) reduziert Verzerrungen und erhöht Nachprüfbarkeit in linearem RAG‑Setups.
+- **Reflexions‑Verbesserung**: Reflection‑Schleifen (Generate→Reflect→Generate) heben Erfolgsrate bei wissensintensiven Aufgaben, wenn der Kritiker Pinpoints/Autoritätsnachweise explizit einfordert.
 
 #### 📋 **DelegationChecker** (Art. 80 GG Specialist)
 - **Three-Criteria Analysis**: Content, Purpose, Scope (Inhalt, Zweck, Ausmaß)
@@ -215,11 +221,62 @@ The MAS Legislative system employs a sophisticated **3-stage workflow** with **7
  - **Manipulation Detector**: Heuristics for emotive language, absolutisms, fear rhetoric; writes `details.manipulation_flags` and `manipulation_score` (0..1)
 
 #### 📊 **ExplainerAgent** (Report Generation Specialist)
-- **Dashboard Integration**: Comprehensive collision overview formatting
-- **Web Context Enhancement**: Current legal developments integration
-- **Custom Report Generation**: User-focused analysis presentation
-- **O3-Enhanced Recommendations**: Concrete action plans with timelines
- - **Triad Rendering**: Optional Pro/Contra/Replik section using `stance` and `argument_triad_id` when available
+#### ⚖️ **FundamentalRightsAgent** (Grundrechte & Verhältnismäßigkeit)
+- **Aufgabe**: Explizite Grundrechtsprüfung (Art. 1–19 GG) entlang Schutzbereich → Eingriff → Rechtfertigung; Verhältnismäßigkeit (Zweck, Geeignetheit, Erforderlichkeit, Angemessenheit); Art. 19 Abs. 1 S. 2 GG (Zitiergebot) und Parlamentsvorbehalt (Wesentlichkeitstheorie).
+- **Input**: FAISS-/Qdrant‑Kontext, Draft‑Chunk.
+- **Output**: `Finding` mit `citations` (Pinpoints), `hierarchy=gg_supremacy`, `remedy` (i.d.R. `amend`), `details.grundrechte_check{…}`.
+- **Begründung**: Schließt die Lücke „kaum explizite Grundrechtsanalysen" und sichert gerichtstaugliche Pinpoints (ECLI/Rn. bzw. Art./§+Abs./Satz).
+
+##### Wissenschaftliche Begründung
+- **Dogmatische Struktur**: Die Schutzbereich→Eingriff→Rechtfertigung‑Struktur und der vierstufige Verhältnismäßigkeitstest sind anerkannte Prüfungsstandards; ihre Formalisierung stabilisiert subsumtionsfähige Ausgaben.
+- **HRIA‑Kompatibilität**: Evidenzbasierte Menschenrechts‑Assessment‑Methoden verlangen explizite Belegketten; Pinpoint‑Pflicht und Autoritätspräferenz operationalisieren diese Anforderung in der Analysepipeline.
+- **Normative Modellierung**: Arbeiten zur formalen Normlogik (z. B. kombinatorische/regelbasierte Frameworks) stützen die explizite Kodierung von Hierarchie/Remedy‑Relationen.
+- **Reflexion**: Eine kurze Reflection‑Schleife mit Kritiker‑Fokus auf Pinpoints/Autorität/Hierarchie erhöht die Wahrscheinlichkeit gerichtstauglicher Nachweise bei moderatem Latenz‑Aufwand.
+ - **Reflection (LangGraph)**: 1‑Iteration Generate→Reflect→Generate bei schwacher Evidenz; Kritiker verlangt Pinpoints/autoritative Quellen/Hierarchie‑Konsistenz; revidierte Antwort wird nur übernommen, wenn Score steigt.
+
+##### Warum (Rationale)
+- **Praxisrelevanz**: In der deutschen Verfassungspraxis ist die strukturierte Grundrechtsprüfung (Schutzbereich → Eingriff → Rechtfertigung) Standard; ohne dedizierten Agent fehlen häufig klare Pinpoints (Art./§/Abs./Satz; ECLI/Rn.) für gerichtliche Nachprüfbarkeit.
+- **Methodik‑Anschluss**: Verhältnismäßigkeitsprüfung und Zitiergebot (Art. 19 Abs. 1 S. 2 GG) sind Pflichtprogramme; ein eigener Agent reduziert „unsupported claims" durch Zitat‑Pflicht (Gates) und hebt die Pinpoint‑Rate (vgl. Mantelero & Esposito, 2024; Benzmüller et al., 2019).
+- **Systemeffekt**: Bessere Evidenzabdeckung (TR↑), weniger HERR/RERR via explizite Hierarchie/Remedy; stabilere Downstream‑Agenten (Delegation/Temporal/Structure).
+
+#### 🗺️ **CompetenceAgent** (Kompetenzordnung Bund/Länder/EU)
+- **Aufgabe**: Zuständigkeitsprüfung gem. Art. 30, 70–74 GG (inkl. Erforderlichkeitsklausel Art. 72 GG), Art. 23 GG (EU), Abgrenzung Bund/Länder, Kollisionen mit EU‑Kompetenzen (Prinzip der begrenzten Einzelermächtigung, AEUV).
+- **Input**: FAISS-/Qdrant‑Kontext, Draft‑Chunk; EU‑Kontext bei Indikatoren.
+- **Output**: `Finding` mit `citations` (Pinpoints), `hierarchy` (`gg_supremacy`/`eu_primacy`), `remedy`, `details.competence_check{…}`.
+- **Begründung**: Stabilisiert Kompetenzzuordnung („punktuell und unstabil") und reduziert Folge‑Kollisionen in Delegation/Temporal.
+- **Reflection (LangGraph)**: 1‑Iteration Generate→Reflect→Generate, mit Fokus auf Art. 70–74 GG (Art. 72 Erforderlichkeit), Art. 23 GG/EU‑Abgrenzung und Pinpoints; Übernahme nur bei Qualitätsgewinn.
+
+##### Begründung
+- **Kompetenzlogik**: Formale Modelle legislativer Kompetenzen belegen, dass explizite Kompetenzregeln (konkurrierend/Bedarf/Art. 72) die Konsistenz der Zuordnung verbessern.
+- **EU‑Prinzipien**: Prinzip der begrenzten Einzelermächtigung und Netzwerkanalysen zu EU‑Quellen motivieren eine agentische, regelgeleitete Kompetenzprüfung mit EU‑Bias, wenn Indikatoren vorliegen.
+- **Evidenz‑Fokus**: Pinpoint‑Pflicht (Art./§/Abs./Satz; CELEX/ECLI) verbessert Nachprüfbarkeit und reduziert Unsupported‑Claims; Reflection verstärkt dies gezielt bei schwacher Evidenz.
+
+##### Warum (Rationale)
+- **Praxisrelevanz**: Zuständigkeitsfragen (Art. 30, 70–74 GG; Art. 72 GG Erforderlichkeit; Art. 23 GG/EU‑Bezug) entscheiden über Gesetzgebungsspielräume; Fehlzuordnungen erzeugen vertikale/horizontale Kollisionen und Umsetzungsdefizite.
+- **Methodik‑Anschluss**: Formale Modelle rechtlicher Kompetenzen (Dynamic Logic of Legal Competences, Dong & Roy, 2021) und EU‑Quellennetzwerke (Koniaris et al., 2015) stützen die Notwendigkeit expliziter Kompetenz‑Module in Legal‑AI‑Systemen.
+- **Systemeffekt**: Frühzeitige Kompetenzvalidierung senkt Retry‑Bedarf in Delegation/Temporal, reduziert Hierarchie‑Fehler (HERR) und erhöht Konsistenz der Abwägungen im Gesamtsystem.
+
+#### ⚖️ **FundamentalRightsAgent** (Grundrechte & Verhältnismäßigkeit)
+- **Aufgabe**: Explizite Grundrechtsprüfung (Art. 1–19 GG) entlang Schutzbereich → Eingriff → Rechtfertigung; Verhältnismäßigkeit (Zweck, Geeignetheit, Erforderlichkeit, Angemessenheit); Art. 19 Abs. 1 S. 2 GG (Zitiergebot) und Parlamentsvorbehalt (Wesentlichkeitstheorie).
+- **Input**: FAISS-/Qdrant‑Kontext, Draft‑Chunk.
+- **Output**: `Finding` mit `citations` (Pinpoints), `hierarchy=gg_supremacy`, `remedy` (i.d.R. `amend`), `details.grundrechte_check{…}`.
+- **Begründung**: Schließt die Lücke „kaum explizite Grundrechtsanalysen" und sichert gerichtstaugliche Pinpoints (ECLI/Rn. bzw. Art./§+Abs./Satz).
+
+##### Warum (Rationale)
+- **Praxisrelevanz**: In der deutschen Verfassungspraxis ist die strukturierte Grundrechtsprüfung (Schutzbereich → Eingriff → Rechtfertigung) Standard; ohne dedizierten Agent fehlen häufig klare Pinpoints (Art./§/Abs./Satz; ECLI/Rn.) für gerichtliche Nachprüfbarkeit.
+- **Methodik‑Anschluss**: Verhältnismäßigkeitsprüfung und Zitiergebot (Art. 19 Abs. 1 S. 2 GG) sind Pflichtprogramme; ein eigener Agent reduziert „unsupported claims" durch Zitat‑Pflicht (Gates) und hebt die Pinpoint‑Rate (vgl. Mantelero & Esposito, 2024; Benzmüller et al., 2019).
+- **Systemeffekt**: Bessere Evidenzabdeckung (TR↑), weniger HERR/RERR via explizite Hierarchie/Remedy; stabilere Downstream‑Agenten (Delegation/Temporal/Structure).
+
+#### 🗺️ **CompetenceAgent** (Kompetenzordnung Bund/Länder/EU)
+- **Aufgabe**: Zuständigkeitsprüfung gem. Art. 30, 70–74 GG (inkl. Erforderlichkeitsklausel Art. 72 GG), Art. 23 GG (EU), Abgrenzung Bund/Länder, Kollisionen mit EU‑Kompetenzen (Prinzip der begrenzten Einzelermächtigung, AEUV).
+- **Input**: FAISS-/Qdrant‑Kontext, Draft‑Chunk; EU‑Kontext bei Indikatoren.
+- **Output**: `Finding` mit `citations` (Pinpoints), `hierarchy` (`gg_supremacy`/`eu_primacy`), `remedy`, `details.competence_check{…}`.
+- **Begründung**: Stabilisiert Kompetenzzuordnung („punktuell und unstabil") und reduziert Folge‑Kollisionen in Delegation/Temporal.
+
+##### Warum (Rationale)
+- **Praxisrelevanz**: Zuständigkeitsfragen (Art. 30, 70–74 GG; Art. 72 GG Erforderlichkeit; Art. 23 GG/EU‑Bezug) entscheiden über Gesetzgebungsspielräume; Fehlzuordnungen erzeugen vertikale/horizontale Kollisionen und Umsetzungsdefizite.
+- **Methodik‑Anschluss**: Formale Modelle rechtlicher Kompetenzen (Dynamic Logic of Legal Competences, Dong & Roy, 2021) und EU‑Quellennetzwerke (Koniaris et al., 2015) stützen die Notwendigkeit expliziter Kompetenz‑Module in Legal‑AI‑Systemen.
+- **Systemeffekt**: Frühzeitige Kompetenzvalidierung senkt Retry‑Bedarf in Delegation/Temporal, reduziert Hierarchie‑Fehler (HERR) und erhöht Konsistenz der Abwägungen im Gesamtsystem.
 
 ### 🌐 **Web Enhancement System**
 - **Tavily Search Integration**: High-quality legal source identification
@@ -555,6 +612,8 @@ graph LR
     subgraph Agents ["Specialized Analysis Agents"]
         A1["AdvancedCollisionDetector"]
         A2["ConstitutionEUVerifier\nEU-retry -> O3-enforced pass"]
+        A7["FundamentalRightsAgent\n(Art. 1–19 GG; Verhältnismäßigkeit)"]
+        A8["CompetenceAgent\n(Art. 30, 70–74, 72 GG; Art. 23 GG/AEUV)"]
         A3["AdvancedDelegationChecker"]
         A4["AdvancedTemporalLogicAgent"]
         A5["AdvancedStructureAgent"]
@@ -566,18 +625,23 @@ graph LR
         F["FAISS (full PDF) Semantic Search"]
         Q["Qdrant: bundesgesetze + eu_law"]
         T["Tavily Web Search (curated domains)"]
+        RF["Reflection (LangGraph)\nGenerate→Reflect→Generate (1×)"]
         D["Collision Dashboard"]
     end
 
     P --> R
     R --> A1 --> S
     R --> A2 --> S
+    R --> A7 --> S
+    R --> A8 --> S
     R --> A3 --> S
     R --> A4 --> S
     R --> A5 --> S
     R --> A6 --> S
     A1 --> J --> R
     A2 --> J --> R
+    A7 --> J --> R
+    A8 --> J --> R
     A3 --> J --> R
     A4 --> J --> R
     A5 --> J --> R
@@ -587,6 +651,8 @@ graph LR
 
     F --> A1
     F --> A2
+    F --> A7
+    F --> A8
     F --> A3
     F --> A4
     F --> A5
@@ -594,12 +660,20 @@ graph LR
 
     Q --> A1
     Q --> A2
+    Q --> A7
+    Q --> A8
     Q --> A3
     Q --> A4
     Q --> A5
     Q --> A6
 
     T -. "low conf. / guidance.use_deep_research" .-> A2
+    A2 -. "weak evidence" .-> RF
+    RF -. "revised JSON (if improved)" .-> A2
+    A7 -. "weak evidence" .-> RF
+    RF -. "revised JSON (if improved)" .-> A7
+    A8 -. "weak evidence" .-> RF
+    RF -. "revised JSON (if improved)" .-> A8
 ```
 
 ## 🎛️ **Command Line Interface & Usage**
@@ -1806,6 +1880,11 @@ For each agent: Input, Method, Why, Output → Next.
 - Kalra, R., Wu, Z., Gulley, A., Hilliard, A., Guan, X., Koshiyama, A., & Treleaven, P. (2025). HyPA‑RAG: A Hybrid Parameter‑Adaptive RAG System for AI Legal and Policy Applications. NAACL Industry Track.
 - Park, M., Oh, H., Choi, E., & Hwang, W. (2025). LRAGE: Legal Retrieval Augmented Generation Evaluation Tool. arXiv:2504.01840.
 - Yuan, W., Cao, J., Jiang, Z., Kang, Y., Lin, J., Song, K., Lin, T., Yan, P., Sun, C., & Liu, X. (2024). Can Large Language Models Enhance Legal Reasoning with Insights from Multi‑Agent Collaboration? Findings of EMNLP.
+ - Mantelero, A., & Esposito, M. S. (2024). An evidence‑based methodology for human rights impact assessment (HRIA) in the development of AI data‑intensive systems. arXiv:2407.20951.
+ - Benzmüller, C., Parent, X., & van der Torre, L. (2019). Designing Normative Theories for Ethical and Legal Reasoning: LogiKEy Framework, Methodology, and Tool Support. arXiv:1903.10187.
+ - Zhong, H., et al. (2020). How Does NLP Benefit Legal System: A Summary of Legal Artificial Intelligence. arXiv:2004.12158.
+ - Dong, H., & Roy, O. (2021). Dynamic Logic of Legal Competences. arXiv:2110.04454.
+ - Koniaris, M., Anagnostopoulos, I., & Vassiliou, Y. (2015). Network Analysis in the Legal Domain: A complex model for European Union legal sources. arXiv:1501.05237.
 
 ## Improvements — Version 0.3 (Pinpoints, Metadata & Guidance)
 

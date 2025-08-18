@@ -34,6 +34,8 @@ from mas_legislative.agents.delegation_checker import AdvancedDelegationChecker
 from mas_legislative.agents.temporal_agent import AdvancedTemporalLogicAgent
 from mas_legislative.agents.structure_agent import AdvancedStructureAgent
 from mas_legislative.agents.language_reviewer import AdvancedLanguageReviewer
+from mas_legislative.agents.fundamental_rights_agent import FundamentalRightsAgent
+from mas_legislative.agents.competence_agent import CompetenceAgent
 from mas_legislative.agents.explainer import ExplainerAgent
 from mas_legislative.agents.eval_agent import EvalAgent
 from mas_legislative.utils.logger import logger
@@ -78,6 +80,8 @@ AGENT_MAP = {
     "AdvancedTemporalLogicAgent": AdvancedTemporalLogicAgent(),
     "AdvancedStructureAgent": AdvancedStructureAgent(),
     "AdvancedLanguageReviewer": AdvancedLanguageReviewer(),
+    "FundamentalRightsAgent": FundamentalRightsAgent(),
+    "CompetenceAgent": CompetenceAgent(),
     # Legacy compatibility
     "constitution_eu_verifier": ConstitutionEUVerifier(),
     "collision_detector": AdvancedCollisionDetector(),
@@ -1023,8 +1027,10 @@ def build_faiss_graph():
 
     # Router function with explicit path map to avoid extra edges
     CANONICAL_AGENT_KEYS = [
-        "ConstitutionEUVerifier",
         "AdvancedCollisionDetector",
+        "ConstitutionEUVerifier",
+        "FundamentalRightsAgent",
+        "CompetenceAgent",
         "AdvancedDelegationChecker",
         "AdvancedTemporalLogicAgent",
         "AdvancedStructureAgent",
@@ -1749,7 +1755,7 @@ def build_faiss_graph():
 
     # Conditional edges from router with explicit path map
     path_map = {key: key for key in CANONICAL_AGENT_KEYS}
-    path_map.update({"validate": "validate"})
+    path_map.update({"validate": "validate", "report": "report"})
     g.add_conditional_edges("route", routing_function, path_map)
 
     # Entry/exit

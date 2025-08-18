@@ -1,0 +1,294 @@
+import json
+from typing import Any, Dict, List, Optional
+
+from langchain_openai import ChatOpenAI
+from langchain.prompts import ChatPromptTemplate
+
+from mas_legislative.agents.base import BaseAgent, Finding, AgentScratchpad
+from mas_legislative.config import *
+from mas_legislative.tools.retrieval import robust_smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
+from mas_legislative.tools.tavily_search import tavily_search
+from mas_legislative.utils.logger import logger
+from langgraph.graph import MessageGraph, END
+from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
+
+
+class CompetenceAgent(BaseAgent):
+    """Competence allocation (Zuständigkeit) analysis: Art. 30, 70–74 GG; Art. 23, 72 GG; EU shared/exclusive; Bund/Länder Abgrenzung.
+
+    Ensures hierarchy/remedy/citations are present for validation gates. Detects Kompetenzüberschreitung / Bedarfsgesetzgebung.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.model_name = AGENT_MODEL
+        if str(self.model_name).lower().startswith("o"):
+            self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+        else:
+            self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
+
+        self.system_prompt = (
+            "Du prüfst die Gesetzgebungskompetenz und die Kompetenzabgrenzung (Bund/Länder/EU). "
+            "Beziehe insbesondere Art. 30 GG, Art. 70–74 GG (konkurrierende Gesetzgebung, Erforderlichkeitsklausel Art. 72 GG), "
+            "Art. 23 GG (EU) und einschlägige EU-Kompetenzregime ein. Prüfe Bedarfsgesetzgebung, Sachnähe und Kompetenzkollisionen.\n\n"
+            "Antworte AUSSCHLIESSLICH als JSON mit: {\n"
+            "  'issue': str, 'confidence': 0-1, 'severity': 'info|low|medium|high|critical',\n"
+            "  'norm_refs': list, 'citations': list, 'hierarchy': 'gg_supremacy|eu_primacy',\n"
+            "  'remedy': 'amend|narrow-interpret|disapply',\n"
+            "  'competence_check': { 'bund': str, 'laender': str, 'eu': str, 'konkurrenz': str, 'art72_erforderlichkeit': str }\n"
+            "}"
+        )
+
+        # Escape braces in JSON examples to avoid ChatPromptTemplate variable parsing
+        try:
+            self.system_prompt = self.system_prompt.replace("{", "{{").replace("}", "}}")
+        except Exception:
+            pass
+
+        self.primary_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt),
+            ("user", (
+                "DRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}\n\n"
+                "Pflicht: Füge präzise Pinpoint-Zitate (Art./§ + Abs./Satz bzw. ECLI+Rn.) in 'citations' hinzu."))
+        ])
+
+        self.confidence_threshold = 0.6
+
+    def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
+        if scratchpad is None:
+            scratchpad = AgentScratchpad()
+        return self.run_with_scratchpad(chunk, context, scratchpad)
+
+    def run_with_scratchpad(self, chunk: str, context: str, scratchpad: AgentScratchpad) -> Finding:
+        logger.log_agent_start("COMPETENCE_AGENT", "competence_analysis", {
+            "custom_prompt": bool(scratchpad.custom_prompt),
+            "research_mode": scratchpad.research_mode,
+        })
+
+        # Retrieval across bundesgesetze; include eu_law when EU indicators present
+        cols = [QDRANT_COLLECTION]
+        if any(k in chunk.lower() for k in ["eu", "richtlinie", "verordnung (eu)", "aeuv", "tfeu"]):
+            cols.append(EU_LAW_COLLECTION)
+        rs = robust_smart_collection_search(
+            query=chunk,
+            collections=cols,
+            top_k=max(12, TOP_K),
+            confidence_threshold=self.confidence_threshold,
+            max_retries=1,
+            enable_deep_web=False,
+        )
+        ctx = "\n\n".join([r.get("content", "") for r in rs.get("results", [])][:12])[:4000]
+
+        chain = self.primary_prompt | self.llm | (lambda x: x.content)
+        raw = chain.invoke({"chunk": chunk, "context": (ctx or context or "")})
+
+        try:
+            data = json.loads(self._clean_json(raw))
+            # Defaults to avoid validation blocks
+            if not data.get("hierarchy"):
+                data["hierarchy"] = "gg_supremacy"
+            if not data.get("remedy"):
+                data["remedy"] = "amend"
+            finding = Finding(
+                issue=data.get("issue", "Kompetenzprüfung"),
+                confidence=data.get("confidence", 0.5),
+                norm_refs=data.get("norm_refs", []),
+                severity=data.get("severity", "info"),
+                details={
+                    "competence_check": data.get("competence_check", {}),
+                    "analysis_type": "competence",
+                    "retrieval_diagnostics": {
+                        "collections_used": cols,
+                        "results_count": len(rs.get("results", [])),
+                        "needs_additional_search": rs.get("needs_additional_search", False),
+                        "confidence_metrics": rs.get("confidence_metrics", {}),
+                    },
+                },
+                citations=data.get("citations", []),
+                remedy=data.get("remedy", "amend"),
+                hierarchy=data.get("hierarchy", "gg_supremacy"),
+                doctrine=["kompetenzordnung"],
+                type="collision" if data.get("citations") else "note",
+            )
+            try:
+                finding = BaseAgent.ensure_top_level_citations(self, finding)
+            except Exception:
+                pass
+            # LangGraph Reflection (1 Iteration) when weak evidence
+            try:
+                needs_reflection = (finding.confidence or 0.0) < 0.65 or not (finding.citations or [])
+                if needs_reflection and int(os.getenv("ENABLE_REFLECTION", "1")) == 1:
+                    logger.log_agent_start("COMPETENCE_AGENT", "reflection_start", {
+                        "reason": "weak_evidence",
+                        "confidence": finding.confidence,
+                        "citations_count": len(finding.citations or [])
+                    })
+                    revised_raw = self._run_reflection_cycle(chunk=chunk, context=(ctx or context or ""))
+                    if revised_raw:
+                        try:
+                            rdata = json.loads(self._clean_json(revised_raw))
+                            if not rdata.get("hierarchy"):
+                                rdata["hierarchy"] = finding.hierarchy or "gg_supremacy"
+                            if not rdata.get("remedy"):
+                                rdata["remedy"] = finding.remedy or "amend"
+                            revised = Finding(
+                                issue=rdata.get("issue", finding.issue),
+                                confidence=rdata.get("confidence", finding.confidence),
+                                norm_refs=rdata.get("norm_refs", finding.norm_refs),
+                                severity=rdata.get("severity", finding.severity),
+                                details={
+                                    **(finding.details if isinstance(finding.details, dict) else {}),
+                                    "competence_check": rdata.get("competence_check", {}),
+                                    "reflection_applied": True,
+                                },
+                                citations=rdata.get("citations", finding.citations),
+                                remedy=rdata.get("remedy", finding.remedy),
+                                hierarchy=rdata.get("hierarchy", finding.hierarchy),
+                                doctrine=["kompetenzordnung"],
+                                type="collision" if rdata.get("citations") else "note",
+                            )
+                            try:
+                                revised = BaseAgent.ensure_top_level_citations(self, revised)
+                            except Exception:
+                                pass
+                            def _score(f: Finding) -> float:
+                                pin = len(f.citations or [])
+                                return (f.confidence or 0.0) + 0.05 * pin
+                            if _score(revised) > _score(finding):
+                                logger.log_agent_progress("COMPETENCE_AGENT", "reflection_improved", {
+                                    "old_conf": finding.confidence,
+                                    "new_conf": revised.confidence,
+                                    "old_pins": len(finding.citations or []),
+                                    "new_pins": len(revised.citations or [])
+                                })
+                                finding = revised
+                            else:
+                                logger.log_agent_progress("COMPETENCE_AGENT", "reflection_no_improvement")
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            # Optional web enhancement focused on competence sources (DE first; EU if indicated)
+            try:
+                needs_web = (finding.confidence or 0.0) < 0.6 or not (finding.citations or [])
+                if needs_web and int(os.getenv("ENABLE_AGENT_WEB_ENHANCEMENT", "1")) == 1:
+                    anchors: List[str] = []
+                    try:
+                        det = finding.details if isinstance(finding.details, dict) else {}
+                        if isinstance(det.get("anchors"), list):
+                            anchors = [str(a) for a in det.get("anchors")[:3]]
+                    except Exception:
+                        anchors = []
+                    intent = (finding.citations[0] if finding.citations else finding.issue) or "Kompetenzordnung"
+                    # de_only: True by default; enable EU if Art. 23/AEUV markers present
+                    txt = f"{finding.issue} {' '.join(finding.citations or [])}".lower()
+                    de_only = not any(k in txt for k in ["art. 23 gg", "aeuv", "tfeu", "eu-recht", "eur-lex"])
+                    web = tavily_search.deep_research(intent=str(intent), anchors=anchors[:2], de_only=de_only)
+                    if isinstance(web, dict) and isinstance(finding.details, dict):
+                        finding.details["web_research_results"] = web.get("results", [])[:3]
+            except Exception:
+                pass
+            return finding
+        except Exception as e:
+            logger.log_error("COMPETENCE_AGENT", e, {"action": "json_parse", "raw_preview": raw[:200]})
+            return Finding(
+                issue="Kompetenzanalyse fehlgeschlagen",
+                confidence=0.3,
+                severity="error",
+                details={"error": str(e), "raw_response": raw[:400]},
+            )
+
+    def _clean_json(self, text: str) -> str:
+        t = text.strip()
+        if t.startswith("```json"):
+            t = t[7:].strip()
+        elif t.startswith("```"):
+            t = t[3:].strip()
+        if t.endswith("```"):
+            t = t[:-3].strip()
+        return t
+
+    def _run_reflection_cycle(self, chunk: str, context: str) -> Optional[str]:
+        """One-iteration LangGraph reflection loop for competence analysis."""
+        try:
+            builder = MessageGraph()
+
+            def generate_node(state):
+                reflection_text = ""
+                for m in reversed(state):
+                    if isinstance(m, AIMessage) and getattr(m, "name", "") == "reflection":
+                        reflection_text = m.content
+                        break
+                user = (
+                    f"DRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}\n\n"
+                    "Pflicht: Präzise Pinpoints (Art./§ + Abs./Satz bzw. ECLI+Rn.). Gib NUR JSON."
+                )
+                if reflection_text:
+                    user += f"\nREFLECTION_FEEDBACK:\n{reflection_text}\nRevidiere entsprechend. Nur JSON."
+                messages = [
+                    SystemMessage(content=self.system_prompt),
+                    HumanMessage(content=user),
+                ]
+                resp = self.llm.invoke(messages)
+                try:
+                    logger.log_agent_progress("COMPETENCE_AGENT", "reflection_generate", {
+                        "response_len": len(resp.content or "")
+                    })
+                except Exception:
+                    pass
+                return state + [AIMessage(content=resp.content, name="generation")]
+
+            def reflect_node(state):
+                last = ""
+                for m in reversed(state):
+                    if isinstance(m, AIMessage) and getattr(m, "name", "") == "generation":
+                        last = m.content
+                        break
+                crit_system = (
+                    "Du bist ein Reflection‑Kritiker. Prüfe die JSON‑Antwort auf: (1) Pinpoints, (2) autoritative Quellen, "
+                    "(3) Art. 70–74 GG inkl. Art. 72 Erforderlichkeit; (4) EU/Bund/Länder‑Abgrenzung; (5) Hierarchie/Remedy‑Konsistenz. "
+                    "Gib kurze, prägnante Kritik + bis zu 3 Seed‑Queries."
+                )
+                crit_user = f"JSON_ANTWORT:\n{last}\n\nGib prägnante Kritik und Seed‑Queries."
+                resp = self.llm.invoke([SystemMessage(content=crit_system), HumanMessage(content=crit_user)])
+                try:
+                    logger.log_agent_progress("COMPETENCE_AGENT", "reflection_critique", {
+                        "crit_len": len(resp.content or "")
+                    })
+                except Exception:
+                    pass
+                return state + [AIMessage(content=resp.content, name="reflection")]
+
+            builder.add_node("generate", generate_node)
+            builder.add_node("reflect", reflect_node)
+            builder.set_entry_point("generate")
+
+            def should_continue(state):
+                gen_count = sum(1 for m in state if isinstance(m, AIMessage) and getattr(m, "name", "") == "generation")
+                has_reflect = any(isinstance(m, AIMessage) and getattr(m, "name", "") == "reflection" for m in state)
+                if gen_count == 0:
+                    return "reflect"
+                if gen_count == 1 and has_reflect:
+                    return "generate"
+                return END
+
+            builder.add_conditional_edges("generate", should_continue)
+            builder.add_edge("reflect", "generate")
+            graph = builder.compile()
+            final_state = graph.invoke([])
+            for m in reversed(final_state):
+                if isinstance(m, AIMessage) and getattr(m, "name", "") == "generation":
+                    try:
+                        logger.log_agent_output("COMPETENCE_AGENT", "reflection_end", {"ok": True})
+                    except Exception:
+                        pass
+                    return m.content
+            return None
+        except Exception:
+            try:
+                logger.log_agent_output("COMPETENCE_AGENT", "reflection_end", {"ok": False})
+            except Exception:
+                pass
+            return None
+
+

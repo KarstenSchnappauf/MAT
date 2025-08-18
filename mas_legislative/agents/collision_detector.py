@@ -24,7 +24,7 @@ class AdvancedCollisionDetector(BaseAgent):
     - Systemübergreifende Konflikte: Verschiedene Rechtssysteme
     
     🆕 Enhanced Features:
-    - O3-Model für logische Begründungen und Handlungsempfehlungen
+    - O3-Model für logische Begründungen
     - Detaillierte Normhierarchie-Darstellung
     - EuGH-Entscheidungen via Web-Research
     - BGH-Standard Zitierformat mit Qdrant-Referenzen
@@ -132,14 +132,12 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
 **AUFGABE:**
 1. **Normhierarchie-Analyse**: Stelle die exakte hierarchische Beziehung zwischen den Normen dar
 2. **Lösungsprinzip-Anwendung**: Wende Lex superior/specialis/posterior systematisch an
-3. **Handlungsempfehlungen**: Gib konkrete, umsetzbare Änderungsvorschläge (inkl. empfohlenem Remedy)
-4. **Rechtsprechungskontext**: Integriere relevante Gerichtsentscheidungen (ECLI/Rn.) falls vorhanden
+3. **Rechtsprechungskontext**: Integriere relevante Gerichtsentscheidungen (ECLI/Rn.) falls vorhanden
 
 **FORMAT:**
 - **Normhierarchie**: [EU-Norm] → [Deutsche Norm] (mit exakter Bezeichnung)
 - **Anwendbares Prinzip**: [Lex superior/specialis/posterior] weil [Begründung]
 - **Logische Begründung**: [Schritt-für-Schritt Analyse]
-- **Handlungsempfehlung**: [Konkrete Änderungsvorschläge] + [empfohlenes Remedy]
 - **Rechtsprechung**: [BGH/EuGH/BVerfG mit ECLI/Rn.]"""),
             ("human", "Kollisionsdaten: {collision_data}\nWeb-Research Ergebnisse: {web_research}\nQdrant-Kontext: {qdrant_context}")
         ])
@@ -506,7 +504,6 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 r"\*\*Normhierarchie:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
                 r"\*\*Anwendbares Prinzip:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
                 r"\*\*Logische Begründung:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
-                r"\*\*Handlungsempfehlung:\*\*\s*(.*?)(?=\*\*|\n\n|$)",
                 r"\*\*Rechtsprechung:\*\*\s*(.*?)(?=\*\*|\n\n|$)"
             ]
             

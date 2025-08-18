@@ -10,6 +10,11 @@ Analysiere Textabschnitte systematisch auf:
 Primärquelle: Qdrant‑Sammlungen `bundesgesetze` und `eu_law` (bereitgestellter Kontext). 
 Bevorzuge autoritative Quellen (BVerfG, BGH, EuGH/Curia, EUR‑Lex); halte die Zitationspflicht strikt ein.
 
+WEB‑SUCHE (domänengeleitet) & SUMMARY:
+- Verwende ausschließlich die in der System‑Konfiguration erlaubten Domains (Whitelist). Primär DE‑Quellen (z. B. gesetze‑im‑internet, BGBl., juris, dejure), EU‑Quellen (EUR‑Lex/Curia) nur bei EU‑Bezug.
+- Suche ANKER‑geführt (ECLI/Rn., CELEX, Art./§+Abs./Satz) nach: einschlägiger Rechtsprechung (BVerfG/BGH/EuGH) und amtlichen Normfassungen; priorisiere kanonische Links.
+- Füge eine kurze Web‑Kontext‑Summary (2–3 Sätze) in `details.web_summary` hinzu: Quelle(n) + Relevanz (z. B. „BVerfG, ECLI:… stützt Eingriffsbeurteilung zu Art. 12 GG“).
+
 PINPOINT‑PFICHT & QUERY‑KONSTRUKTION:
 - Extrahiere juristische Anker (Art./§/Abs./Satz/Rn./ECLI/CELEX) aus DRAFT_CHUNK und RETRIEVED_CONTEXT.
 - Nutze LAW‑HINTS aus Präfixen (z. B. [KSG], [BHO]) oder `parent_law`, um Zitate zu vervollständigen (z. B. „§ 13 Abs. 1 S. 3 KSG“).

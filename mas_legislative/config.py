@@ -59,3 +59,36 @@ OUTPUT_DIR = os.getenv(
     os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "reports")),
 )
 OUTPUT_REPORT = os.path.join(OUTPUT_DIR, "report.md")
+
+# Web search domain policy (configurable)
+def _parse_domain_list(env_key: str, default_list: list[str]) -> list[str]:
+    value = os.getenv(env_key, "")
+    if not value:
+        return default_list
+    parts = [p.strip() for p in value.split(",") if p.strip()]
+    return parts or default_list
+
+# Base whitelist for German legal sources (use either plain domains or "site:domain" tokens)
+WEB_SEARCH_DOMAIN_WHITELIST: list[str] = _parse_domain_list(
+    "WEB_SEARCH_WHITELIST",
+    [
+        "site:gesetze-im-internet.de",
+        "site:bgbl.de",
+        "site:juris.de",
+        "site:beck-online.de",
+        "site:dejure.org",
+        "site:bundestag.de",
+        "site:gesetze-bayern.de",
+        "site:landesrecht-bw.de",
+        "site:justiz.de",
+    ],
+)
+
+# EU sources (kept separate for de_only modes in deep research)
+WEB_SEARCH_EU_DOMAIN_WHITELIST: list[str] = _parse_domain_list(
+    "WEB_SEARCH_EU_WHITELIST",
+    [
+        "site:eur-lex.europa.eu",
+        "site:curia.europa.eu",
+    ],
+)

@@ -31,6 +31,8 @@ class AdvancedPlannerAgent(BaseAgent):
             "**VERFÜGBARE AGENTEN:**\n"
             "- **AdvancedCollisionDetector**: Hauptkollisionserkennung (läuft IMMER zuerst)\n"
             "- **ConstitutionEUVerifier**: Verfassungs- und EU-Rechtsprüfung\n"
+            "- **FundamentalRightsAgent**: Grundrechte (Art. 1–19 GG), Verhältnismäßigkeit, Zitiergebot, Wesentlichkeit\n"
+            "- **CompetenceAgent**: Kompetenzordnung Bund/Länder/EU (Art. 30, 70–74, 72, 23 GG; AEUV)\n"
             "- **AdvancedDelegationChecker**: Ermächtigungsprüfung mit Kollisions-Awareness\n"
             "- **AdvancedTemporalLogicAgent**: Zeitliche Regelungen mit lex posterior\n"
             "- **AdvancedStructureAgent**: Strukturprüfung mit Kollisions-Awareness\n"
@@ -212,6 +214,8 @@ Analysiere die gegebene Aufgabe und erstelle einen optimalen Analyse-Plan mit de
                 preferred = [
                     "AdvancedCollisionDetector",
                     "ConstitutionEUVerifier",
+                    "FundamentalRightsAgent",
+                    "CompetenceAgent",
                     "AdvancedDelegationChecker",
                     "AdvancedTemporalLogicAgent",
                     "AdvancedStructureAgent",
@@ -245,6 +249,27 @@ Analysiere die gegebene Aufgabe und erstelle einen optimalen Analyse-Plan mit de
                     "expected_complexity": planning_result.get("expected_complexity", complexity),
                     "collection_weights": _pin_weights(planning_result.get("collections", collections))
                 }
+                # Heuristics: include FundamentalRightsAgent whenever "grundrecht", "freiheit", "informationelle Selbstbestimmung", "zitiergebot" present
+                full_text = f"{task} {document_preview or ''} {custom_prompt or ''}".lower()
+                gr_triggers = ["grundrecht", "freiheit", "informationelle selbstbestimmung", "art. 1", "art. 2", "art. 5", "art. 10", "art. 12", "art. 13", "art. 14", "zitiergebot", "verhältnismäßig", "parlamentsvorbehalt", "wesentlichkeit"]
+                if any(t in full_text for t in gr_triggers) and "FundamentalRightsAgent" not in result["agent_sequence"]:
+                    # place after ConstitutionEUVerifier
+                    seq = result["agent_sequence"]
+                    try:
+                        i = seq.index("ConstitutionEUVerifier")
+                        result["agent_sequence"] = seq[:i+1] + ["FundamentalRightsAgent"] + seq[i+1:]
+                    except ValueError:
+                        result["agent_sequence"].insert(0, "FundamentalRightsAgent")
+                # Heuristics: include CompetenceAgent on federalism/EU triggers
+                comp_triggers = ["kompetenz", "zuständigkeit", "art. 70", "art. 72", "bedarfsgesetz", "laender", "länder", "bund", "konkurrierend", "aeuv", "tfeu", "art. 23 gg"]
+                if any(t in full_text for t in comp_triggers) and "CompetenceAgent" not in result["agent_sequence"]:
+                    # place before DelegationChecker
+                    seq = result["agent_sequence"]
+                    try:
+                        j = seq.index("AdvancedDelegationChecker")
+                        result["agent_sequence"] = seq[:j] + ["CompetenceAgent"] + seq[j:]
+                    except ValueError:
+                        result["agent_sequence"].append("CompetenceAgent")
                 # DelegationChecker tightening: only include if explicit triggers present
                 triggers = ["art. 80 gg", "ermächtigung", "zitiergebot", "delegation"]
                 trigger_text = (document_preview or task or "").lower()
@@ -531,7 +556,7 @@ Analysiere die gegebene Aufgabe und erstelle einen optimalen Analyse-Plan mit de
             "collections": collections,
             "research_mode": research_mode,
             "agent_sequence": [
-                "AdvancedCollisionDetector", "ConstitutionEUVerifier", "AdvancedDelegationChecker",
+                "AdvancedCollisionDetector", "ConstitutionEUVerifier", "FundamentalRightsAgent", "CompetenceAgent", "AdvancedDelegationChecker",
                 "AdvancedTemporalLogicAgent", "AdvancedStructureAgent", "AdvancedLanguageReviewer"
             ],
             "collision_focus_areas": ["vertical", "horizontal", "cross_system"],

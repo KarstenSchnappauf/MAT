@@ -15,6 +15,8 @@ from mas_legislative.tools.retrieval import smart_collection_search, dual_collec
 from mas_legislative.tools.tavily_search import search_legal_topic
 from mas_legislative.utils.logger import logger
 from mas_legislative.utils.prompt_loader import load_prompt
+from langgraph.graph import MessageGraph, END
+from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
 class ConstitutionEUVerifier(BaseAgent):
     def __init__(self):
@@ -146,7 +148,137 @@ class ConstitutionEUVerifier(BaseAgent):
                 logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Collision awareness integration",
                                         f"Found {len(scratchpad.collision_findings)} existing collisions in scratchpad")
         
+        # LangGraph Reflection (1 iteration) if weak evidence
+        try:
+            weak = (initial_finding.confidence or 0.0) < 0.65 or not (initial_finding.citations or [])
+            if weak and int(os.getenv("ENABLE_REFLECTION", "1")) == 1:
+                logger.log_agent_start("CONSTITUTION_EU_VERIFIER", "reflection_start", {
+                    "reason": "weak_evidence",
+                    "confidence": initial_finding.confidence,
+                    "citations_count": len(initial_finding.citations or [])
+                })
+                revised_raw = self._run_reflection_cycle(chunk=chunk, context=context)
+                if revised_raw:
+                    try:
+                        rdata = json.loads(revised_raw)
+                        rdata.setdefault("hierarchy", initial_finding.hierarchy or "gg_supremacy")
+                        if not rdata.get("remedy"):
+                            rdata["remedy"] = initial_finding.remedy or "amend"
+                        revised = Finding(
+                            issue=rdata.get("issue", initial_finding.issue),
+                            confidence=rdata.get("confidence", initial_finding.confidence),
+                            norm_refs=rdata.get("norm_refs", initial_finding.norm_refs),
+                            severity=rdata.get("severity", initial_finding.severity),
+                            details={**(initial_finding.details or {}), "reflection_applied": True},
+                            citations=rdata.get("citations", initial_finding.citations),
+                            remedy=rdata.get("remedy", initial_finding.remedy),
+                            hierarchy=rdata.get("hierarchy", initial_finding.hierarchy),
+                        )
+                        try:
+                            from mas_legislative.agents.base import BaseAgent as _BA
+                            revised = _BA.ensure_top_level_citations(self, revised)
+                        except Exception:
+                            pass
+                        def _score(f: Finding) -> float:
+                            return (f.confidence or 0.0) + 0.05 * len(f.citations or [])
+                        if _score(revised) > _score(initial_finding):
+                            logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "reflection_improved", {
+                                "old_conf": initial_finding.confidence,
+                                "new_conf": revised.confidence,
+                                "old_pins": len(initial_finding.citations or []),
+                                "new_pins": len(revised.citations or [])
+                            })
+                            initial_finding = revised
+                        else:
+                            logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "reflection_no_improvement")
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
         return initial_finding
+
+    def _run_reflection_cycle(self, chunk: str, context: str) -> Optional[str]:
+        """One-iteration LangGraph reflection cycle for constitutional/EU verification."""
+        try:
+            builder = MessageGraph()
+
+            def generate_node(state):
+                reflection_text = ""
+                for m in reversed(state):
+                    if isinstance(m, AIMessage) and getattr(m, "name", "") == "reflection":
+                        reflection_text = m.content
+                        break
+                user = (
+                    f"DRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}\n\n"
+                    "Pflicht: Präzise Pinpoints (Art./§ + Abs./Satz bzw. ECLI+Rn.). Gib NUR JSON."
+                )
+                if reflection_text:
+                    user += f"\nREFLECTION_FEEDBACK:\n{reflection_text}\nRevidiere entsprechend. Nur JSON."
+                messages = [
+                    SystemMessage(content=self.system_prompt),
+                    HumanMessage(content=user),
+                ]
+                resp = self.llm.invoke(messages)
+                try:
+                    logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "reflection_generate", {
+                        "response_len": len(resp.content or "")
+                    })
+                except Exception:
+                    pass
+                return state + [AIMessage(content=resp.content, name="generation")]
+
+            def reflect_node(state):
+                last = ""
+                for m in reversed(state):
+                    if isinstance(m, AIMessage) and getattr(m, "name", "") == "generation":
+                        last = m.content
+                        break
+                crit_system = (
+                    "Du bist ein Reflection‑Kritiker. Prüfe: (1) Pinpoints vorhanden, (2) autoritative Quellen (EUR‑Lex/Curia/BVerfG), "
+                    "(3) Hierarchie/Remedy konsistent, (4) DE/EU‑Abdeckung korrekt, (5) JSON vollständig."
+                )
+                crit_user = f"JSON_ANTWORT:\n{last}\n\nGib prägnante Kritik und Seed‑Queries."
+                resp = self.llm.invoke([SystemMessage(content=crit_system), HumanMessage(content=crit_user)])
+                try:
+                    logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "reflection_critique", {
+                        "crit_len": len(resp.content or "")
+                    })
+                except Exception:
+                    pass
+                return state + [AIMessage(content=resp.content, name="reflection")]
+
+            builder.add_node("generate", generate_node)
+            builder.add_node("reflect", reflect_node)
+            builder.set_entry_point("generate")
+
+            def should_continue(state):
+                gen_count = sum(1 for m in state if isinstance(m, AIMessage) and getattr(m, "name", "") == "generation")
+                has_reflect = any(isinstance(m, AIMessage) and getattr(m, "name", "") == "reflection" for m in state)
+                if gen_count == 0:
+                    return "reflect"
+                if gen_count == 1 and has_reflect:
+                    return "generate"
+                return END
+
+            builder.add_conditional_edges("generate", should_continue)
+            builder.add_edge("reflect", "generate")
+            graph = builder.compile()
+            final_state = graph.invoke([])
+            for m in reversed(final_state):
+                if isinstance(m, AIMessage) and getattr(m, "name", "") == "generation":
+                    try:
+                        logger.log_agent_output("CONSTITUTION_EU_VERIFIER", "reflection_end", {"ok": True})
+                    except Exception:
+                        pass
+                    return m.content
+            return None
+        except Exception:
+            try:
+                logger.log_agent_output("CONSTITUTION_EU_VERIFIER", "reflection_end", {"ok": False})
+            except Exception:
+                pass
+            return None
 
     def run_with_collections(self, chunk: str, collections: List[str], 
                            collection_weights: Dict[str, float] = None,

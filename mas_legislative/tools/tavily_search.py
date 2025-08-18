@@ -12,7 +12,11 @@ import json
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from mas_legislative.config import TAVILY_API_KEY
+from mas_legislative.config import (
+    TAVILY_API_KEY,
+    WEB_SEARCH_DOMAIN_WHITELIST,
+    WEB_SEARCH_EU_DOMAIN_WHITELIST,
+)
 from mas_legislative.utils.logger import logger
 
 # Import Tavily only if available
@@ -90,7 +94,17 @@ class TavilyLegalSearch:
             except Exception:
                 # very weak fallback: extract URLs
                 urls = re.findall(r"https?://[^\s)]+", raw)
-                return [{"title": "", "url": u, "content": ""} for u in urls]
+                cleaned = []
+                for u in urls:
+                    # strip stray quotes/parentheses
+                    cu = u.strip().strip("'\"")
+                    cu = cu.rstrip("')(")
+                    # filter out Tavily API/tool endpoints
+                    ul = cu.lower()
+                    if "api.tavily.com" in ul or ul.endswith("tavily.com"):
+                        continue
+                    cleaned.append(cu)
+                return [{"title": "", "url": u, "content": ""} for u in cleaned]
         return []
 
     def search_current_legal_context(self, findings: List[Dict], max_searches: int = 3) -> Dict[str, Any]:
@@ -132,18 +146,7 @@ class TavilyLegalSearch:
                 
                 # Execute search with German legal context (extended domain whitelist)
                 # Domain targeting from curated legal sources
-                domain_whitelist = [
-                    "site:gesetze-im-internet.de",
-                    "site:bgbl.de",
-                    "site:juris.de",
-                    "site:beck-online.de",
-                    "site:eur-lex.europa.eu",
-                    "site:dejure.org",
-                    "site:bundestag.de",
-                    "site:gesetze-bayern.de",
-                    "site:landesrecht-bw.de",
-                    "site:justiz.de",
-                ]
+                domain_whitelist = WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST
                 enhanced_query = (
                     f"Deutschland Recht Gesetz {query} " + " OR ".join(domain_whitelist)
                 )
@@ -258,18 +261,7 @@ class TavilyLegalSearch:
         if context:
             query_parts.append(context[:100])  # Limit context length
         
-        domain_whitelist = [
-            "site:gesetze-im-internet.de",
-            "site:bgbl.de",
-            "site:juris.de",
-            "site:beck-online.de",
-            "site:eur-lex.europa.eu",
-            "site:dejure.org",
-            "site:bundestag.de",
-            "site:gesetze-bayern.de",
-            "site:landesrecht-bw.de",
-            "site:justiz.de",
-        ]
+        domain_whitelist = WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST
         query = " ".join(query_parts) + " " + " OR ".join(domain_whitelist)
         
         try:
@@ -400,13 +392,20 @@ class TavilyLegalSearch:
                 continue
                 
             # Extract and clean result data
+            url_raw = result.get("url", "")
+            url_clean = str(url_raw).strip().strip("'\"")
+            url_clean = url_clean.rstrip("')(")
+            url_lower = url_clean.lower()
+            # skip Tavily tool/api endpoints
+            if "api.tavily.com" in url_lower or url_lower.endswith("tavily.com"):
+                continue
             processed_result = {
                 "title": result.get("title", "").strip(),
-                "url": result.get("url", ""),
+                "url": url_clean,
                 "content": result.get("content", "").strip()[:1000],  # Limit content length
                 "relevance_score": self._calculate_legal_relevance(result, query),
                 "query": query,
-                "source_type": self._identify_source_type(result.get("url", ""))
+                "source_type": self._identify_source_type(url_clean)
             }
             
             # Only include results with some legal relevance
@@ -495,18 +494,8 @@ class TavilyLegalSearch:
         if not self.available:
             return {"available": False, "results": [], "error": "Tavily search not available"}
 
-        base_domains = [
-            "site:gesetze-im-internet.de",
-            "site:bgbl.de",
-            "site:juris.de",
-            "site:beck-online.de",
-            "site:dejure.org",
-            "site:bundestag.de",
-            "site:gesetze-bayern.de",
-            "site:landesrecht-bw.de",
-            "site:justiz.de",
-        ]
-        eu_domains = ["site:eur-lex.europa.eu", "site:curia.europa.eu"]
+        base_domains = WEB_SEARCH_DOMAIN_WHITELIST
+        eu_domains = WEB_SEARCH_EU_DOMAIN_WHITELIST
         domains = base_domains if de_only else (base_domains + eu_domains)
 
         seeds: List[str] = []

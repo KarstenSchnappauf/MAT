@@ -27,7 +27,7 @@ class CollisionDashboard:
     Features:
     - Executive Summary with Risk-Level Assessment
     - Deep Research Mode as Standard
-    - O3-Model Integration for Handlungsempfehlungen
+    - O3-Model Integration (ohne Handlungsempfehlungen)
     - BGH-Standard Citation Support
     - Enhanced Performance Tracking
     """
@@ -84,7 +84,7 @@ class CollisionDashboard:
         # 2. Enhanced Collision Analysis Matrix
         overview_sections.append(self._generate_enhanced_collision_matrix(scratchpad))
         
-        # 3. 🆕 O3-Resolution Strategy Overview with Handlungsempfehlungen
+        # 3. 🆕 O3-Resolution Strategy Overview (recommendations disabled)
         overview_sections.append(self._generate_o3_resolution_overview(scratchpad))
         
         # 4. Enhanced Agent Performance Summary
@@ -493,28 +493,21 @@ Erstelle eine präzise Executive Summary basierend auf den Kollisionsbefunden:
         return "\n".join(matrix_lines)
     
     def _generate_o3_resolution_overview(self, scratchpad: AgentScratchpad) -> str:
-        """🆕 Generate O3-Enhanced resolution overview with concrete recommendations"""
+        """🆕 Generate O3-Enhanced resolution overview (no recommendations)"""
         try:
             from langchain.prompts import ChatPromptTemplate
             
-            # Create O3 prompt for resolution strategies
+            # Create neutral O3 prompt (no actionable recommendations)
             o3_resolution_prompt = ChatPromptTemplate.from_messages([
-                ("system", """Du bist ein hochspezialisierter Rechtsexperte für Kollisionsauflösung und Handlungsempfehlungen.
+                ("system", """Du bist ein hochspezialisierter Rechtsexperte für Kollisionsauflösung.
 
-Erstelle konkrete, umsetzbare Handlungsempfehlungen basierend auf den erkannten Rechtskollisionen:
+Erstelle eine kurze, verständliche Übersicht (ohne Handlungsempfehlungen):
 
-**AUFGABE:**
-1. **Prioritätssetzung**: Ordne Kollisionen nach Dringlichkeit
-2. **Lösungsstrategien**: Wende Lex superior/specialis/posterior systematisch an
-3. **Konkrete Maßnahmen**: Formuliere spezifische Änderungsvorschläge
-4. **Zeitplan**: Schlage Umsetzungsreihenfolge vor
-
-**FORMAT:**
-- **Sofortmaßnahmen** (0-2 Wochen): [Kritische Kollisionen]
-- **Kurzfristig** (1-3 Monate): [Wichtige Anpassungen]
-- **Mittelfristig** (3-6 Monate): [Strukturelle Verbesserungen]
-- **Langfristig** (6+ Monate): [Präventive Maßnahmen]"""),
-                ("human", "Kollisionsdaten: {collision_data}\nLösungsstrategien: {resolution_strategies}")
+**AUSGABE (Markdown, kurz):**
+- Wichtigste Kollisionsgruppen (Typ, Prinzip, Hierarchie) mit 1–2 Sätzen Erklärung
+- Relevante Belege (Pinpoints/ECLI/CELEX) in Klammern
+"""),
+                ("human", "Kollisionsdaten: {collision_data}\nPrinzipien/Hierarchie: {resolution_strategies}")
             ])
             
             # Prepare resolution data
@@ -536,13 +529,13 @@ Erstelle konkrete, umsetzbare Handlungsempfehlungen basierend auf den erkannten 
                 "resolution_strategies": json.dumps(self.dashboard_data["resolution_strategies"], ensure_ascii=False, indent=2)
             })
             
-            # Store recommendations
-            self.dashboard_data["o3_recommendations"] = {
+            # Store neutral overview
+            self.dashboard_data["o3_resolution_overview"] = {
                 "generated_at": datetime.now().isoformat(),
-                "recommendations": o3_resolutions
+                "overview": o3_resolutions
             }
             
-            return f"# 🎯 **O3-ENHANCED RESOLUTION STRATEGIES**\n\n{o3_resolutions}"
+            return f"# 🧭 **RESOLUTION OVERVIEW (ohne Empfehlungen)**\n\n{o3_resolutions}"
             
         except Exception as e:
             logger.log_error("COLLISION_DASHBOARD", e, {"action": "o3_resolution_overview"})
