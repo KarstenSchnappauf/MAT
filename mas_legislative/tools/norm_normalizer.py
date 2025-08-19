@@ -107,3 +107,132 @@ def looks_like_counter_norm(citations: List[str], normalized_refs: List[str]) ->
     return any(tok in joined for tok in tokens)
 
 
+# ===============================
+# HdR Audit extractors (heuristic)
+# ===============================
+
+def extract_scope_block(text: str) -> Dict[str, Any]:
+    """Extract a simple scope block (Adressaten/Gebiet/zeitlich/sachlich) from text."""
+    s = (text or "")
+    out: Dict[str, Any] = {}
+    try:
+        import re
+        # Adressaten
+        adr = re.findall(r"(gilt\s+für\s+[^.]+|adressat(?:en)?\s*[:]?\s*[^.]+|zuständig\s+ist\s+[^.]+)", s, flags=re.IGNORECASE)
+        if adr:
+            out["adressaten"] = [a.strip() for a in adr[:3]]
+        # Gebiet
+        geb = re.findall(r"(im\s+bundesgebiet|in\s+der\s+bundesrepublik\s+deutschland|landesweit|bundesweit)", s, flags=re.IGNORECASE)
+        if geb:
+            out["gebiet"] = list(dict.fromkeys([g.strip() for g in geb]))
+        # Zeitlich / Fristen
+        zeit = re.findall(r"(bis\s+zum\s+\d{1,2}\.\s*\d{1,2}\.\s*\d{4}|ab\s+dem\s+\d{1,2}\.\s*\d{1,2}\.\s*\d{4}|frist\s+von\s+[^.]+)", s, flags=re.IGNORECASE)
+        if zeit:
+            out["zeitlich"] = [z.strip() for z in zeit[:3]]
+        # Sachlich (einfacher Proxy)
+        sach = re.findall(r"(gilt\s+für\s+[^.]+|bereich\s*[:]?\s*[^.]+)", s, flags=re.IGNORECASE)
+        if sach:
+            out.setdefault("sachlich", [])[0:0] = [x.strip() for x in sach[:3]]
+    except Exception:
+        pass
+    return out
+
+
+def build_term_glossary(text: str) -> Dict[str, Any]:
+    """Extract definitional sentences to build a minimal glossary."""
+    s = (text or "")
+    gloss: Dict[str, Any] = {"terms": []}
+    try:
+        import re
+        patt = re.compile(r"([A-ZÄÖÜ][A-Za-zÄÖÜäöüß\-]+)\s+(?:im\s+Sinne\s+dieses\s+Gesetzes|ist|sind)\s+[^.]{10,200}\.")
+        for m in patt.finditer(s):
+            gloss["terms"].append(m.group(0).strip())
+    except Exception:
+        pass
+    return gloss
+
+
+def tag_cross_references(text: str) -> Dict[str, Any]:
+    """Classify references as static vs. dynamic by common formulations."""
+    s = (text or "")
+    refs = []
+    try:
+        import re
+        for m in re.finditer(r"(in\s+der\s+Fassung\s+vom\s+\d{1,2}\.\s*\d{1,2}\.\s*\d{2,4})", s, flags=re.IGNORECASE):
+            refs.append({"type": "static", "text": m.group(0)})
+        for m in re.finditer(r"(in\s+der\s+jeweils\s+geltenden\s+Fassung)", s, flags=re.IGNORECASE):
+            refs.append({"type": "dynamic", "text": m.group(0), "justified": False})
+    except Exception:
+        pass
+    return {"refs": refs}
+
+
+def detect_basic_rights_and_citation(text: str) -> Dict[str, Any]:
+    """Detect basic rights mentions and a naive Art. 19 citation compliance hint."""
+    s = (text or "")
+    out = {"grundrechte": [], "art19_compliance": None}
+    try:
+        import re
+        gr = re.findall(r"Art\.?\s*\d+[a-zA-Z]*\s*GG", s)
+        if gr:
+            out["grundrechte"] = list(dict.fromkeys([g.strip() for g in gr]))
+        # Zitiergebot heuristic: phrase "Dieses Gesetz ... Art. X GG"
+        if re.search(r"Dieses\s+Gesetz[^.]{0,80}Art\.?\s*\d+[a-zA-Z]*\s*GG", s, flags=re.IGNORECASE):
+            out["art19_compliance"] = True
+    except Exception:
+        pass
+    return out
+
+
+def extract_transition_rules(text: str) -> Dict[str, Any]:
+    """Extract presence of transition and retroactivity signals."""
+    s = (text or "")
+    present = False
+    retro = False
+    try:
+        import re
+        if re.search(r"Inkrafttreten|Übergangsregel|Übergangsvorschrift", s, flags=re.IGNORECASE):
+            present = True
+        if re.search(r"rückwirkend|Rückwirkung|gilt\s+ab\s+dem\s+früheren\s+Zeitpunkt", s, flags=re.IGNORECASE):
+            retro = True
+    except Exception:
+        pass
+    return {"present": present, "retroactivity": retro}
+
+
+def extract_external_refs(text: str) -> List[Dict[str, Any]]:
+    """Extract external references (DIN/ISO/AVV) and classify as normative/informative by cue words."""
+    s = (text or "")
+    out: List[Dict[str, Any]] = []
+    try:
+        import re
+        for m in re.finditer(r"\b(DIN\s*\d+|ISO\s*\d+|AVV\s*[A-Z0-9\-]+)\b", s):
+            token = m.group(1)
+            # Heuristic binding
+            normative = bool(re.search(r"muss|verbindlich|ist\s+einzuhalten", s[m.start():m.start()+200], flags=re.IGNORECASE))
+            out.append({"token": token, "binding": ("normativ" if normative else "informativ")})
+    except Exception:
+        pass
+    return out
+
+
+def compute_clarity_metrics(text: str) -> Dict[str, Any]:
+    """Compute clarity score (0..1) and vagueness density from simple proxies."""
+    s = (text or "")
+    try:
+        import re
+        if not s.strip():
+            return {"clarity_score": 0.7, "vagueness_density": 0.0, "avg_sentence_len": 0.0}
+        vague_terms = ["geeignet", "erforderlich", "angemessen", "zweckmäßig", "in der regel", "grundsätzlich"]
+        words = re.findall(r"[A-Za-zÄÖÜäöüß\-]+", s)
+        v_count = sum(1 for w in words if w.lower() in vague_terms)
+        vagueness_density = v_count / max(1, len(words))
+        # sentence length
+        sentences = re.split(r"[.!?]", s)
+        avg_len = sum(len(re.findall(r"\w+", sen)) for sen in sentences if sen.strip()) / max(1, len([sen for sen in sentences if sen.strip()]))
+        # clarity inversely relates to vagueness and long sentences (simple affine mapping)
+        clarity = max(0.0, min(1.0, 1.0 - (vagueness_density * 4.0) - (max(0.0, (avg_len - 20)) / 80.0)))
+        return {"clarity_score": clarity, "vagueness_density": vagueness_density, "avg_sentence_len": avg_len}
+    except Exception:
+        return {"clarity_score": 0.6, "vagueness_density": 0.0, "avg_sentence_len": 0.0}
+

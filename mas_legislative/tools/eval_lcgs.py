@@ -653,17 +653,26 @@ def append_result_to_csv(csv_path: str, result: Dict[str, Any], meta: Dict[str, 
         flat["config_hash"] = hashlib.sha256(s.encode("utf-8")).hexdigest()[:12]
 
     write_header = not os.path.exists(csv_path) or os.path.getsize(csv_path) == 0
-    # Stable header order: base keys first, then sub_*, diag_*, ablation_*, and config_hash if present
+    # Inject HdR fields when present
+    hdr_score = result.get("hdr_score")
+    hdr_sub = result.get("hdr_sub", {}) or {}
+    if hdr_score is not None:
+        flat["hdr_score"] = hdr_score
+        for k, v in hdr_sub.items():
+            flat[f"hdr_sub_{k}"] = v
+
+    # Stable header order: base keys first, then sub_*, hdr_sub_*, diag_*, ablation_*, and config_hash if present
     base_keys = [
         "timestamp","pdf_path","report_path","gold_path",
         "LCGS","LCGS_raw","LCGS_note",
         "SCOPE_penalty","HERR_penalty","RERR_penalty"
     ]
     sub_keys = sorted([k for k in flat.keys() if k.startswith("sub_")])
+    hdr_keys = sorted([k for k in flat.keys() if k.startswith("hdr_sub_")])
     diag_keys = sorted([k for k in flat.keys() if k.startswith("diag_")])
     abl_keys = sorted([k for k in flat.keys() if k.startswith("ablation_")])
-    tail_keys = [k for k in flat.keys() if k not in set(base_keys + sub_keys + diag_keys + abl_keys)]
-    fieldnames = base_keys + sub_keys + diag_keys + abl_keys + tail_keys
+    tail_keys = [k for k in flat.keys() if k not in set(base_keys + sub_keys + hdr_keys + diag_keys + abl_keys)]
+    fieldnames = base_keys + sub_keys + hdr_keys + diag_keys + abl_keys + tail_keys
     with open(csv_path, "a", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         if write_header:

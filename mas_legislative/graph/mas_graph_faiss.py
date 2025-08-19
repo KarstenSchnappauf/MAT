@@ -45,7 +45,16 @@ from mas_legislative.agents.base import RunRecord, MetaInfo, AuditLogLevel
 from mas_legislative.utils.runlog import build_meta_info, append_record, get_audit_log_level
 from mas_legislative.tools.retrieval import to_retrieval_items
 from mas_legislative.tools.tavily_search import tavily_search
-from mas_legislative.tools.norm_normalizer import normalize_norm_refs_and_citations
+from mas_legislative.tools.norm_normalizer import (
+    normalize_norm_refs_and_citations,
+    extract_scope_block,
+    build_term_glossary,
+    tag_cross_references,
+    detect_basic_rights_and_citation,
+    extract_transition_rules,
+    extract_external_refs,
+    compute_clarity_metrics,
+)
 from mas_legislative.utils.prompt_loader import load_prompt, get_prompt_info
 import re
 
@@ -1155,6 +1164,44 @@ def build_faiss_graph():
                 continue
             # normalize norm refs/citations for stability in eval
             d = normalize_norm_refs_and_citations(d)
+            # --- HdR extractors (best-effort) ---
+            try:
+                det_local = d.get('details') or {}
+                if not isinstance(det_local, dict):
+                    det_local = {}
+                # Choose a blob to analyze: prefer analysis/collision text, else issue
+                blob = " ".join([str(x) for x in det_local.values() if isinstance(x, str)])
+                if not blob:
+                    blob = d.get('issue', '')
+                # Scope
+                if not det_local.get('scope_block'):
+                    det_local['scope_block'] = extract_scope_block(blob)
+                # Glossary/definitions
+                if not det_local.get('definitions'):
+                    det_local['definitions'] = build_term_glossary(blob)
+                # Cross references
+                if not det_local.get('reference_technique'):
+                    det_local['reference_technique'] = tag_cross_references(blob)
+                # Grundrechte + Art.19
+                if not det_local.get('grundrechts_ingriff_map') or ('art19_compliance' not in det_local):
+                    gr = detect_basic_rights_and_citation(blob)
+                    det_local.setdefault('grundrechts_ingriff_map', {})
+                    if gr.get('grundrechte'):
+                        det_local['grundrechts_ingriff_map'] = {'articles': gr.get('grundrechte')}
+                    if gr.get('art19_compliance') is True:
+                        det_local['art19_compliance'] = True
+                # Transition rules
+                if not det_local.get('transition_rules'):
+                    det_local['transition_rules'] = extract_transition_rules(blob)
+                # External refs
+                if not det_local.get('external_refs'):
+                    det_local['external_refs'] = extract_external_refs(blob)
+                # Clarity
+                if not det_local.get('clarity_metrics'):
+                    det_local['clarity_metrics'] = compute_clarity_metrics(blob)
+                d['details'] = det_local
+            except Exception:
+                pass
             # remedy
             if not d.get('remedy') and d.get('collision_data'):
                 d['remedy'] = 'amend'
@@ -1363,6 +1410,48 @@ def build_faiss_graph():
             pass
 
         validated_findings = enriched
+
+        # Compute Full‑Citation‑Ratio (proxy) across validated findings and annotate for HdR gates/reporting
+        try:
+            total = len(validated_findings or [])
+            full_like = 0
+            def _has_full_like(fd: Any) -> bool:
+                try:
+                    d = fd if isinstance(fd, dict) else (fd.dict() if hasattr(fd, 'dict') else {})
+                    det = d.get('details', {}) if isinstance(d, dict) else {}
+                    # Prefer explicit hdr_flags
+                    flags = det.get('hdr_flags', {}) if isinstance(det, dict) else {}
+                    if isinstance(flags, dict) and flags.get('full_citation_like'):
+                        return True
+                    cits = (d.get('citations') or []) + (det.get('citations') or [])
+                    tokens = ["GG","AEUV","VO (EU)","Richtlinie","BGB","StGB"]
+                    return any(any(tok in str(c) for tok in tokens) for c in cits)
+                except Exception:
+                    return False
+            for vf in validated_findings:
+                if _has_full_like(vf):
+                    full_like += 1
+            ratio = (full_like/total) if total else 0.0
+            # annotate into each finding (top-level best‑effort + details)
+            for i, vf in enumerate(validated_findings):
+                try:
+                    if hasattr(vf, 'dict'):
+                        d = vf.dict()
+                    elif isinstance(vf, dict):
+                        d = dict(vf)
+                    else:
+                        continue
+                    det = d.get('details') or {}
+                    if not isinstance(det, dict):
+                        det = {}
+                    det['full_citation_ratio'] = ratio
+                    d['full_citation_ratio'] = ratio
+                    d['details'] = det
+                    validated_findings[i] = d
+                except Exception:
+                    continue
+        except Exception:
+            pass
 
         return {
             "validated_findings": validated_findings,

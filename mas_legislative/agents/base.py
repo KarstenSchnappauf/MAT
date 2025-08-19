@@ -156,6 +156,28 @@ class Finding(BaseModel):
     manipulation_score: Optional[float] = None  # 0..1
     abstained: bool = False
     reflection_notes: Optional[str] = None
+    # --- HdR Audit optional fields (non-breaking) ---
+    # Two-sided justification spans for collisions (HdR 1)
+    justification_spans: List[Dict[str, Any]] = []  # [{side: left|right, span: EvidenceSpan-like, law_hint: str}]
+    # Scope/Addressates (HdR 2)
+    scope_block: Dict[str, Any] = {}
+    # Definitions & glossary consistency (HdR 3)
+    definitions: Dict[str, Any] = {}
+    # Reference technique tagging (HdR 5)
+    reference_technique: Dict[str, Any] = {}
+    # Change list for impacted external laws (HdR 6)
+    change_list: List[Dict[str, Any]] = []
+    # Fundamental rights map and Art. 19 compliance (HdR 7)
+    grundrechts_ingriff_map: Dict[str, Any] = {}
+    art19_compliance: Optional[bool] = None
+    # Clarity metrics (HdR 8)
+    clarity_metrics: Dict[str, Any] = {}
+    # Transition rules (HdR 9)
+    transition_rules: Dict[str, Any] = {}
+    # External norm references inventory (HdR 10)
+    external_refs: List[Dict[str, Any]] = []
+    # Full citation coverage proxy (per finding/report aggregation) (HdR 4)
+    full_citation_ratio: Optional[float] = None
 
 
 class AuditLogLevel(str, Enum):

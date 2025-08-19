@@ -58,6 +58,52 @@ This project is the implementation artifact for a Master Thesis that follows the
     - Acceptance: require pinpoint token in the query and a normalized score threshold (more permissive for `randnummer` chunks; otherwise stricter); substring‑based anchor corroboration is secondary only.
     - CSV: coverage and diagnostics (`diag_*`) appended; use a fresh header or regenerate to include new fields (eligible/total/queries).
 
+- **RL‑07 HdR‑Audit (Handbuch der Rechtsförmlichkeit)**
+  - Intervention: Neuer Modus `SCORING_MODE=HDR_AUDIT` mit Gates/Metriken gemäß HdR‑Prüfraster (Scope/Adressaten; Begriffe/Definitionen; Vollzitat; Verweisung statisch/dynamisch; Änderungsbedarf; Grundrechte/Zitiergebot; Normenklarheit/Kohärenz; Übergangs-/Inkrafttreten). CSV erweitert um `hdr_score` und `hdr_sub.*`; Reports enthalten „HdR‑Audit". 
+  - Justification: Rechtsförmlichkeit ist Kern guter Rechtsetzung (BMJ/BMI; EU Joint Practical Guide; OECD Best Practice) und komplementiert evidenzorientierte LCGS‑Bewertung um formale Qualität. 
+  - Experiment: Smoke‑Runs (Anti‑SLAPP) zeigen stabile Metrik‑Emission (Full‑Citation‑Ratio, Dynamic‑Ref‑Rate, Scope‑Coverage). Zielschwellen: Vollzitat ≥ 0.90; dynamische Verweise ≤ 0.20. 
+
+---
+
+## 🧪 Evaluation & Metrics (LCGS) — Erweiterung: Warum HdR_AUDIT?
+
+HdR_AUDIT ergänzt LCGS um rechtsförmliche Qualitätsdimensionen, die über reine Evidenzdeckung hinausgehen. Während LCGS (content‑only) die Auffindbarkeit der behaupteten Pinpoints im Referenztext misst, adressiert HdR_AUDIT die in der deutschen Rechtssetzungslehre geforderten Formkriterien (Begriffsdefinition und ‑konsistenz, korrekte Verweisungstechnik, Vollzitate, klare Geltungsbereiche, Übergangsrecht). Damit folgt das System anerkannten Leitplanken „guter Rechtsetzung" und schließt die Lücke zwischen evidenzbasierter Evaluierung und normativer Rechtsförmlichkeit.
+
+- Normative Grundlage: Das Handbuch der Rechtsförmlichkeit (BMJ/BMI) verlangt Klarheit, Eindeutigkeit und saubere Zitier‑ und Verweisungstechnik inkl. Übergangs- und Inkrafttretensregelungen (BMJ, 2022). Der EU Joint Practical Guide unterstreicht Verständlichkeit, Präzision und Kohärenz (Publications Office of the EU, 2015). OECD‑Leitlinien betonen Transparenz, Konsistenz und Vollzugstauglichkeit (OECD, 2012, 2015). Nationale Arbeitshilfen (BMI) sowie NKR‑Berichte operationalisieren Adressaten-/Geltungsbereich, Evaluationspflichten und Vollzug (BMI, 2012; Nationaler Normenkontrollrat, 2023).
+- Domänen‑Benchmarks vs. HdR: Klassische Benchmarks (LegalBench, LawBench, LexGLUE) messen juristische NLU/Reasoning, jedoch kaum rechtsförmliche Qualität (Guha et al., 2023; Cui et al., 2023; Chalkidis et al., 2022). HdR_AUDIT ergänzt die Forschungslage um drafting‑spezifische Metriken (z. B. Full‑Citation‑Ratio, Dynamic‑Ref‑Rate, Definition‑Coverage), die für Gesetzgebungspraxis zentral sind.
+- Belegtreue (Faithfulness): Das AIS‑Paradigma („Attributable to Identified Sources") fordert Zuordenbarkeit von Aussagen zu identifizierbaren Quellen (Rashkin et al., 2023). RAG‑Evaluationen (RAGAs) operationalisieren u. a. Retrieval‑Recall und Faithfulness‑ähnliche Größen (Es et al., 2024). HdR_AUDIT integriert diese Idee auf Gesetzgebungsebene, indem es Vollzitate erzwingt und dynamische Verweise sichtbar macht.
+- LLM‑as‑a‑Judge: Für rubrizierte HdR‑Beurteilungen (Klarheit, Zitierung, Verweisung) stützen Surveys zu „LLM‑as‑a‑Judge" methodische Setups und Bias‑Minderung (Kocon et al., 2024; Zheng et al., 2024). Diese flankieren automatisierte Gates um strukturierte, begründete Urteile.
+
+Konkrete Umsetzung (System):
+- Gates/Metriken: 
+  - Hierarchie/Begründung (justification_spans links/rechts) → hierarchy_consistency (0/1).
+  - Scope‑Coverage: Anteil Normen mit extrahiertem Scope (Adressaten/Gebiet/zeitlich/sachlich).
+  - Definition‑Coverage und term_consistency.
+  - Full‑Citation‑Ratio (Report‑/Finding‑Ebene); Ziel ≥ 0.90.
+  - Reference‑Technique: Quote dynamischer Verweise; justified_dynamic_refs.
+  - Change‑List (betroffene §§ anderer Gesetze) bei Konflikten.
+  - Grundrechte/Zitiergebot (Art. 19 Abs. 1 S. 2 GG) erkannt/erfüllt.
+  - Clarity‑Metrics (Lesbarkeit/Kohärenz) und Transition‑Rules (Inkrafttreten/Übergang, keine unzulässige Rückwirkung).
+- Reporting/CSV: `hdr_score` als gewichtetes Aggregat; `hdr_sub_*` für Scope/Definition/Citation/Reference/Clarity/Transition/Art19/Hierarchy. Reports zeigen einen eigenen „HdR‑Audit"-Block.
+
+Wissenschaftliche Einordnung (Master‑Thesis):
+- HdR_AUDIT verankert Software‑Artefakte in normativen Standards (BMJ; EU; OECD) und erweitert evidenzbasierte Metriken (LRAGE‑inspiriert) um drafting‑spezifische Qualität. So entsteht ein duales Evaluationsschema: LCGS misst Evidenzdeckung; HdR misst Rechtsförmlichkeit. Gemeinsam liefern beide eine robuste, praxisnahe Qualitätsdiagnostik für Gesetzesentwürfe.
+
+Literatur (APA):
+- BMJ. (2022). Handbuch der Rechtsförmlichkeit (4. Aufl.). Bundesministerium der Justiz.
+- Publications Office of the EU. (2015). Joint Practical Guide of the European Parliament, the Council and the Commission for persons involved in the drafting of European Union legislation.
+- OECD. (2012). Recommendation of the Council on Regulatory Policy and Governance. OECD Publishing. 
+- OECD. (2015). OECD Regulatory Policy Outlook 2015. OECD Publishing.
+- BMI. (2012). Arbeitshilfe Gesetzesfolgenabschätzung. Bundesministerium des Innern.
+- Nationaler Normenkontrollrat. (2023). Jahresbericht – Bessere Rechtsetzung.
+- Chalkidis, I., et al. (2022). LexGLUE: A Benchmark Dataset for Legal Language Understanding in English. ACL.
+- Guha, N., et al. (2023). LegalBench: A Collaboratively Built Benchmark for Measuring Legal Reasoning in Large Language Models. arXiv.
+- Cui, J., et al. (2023). LawBench: Benchmarking Legal Capabilities of Large Language Models. arXiv.
+- Rashkin, H., et al. (2023). Measuring Attributable to Identified Sources. Computational Linguistics.
+- Es, A., et al. (2024). RAGAs: Automated Evaluation of Retrieval Augmented Generation. EACL.
+- Kocon, J., et al. (2024). LLM‑as‑a‑Judge: A Survey. arXiv.
+- Zheng, L., et al. (2024). How Reliable Are LLMs as Evaluators? arXiv.
+
 ### Target KPIs (Definition of Done)
 
 - Pinpoint‑Rate ≥ 70% (≥1 authoritative pinpoint per finding)

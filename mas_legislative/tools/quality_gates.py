@@ -12,6 +12,12 @@ from mas_legislative.config import (
     REQUIRE_CANONICAL,
     CANONICAL_STRICT,
     REQUIRE_ECLI_RN,
+    SCORING_MODE,
+    HDR_FULL_CITATION_TARGET,
+    HDR_DYNAMIC_REF_MAX,
+    HDR_CLARITY_TAU,
+    HDR_SCOPE_REQUIRED,
+    HDR_ART19_REQUIRED,
 )
 import math
 
@@ -686,6 +692,94 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
                 f.details["scope_note"] = "Not part of BVerfG groundtruth; treated as context"
             if any(k in issue_text for k in ["grundgesetz", " art. 20a", "art. 20 a", "bverfg"]):
                 f.hierarchy = "gg_supremacy"
+
+        # ==========================
+        # HdR Audit specific gates
+        # ==========================
+        try:
+            if SCORING_MODE == "HDR_AUDIT":
+                if f.details is None:
+                    f.details = {}
+                # 1) Dual Pinpoints (both sides) – approximation: at least 2 citations for collisions
+                if (getattr(f, 'type', 'collision') == 'collision'):
+                    cnum = len(getattr(f, 'citations', []) or [])
+                    if cnum < 2:
+                        if strict_eval:
+                            blocked.append({
+                                "issue": f.issue,
+                                "reason": "hdr_dual_pinpoints_missing",
+                                "severity": f.severity,
+                            })
+                            continue
+                        else:
+                            f.type = "note"
+                            f.details.setdefault("hdr_warnings", []).append("Duale Pinpoints (beide Seiten) empfohlen")
+
+                # 2) Scope detected (Adressaten/Gebiet/zeitlich)
+                if HDR_SCOPE_REQUIRED and (getattr(f, 'severity', 'info') in ["medium", "high", "critical"]) and not (isinstance(f.details.get('scope_block', {}), dict) and f.details.get('scope_block')):
+                    f.details.setdefault("hdr_warnings", []).append("Scope/Geltungsbereich nicht erkannt")
+
+                # 4) Full citation heuristic per finding: mark candidate flags for report-level aggregation
+                try:
+                    tokens = [str(c) for c in (getattr(f, 'citations', []) or [])]
+                    full_like = any(any(k in t for k in ["GG", "AEUV", "VO (EU)", "Richtlinie", "BGB", "StGB"]) for t in tokens)
+                    f.details.setdefault("hdr_flags", {})["full_citation_like"] = bool(full_like)
+                except Exception:
+                    pass
+
+                # 5) Reference technique (dynamic references)
+                try:
+                    reftech = f.details.get('reference_technique', {}) if isinstance(f.details, dict) else {}
+                    refs = reftech.get('refs', []) if isinstance(reftech, dict) else []
+                    total_refs = len(refs)
+                    dyn_refs = sum(1 for r in refs if isinstance(r, dict) and str(r.get('type','')).lower() == 'dynamic')
+                    justified = sum(1 for r in refs if isinstance(r, dict) and str(r.get('type','')).lower() == 'dynamic' and bool(r.get('justified')))
+                    rate = (dyn_refs / total_refs) if total_refs > 0 else 0.0
+                    if rate > HDR_DYNAMIC_REF_MAX and justified < dyn_refs:
+                        f.details.setdefault("hdr_warnings", []).append("Hoher Anteil dynamischer Verweise ohne Begründung")
+                except Exception:
+                    pass
+
+                # 7) Art. 19 Abs. 1 S. 2 GG (Zitiergebot) when Grundrechtseingriff vorhanden
+                try:
+                    has_gr_map = bool(isinstance(f.details.get('grundrechts_ingriff_map', {}), dict) and f.details.get('grundrechts_ingriff_map'))
+                    art19_ok = f.details.get('art19_compliance') if isinstance(f.details, dict) else None
+                    if has_gr_map and (art19_ok is False or (HDR_ART19_REQUIRED and art19_ok is None)):
+                        if strict_eval:
+                            blocked.append({
+                                "issue": f.issue,
+                                "reason": "hdr_art19_missing_or_false",
+                                "severity": f.severity,
+                            })
+                            continue
+                        else:
+                            f.details.setdefault("hdr_warnings", []).append("Zitiergebot (Art. 19 Abs. 1 S. 2 GG) prüfen")
+                except Exception:
+                    pass
+
+                # 8) Clarity / Bestimmtheit
+                try:
+                    cm = f.details.get('clarity_metrics', {}) if isinstance(f.details, dict) else {}
+                    clarity = float(cm.get('clarity_score', 0.0) or 0.0)
+                    if clarity and clarity < HDR_CLARITY_TAU:
+                        f.details.setdefault("hdr_warnings", []).append("Bestimmtheit/Klarheit unter Schwellenwert")
+                except Exception:
+                    pass
+
+                # 9) Transitions (Inkrafttreten/Übergang, Rückwirkung)
+                try:
+                    tr = f.details.get('transition_rules', {}) if isinstance(f.details, dict) else {}
+                    present = bool(tr.get('present')) if isinstance(tr, dict) else False
+                    retro = bool(tr.get('retroactivity')) if isinstance(tr, dict) else False
+                    if retro:
+                        f.details.setdefault("hdr_warnings", []).append("Rückwirkungsverbot prüfen (retroactivity=true)")
+                    if (getattr(f, 'severity', 'info') in ["high", "critical"]) and not present:
+                        f.details.setdefault("hdr_warnings", []).append("Übergangsvorschriften fehlen bei hoher Relevanz")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
     return {"validated": processed, "blocked": blocked}
 
 

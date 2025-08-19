@@ -89,6 +89,7 @@ class AdvancedCollisionDetector(BaseAgent):
             "  'affected_norms': ['detaillierte norm referenzen mit exakter Hierarchie'],\n"
             "  'norm_hierarchy': 'EU-Verordnung Art. X Abs. Y ↔ deutsches Gesetz § Z Abs. W',\n"
             "  'conflicting_passages': [{{'source': '', 'paragraph': '', 'content': '', 'qdrant_id': ''}}],\n"
+            "  'justification_spans': [{{'side':'left|right','anchor':'§13(1)s2|Art23(1)','qdrant_id':'...', 'law_hint':'KSG|VO (EU) 2018/1999'}}],\n"
             "  'applicable_principles': ['lex_superior|lex_specialis|lex_posterior'],\n"
             "  'resolution_strategy': 'detaillierte lösungsstrategie mit konkreten Änderungsvorschlägen',\n"
             "  'confidence': 0.0-1.0,\n"
@@ -324,6 +325,42 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             
             # 7. Create enhanced finding
             finding = self._create_enhanced_finding(parsed_data, web_research_results, detailed_reasoning, enhanced_citations)
+            # Populate justification_spans (HdR): map conflicting_passages to sides via simple heuristics
+            try:
+                spans = []
+                passages = parsed_data.get("conflicting_passages", []) or []
+                # Heuristic: if norm_hierarchy contains a left/right arrow, split by it
+                norm_h = parsed_data.get("norm_hierarchy", "")
+                left_hint = ""
+                right_hint = ""
+                if "↔" in norm_h or "->" in norm_h or "→" in norm_h:
+                    sep = "↔" if "↔" in norm_h else ("→" if "→" in norm_h else "->")
+                    parts = [p.strip() for p in norm_h.split(sep, 1)]
+                    if len(parts) == 2:
+                        left_hint, right_hint = parts[0], parts[1]
+                for p in passages[:4]:
+                    src = (p.get("source") or "").lower()
+                    side = None
+                    if left_hint and src and any(tok in src for tok in ["eu", "verordnung", "richtlinie", "eur-lex", "eu-rl"]) and ("eu" in left_hint.lower() or "richtlinie" in left_hint.lower() or "verordnung" in left_hint.lower()):
+                        side = "left"
+                    elif right_hint and src and any(tok in src for tok in ["gg", "gesetz", "§", "bundes", "gesetze-im-internet"]) and ("§" in right_hint or "gesetz" in right_hint.lower() or "gg" in right_hint.lower()):
+                        side = "right"
+                    # fallback by order if still unknown
+                    if side is None:
+                        side = "left" if len(spans) == 0 else "right"
+                    spans.append({
+                        "side": side,
+                        "anchor": p.get("paragraph") or parsed_data.get("anchor") or "",
+                        "qdrant_id": p.get("qdrant_id") or "",
+                        "law_hint": p.get("source", "")
+                    })
+                if spans:
+                    if isinstance(finding.details, dict):
+                        finding.details.setdefault("justification_spans", spans)
+                    else:
+                        finding.details = {"justification_spans": spans}
+            except Exception:
+                pass
             # Attach retrieval diagnostics for transparency
             try:
                 finding.details.setdefault("retrieval_diagnostics", retrieval_diag)

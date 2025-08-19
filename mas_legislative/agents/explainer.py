@@ -24,7 +24,11 @@ class ExplainerAgent(BaseAgent):
         
         _pb = load_prompt("explainer", lang="de")
         self.system_prompt = _pb.text if _pb else (
-            "Fasse alle Findings zu einer verständlichen Erläuterung zusammen und schlage konkrete Änderungen vor. Ausgabe Markdown."
+            "Fasse alle Findings zu einer verständlichen Erläuterung zusammen und schlage konkrete Änderungen vor. Ausgabe Markdown.\n"
+            "Wenn HdR-AUDIT aktiv ist (config.SCORING_MODE==HDR_AUDIT):\n"
+            "- Erzeuge einen Abschnitt 'HdR-Audit' (Scope, Glossar/Definitionen, Verweisungstechnik, Übergangs-/Inkrafttreten, Klarheit).\n"
+            "- Achte auf Vollzitat-Formatierung (Gesetz, Fundstelle, Datum, ggf. BGBl.).\n"
+            "- Berichte die Full-Citation-Ratio über alle validierten Findings."
         )
         
         # 🆕 EXPLICIT O3-Enhanced system prompt with dashboard awareness; no resolution strategies
@@ -330,6 +334,37 @@ class ExplainerAgent(BaseAgent):
             triad_md = self._render_triad_section(data)
             if triad_md:
                 md = md + triad_md
+        except Exception:
+            pass
+
+        # Append HdR-Audit section if enabled
+        try:
+            if SCORING_MODE == "HDR_AUDIT":
+                md = self._append_hdr_audit_section(findings_json, md)
+                # Track full_citation_ratio across validated findings and annotate
+                try:
+                    findings_data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
+                    if isinstance(findings_data, list) and findings_data:
+                        total = len(findings_data)
+                        full_like = 0
+                        for f in findings_data:
+                            det = f.get("details", {}) if isinstance(f, dict) else {}
+                            flags = det.get("hdr_flags", {}) if isinstance(det, dict) else {}
+                            has_full = bool(flags.get("full_citation_like"))
+                            if not has_full:
+                                cits = (f.get("citations") or []) + (det.get("citations") or [])
+                                if any(any(k in str(c) for k in ["GG","AEUV","VO (EU)","Richtlinie","BGB","StGB"]) for c in cits):
+                                    has_full = True
+                            if has_full:
+                                full_like += 1
+                        ratio = (full_like/total) if total else 0.0
+                        md += f"\n\n> HdR: Full‑Citation‑Ratio (proxy) über validierte Findings: {ratio:.2f}"
+                        # also propagate into each finding (best‑effort)
+                        for f in findings_data:
+                            if isinstance(f, dict):
+                                f.setdefault("full_citation_ratio", ratio)
+                except Exception:
+                    pass
         except Exception:
             pass
         return md
@@ -686,3 +721,87 @@ class ExplainerAgent(BaseAgent):
             return md
         except Exception:
             return md
+
+    def _append_hdr_audit_section(self, findings_json: str, md: str) -> str:
+        """Summarize HdR audit metrics from findings and append to report."""
+        try:
+            data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
+        except Exception:
+            return md
+        if not isinstance(data, list) or not data:
+            return md
+        n = len(data)
+        def _get(d, path, default=None):
+            cur = d
+            for p in path:
+                if not isinstance(cur, dict) or p not in cur:
+                    return default
+                cur = cur[p]
+            return cur
+        hier_ok = sum(1 for f in data if f.get("hierarchy") or _get(f, ["collision_data","applicable_principles"]))
+        scope_cov = sum(1 for f in data if isinstance(_get(f, ["details","scope_block"], {}), dict) and _get(f, ["details","scope_block"], {}))
+        def_cov = sum(1 for f in data if isinstance(_get(f, ["details","definitions"], {}), dict) and _get(f, ["details","definitions"], {}))
+        # Full citation proxy
+        full_like = 0
+        for f in data:
+            flags = _get(f, ["details","hdr_flags"], {}) or {}
+            if flags.get("full_citation_like"):
+                full_like += 1
+            else:
+                cits = (f.get("citations") or []) + ((_get(f, ["details","citations"], []) or []))
+                if any(any(k in str(c) for k in ["GG","AEUV","VO (EU)","Richtlinie","BGB","StGB"]) for c in cits):
+                    full_like += 1
+        # Reference technique score
+        ref_scores = []
+        for f in data:
+            reftech = _get(f, ["details","reference_technique"], {}) or {}
+            refs = reftech.get("refs", []) if isinstance(reftech, dict) else []
+            if refs:
+                total = len(refs)
+                dyn = sum(1 for r in refs if isinstance(r, dict) and str(r.get("type",""))=="dynamic")
+                rate = (dyn/total) if total else 0.0
+                ref_scores.append(max(0.0, min(1.0, 1.0-rate)))
+        ref_score = sum(ref_scores)/len(ref_scores) if ref_scores else 1.0
+        # Art 19 compliance (only when grundrechte map exists)
+        art19_total = 0
+        art19_ok = 0
+        for f in data:
+            grmap = _get(f, ["details","grundrechts_ingriff_map"], {}) or {}
+            if isinstance(grmap, dict) and grmap:
+                art19_total += 1
+                if bool(_get(f, ["details","art19_compliance"], False)):
+                    art19_ok += 1
+        art19_rate = (art19_ok/art19_total) if art19_total else 1.0
+        # Clarity
+        clarity_vals = []
+        for f in data:
+            cm = _get(f, ["details","clarity_metrics"], {}) or {}
+            if isinstance(cm, dict) and (cm.get("clarity_score") is not None):
+                try:
+                    clarity_vals.append(float(cm.get("clarity_score") or 0.0))
+                except Exception:
+                    pass
+        clarity_avg = sum(clarity_vals)/len(clarity_vals) if clarity_vals else HDR_CLARITY_TAU
+        # Transition rules
+        trans_total = 0
+        trans_hits = 0
+        for f in data:
+            tr = _get(f, ["details","transition_rules"], {}) or {}
+            if isinstance(tr, dict):
+                trans_total += 1
+                if bool(tr.get("present")) and not bool(tr.get("retroactivity")):
+                    trans_hits += 1
+        trans_rate = (trans_hits/trans_total) if trans_total else 0.7
+
+        lines = [
+            "\n\n---\n## HdR‑Audit (Handbuch der Rechtsförmlichkeit)",
+            f"- Hierarchy Consistency: {hier_ok/n:.2f}",
+            f"- Scope Coverage: {scope_cov/n:.2f}",
+            f"- Definition Coverage: {def_cov/n:.2f}",
+            f"- Full Citation Ratio (proxy): {full_like/n:.2f} (target ≥ {HDR_FULL_CITATION_TARGET:.2f})",
+            f"- Reference Technique Score: {ref_score:.2f} (dynamic ref max {HDR_DYNAMIC_REF_MAX:.2f})",
+            f"- Art. 19 GG Compliance: {art19_rate:.2f}",
+            f"- Clarity Score (avg): {clarity_avg:.2f} (τ={HDR_CLARITY_TAU:.2f})",
+            f"- Transition Coverage: {trans_rate:.2f}",
+        ]
+        return md + "\n" + "\n".join(lines)

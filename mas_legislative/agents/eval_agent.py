@@ -5,6 +5,7 @@ from tools import eval_lcgs
 from mas_legislative.utils.logger import logger
 import re
 from urllib.parse import urlparse
+from mas_legislative.config import SCORING_MODE
 
 
 class EvalAgent(BaseAgent):
@@ -67,6 +68,12 @@ class EvalAgent(BaseAgent):
             "bundle": bundle,
             "csv_row_written": True,
         }
+        # Optional: compute HdR audit score in parallel
+        try:
+            hdr = self._compute_hdr_audit(preds_findings)
+            out.update(hdr)
+        except Exception:
+            pass
         logger.log_agent_output("EVAL", "lcgs_two_sets", out)
         return out
 
@@ -105,6 +112,12 @@ class EvalAgent(BaseAgent):
             "bundle": bundle,
             "csv_row_written": True,
         }
+        # Optional: compute HdR audit score in parallel
+        try:
+            hdr = self._compute_hdr_audit(preds_findings)
+            out.update(hdr)
+        except Exception:
+            pass
         logger.log_agent_output("EVAL", "lcgs_content_only", out)
         return out
 
@@ -315,5 +328,122 @@ class EvalAgent(BaseAgent):
         if (not checks.get("has_canonical_official")) or (not checks.get("dual_evidence_ok")):
             guidance["use_deep_research"] = True
         return guidance
+
+    # -----------------------------
+    # HdR Audit scoring (Handbuch der Rechtsförmlichkeit)
+    # -----------------------------
+    def _compute_hdr_audit(self, preds_findings: List[Any]) -> Dict[str, Any]:
+        """Compute HdR audit sub-metrics and aggregate score.
+
+        HdR = 0.2*Hierarchy + 0.1*Scope + 0.15*Definitions + 0.15*Citation(full)
+              + 0.1*Verweisung + 0.1*Art19 + 0.1*Clarity + 0.1*Transition
+        """
+        if not preds_findings:
+            return {"hdr_score": 0.0, "hdr_sub": {}, "hdr_mode": SCORING_MODE}
+
+        def _to_dict(x):
+            return x.dict() if hasattr(x, "dict") else (x if isinstance(x, dict) else {})
+
+        num = 0
+        hier_ok = 0
+        scope_hits = 0
+        def_hits = 0
+        full_hits = 0
+        ref_score_sum = 0.0
+        art19_ok_count = 0
+        art19_total = 0
+        clarity_sum = 0.0
+        clarity_count = 0
+        trans_hits = 0
+        trans_total = 0
+
+        for f in preds_findings:
+            d = _to_dict(f)
+            det = d.get("details", {}) or {}
+            num += 1
+            # Hierarchy consistency proxy: hierarchy label present OR applicable_principles present
+            if d.get("hierarchy") or (d.get("collision_data", {}) or {}).get("applicable_principles"):
+                hier_ok += 1
+            # Scope
+            if isinstance(det.get("scope_block"), dict) and det.get("scope_block"):
+                scope_hits += 1
+            # Definitions coverage
+            defs = det.get("definitions") if isinstance(det, dict) else {}
+            if isinstance(defs, dict) and defs:
+                def_hits += 1
+            # Full citation proxy: hdr_flags.full_citation_like or token heuristics in citations
+            flags = det.get("hdr_flags", {}) if isinstance(det, dict) else {}
+            full_like = bool(flags.get("full_citation_like"))
+            if not full_like:
+                cits = (d.get("citations") or []) + (det.get("citations") or [])
+                full_like = any(any(k in str(c) for k in ["GG", "AEUV", "VO (EU)", "Richtlinie", "BGB", "StGB"]) for c in cits)
+            if full_like:
+                full_hits += 1
+            # Reference technique: penalize dynamic rate; score = 1 - rate (clamped)
+            reftech = det.get("reference_technique", {}) if isinstance(det, dict) else {}
+            refs = reftech.get("refs", []) if isinstance(reftech, dict) else []
+            if refs:
+                total_refs = len(refs)
+                dyn_refs = sum(1 for r in refs if isinstance(r, dict) and str(r.get("type", "")).lower()=="dynamic")
+                rate = (dyn_refs / total_refs) if total_refs else 0.0
+                ref_score_sum += max(0.0, min(1.0, 1.0 - float(rate)))
+            else:
+                ref_score_sum += 1.0  # no external refs → treat as neutral/ok
+            # Art. 19 compliance (only when grundrechts_ingriff_map present)
+            grmap = det.get("grundrechts_ingriff_map") if isinstance(det, dict) else None
+            if isinstance(grmap, dict) and grmap:
+                art19_total += 1
+                if bool(det.get("art19_compliance")):
+                    art19_ok_count += 1
+            # Clarity
+            cm = det.get("clarity_metrics") if isinstance(det, dict) else {}
+            if isinstance(cm, dict) and (cm.get("clarity_score") is not None):
+                try:
+                    clarity_sum += float(cm.get("clarity_score") or 0.0)
+                    clarity_count += 1
+                except Exception:
+                    pass
+            # Transition rules
+            tr = det.get("transition_rules") if isinstance(det, dict) else {}
+            if isinstance(tr, dict):
+                trans_total += 1
+                if bool(tr.get("present")) and not bool(tr.get("retroactivity")):
+                    trans_hits += 1
+
+        # Averages
+        n = max(1, num)
+        hierarchy = hier_ok / n
+        scope = scope_hits / n
+        definitions = def_hits / n
+        citation_full = full_hits / n
+        verweisung = ref_score_sum / n
+        art19 = (art19_ok_count / art19_total) if art19_total else 1.0
+        clarity = (clarity_sum / clarity_count) if clarity_count else 0.7
+        transition = (trans_hits / trans_total) if trans_total else 0.7
+
+        hdr_score = (
+            0.20 * hierarchy +
+            0.10 * scope +
+            0.15 * definitions +
+            0.15 * citation_full +
+            0.10 * verweisung +
+            0.10 * art19 +
+            0.10 * clarity +
+            0.10 * transition
+        )
+        return {
+            "hdr_mode": SCORING_MODE,
+            "hdr_score": round(float(hdr_score), 4),
+            "hdr_sub": {
+                "hierarchy_consistency": round(float(hierarchy), 4),
+                "scope_coverage": round(float(scope), 4),
+                "definition_coverage": round(float(definitions), 4),
+                "full_citation_ratio": round(float(citation_full), 4),
+                "reference_technique_score": round(float(verweisung), 4),
+                "art19_compliance": round(float(art19), 4),
+                "clarity_score": round(float(clarity), 4),
+                "transition_coverage": round(float(transition), 4),
+            }
+        }
 
 

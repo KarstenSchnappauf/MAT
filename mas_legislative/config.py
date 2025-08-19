@@ -49,6 +49,18 @@ TOP_K = 12
 CONFIDENCE_LOW = 0.6
 CONFIDENCE_WARN = 0.75
 
+# Scoring / Evaluation modes
+# Supported: "LCGS" (default), "HDR_AUDIT" (Handbuch der Rechtsförmlichkeit Audit)
+SCORING_MODE = os.getenv("SCORING_MODE", "LCGS").upper()
+
+# HDR (Handbuch der Rechtsförmlichkeit) thresholds and toggles
+# These are active when SCORING_MODE == "HDR_AUDIT"
+HDR_FULL_CITATION_TARGET = float(os.getenv("HDR_FULL_CITATION_TARGET", "0.9"))
+HDR_DYNAMIC_REF_MAX = float(os.getenv("HDR_DYNAMIC_REF_MAX", "0.2"))
+HDR_CLARITY_TAU = float(os.getenv("HDR_CLARITY_TAU", "0.6"))
+HDR_SCOPE_REQUIRED = int(os.getenv("HDR_SCOPE_REQUIRED", "1"))
+HDR_ART19_REQUIRED = int(os.getenv("HDR_ART19_REQUIRED", "1"))
+
 # Chunking
 MAX_CHUNK_TOKENS = 800
 CHUNK_OVERLAP = 50
