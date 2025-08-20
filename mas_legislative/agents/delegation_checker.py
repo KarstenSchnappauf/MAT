@@ -151,6 +151,7 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
         self.prompt_standard = ChatPromptTemplate.from_messages([
             ("system", self.system_prompt_standard),
             ("user", (
+                "ISSUE: {issue}\n\n"
                 "DRAFT_CHUNK:\n{chunk}\n\n"
                 "RETRIEVED_CONTEXT:\n{context}\n\n"
                 "SCRATCHPAD_KOLLISIONEN:\n{collision_context}\n\n"
@@ -256,6 +257,7 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
         # 1. Initial delegation analysis
         chain = self.prompt_standard | self.llm | (lambda x: x.content)
         raw = chain.invoke({
+            "issue": (scratchpad.shared_context.get("planning_reasoning") if isinstance(scratchpad.shared_context, dict) else ""),
             "chunk": chunk,
             "context": context,
             "collision_context": collision_context,

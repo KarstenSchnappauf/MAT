@@ -160,6 +160,7 @@ class ExplainerAgent(BaseAgent):
             ]))):
             logger.log_agent_progress("EXPLAINER", "O3-Enhanced features FORCED by Dashboard or NIS2/EU detection")
             md = self.run_with_web_context(findings_json, enable_web_search=True, custom_prompt=custom_prompt)
+            md = self._strip_md_fences(md)
             return self._normalize_report_dates(md + gold_header)
         
         # 🆕 Automatically detect if O3-Enhanced features should be used based on findings
@@ -173,15 +174,18 @@ class ExplainerAgent(BaseAgent):
             if should_enhance or int(os.getenv("REASONING_FORCE", "0")) == 1:
                 logger.log_agent_progress("EXPLAINER", "O3-Enhanced report generation with web context")
                 md = self.run_with_web_context(findings_json, enable_web_search=True, custom_prompt=custom_prompt)
+                md = self._strip_md_fences(md)
                 return self._normalize_report_dates(md + gold_header)
             else:
                 logger.log_agent_progress("EXPLAINER", "Standard report generation")
                 if custom_prompt:
                     md = self.run_with_custom_prompt(findings_json, custom_prompt)
+                    md = self._strip_md_fences(md)
                     return self._normalize_report_dates(md + gold_header)
                 else:
                     chain = self.prompt | self.llm | (lambda x: x.content)
                     md = chain.invoke({"findings": findings_json})
+                    md = self._strip_md_fences(md)
                     return self._normalize_report_dates(md + gold_header)
                 
         except Exception as e:
@@ -189,10 +193,12 @@ class ExplainerAgent(BaseAgent):
             logger.log_agent_progress("EXPLAINER", f"Fallback to standard generation: {str(e)}")
             if custom_prompt:
                 md = self.run_with_custom_prompt(findings_json, custom_prompt)
+                md = self._strip_md_fences(md)
                 return self._normalize_report_dates(md + gold_header)
             else:
                 chain = self.prompt | self.llm | (lambda x: x.content)
                 md = chain.invoke({"findings": findings_json})
+                md = self._strip_md_fences(md)
                 return self._normalize_report_dates(md + gold_header)
 
     def run_with_web_context(self, findings_json: str, enable_web_search: bool = True, 
@@ -367,7 +373,7 @@ class ExplainerAgent(BaseAgent):
                     pass
         except Exception:
             pass
-        return md
+        return self._strip_md_fences(md)
 
     def _append_confidence_breakdown_table(self, findings_json: str, md: str) -> str:
         """Append a compact confidence factor breakdown for validated findings, if available."""
@@ -805,3 +811,22 @@ class ExplainerAgent(BaseAgent):
             f"- Transition Coverage: {trans_rate:.2f}",
         ]
         return md + "\n" + "\n".join(lines)
+
+    def _strip_md_fences(self, text: str) -> str:
+        try:
+            if not isinstance(text, str):
+                return text
+            t = text.strip()
+            # Remove leading fences like ```markdown / ```md / ```
+            if t.startswith("```markdown"):
+                t = t[len("```markdown"):].strip()
+            elif t.startswith("```md"):
+                t = t[len("```md"):].strip()
+            elif t.startswith("```"):
+                t = t[3:].strip()
+            # Remove trailing closing fence
+            if t.endswith("```"):
+                t = t[:-3].strip()
+            return t
+        except Exception:
+            return text

@@ -49,6 +49,24 @@ TOP_K = 12
 CONFIDENCE_LOW = 0.6
 CONFIDENCE_WARN = 0.75
 
+# Optional cross-encoder / BGE reranker for Top-N
+# Enable to apply a lightweight cross-encoder reranking on the Top-N results
+# Tries FlagEmbedding (BAAI/bge-reranker-*) first, falls back to sentence-transformers CrossEncoder
+ENABLE_RERANKER = int(os.getenv("ENABLE_RERANKER", "1"))
+RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-large")
+RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "50"))
+
+# Metadata filters for retrieval (Qdrant payload-based)
+# - LAW_HINT_FILTER: if a law abbreviation is detected in the query (e.g., KSG), enforce parent_law.law_abbreviation == hint for DE collection
+# - CELEX_FILTER: if a CELEX code is detected in the query, enforce match (EU collection)
+# - NEGATIVE_BOILERPLATE: drop results whose content matches common boilerplate/service headers
+# - AS_OF_DATE: yyyy-mm-dd to filter documents by version/adoption date when available
+ENABLE_META_FILTERS = int(os.getenv("ENABLE_META_FILTERS", "1"))
+LAW_HINT_FILTER = int(os.getenv("LAW_HINT_FILTER", "1"))
+CELEX_FILTER = int(os.getenv("CELEX_FILTER", "1"))
+NEGATIVE_BOILERPLATE = int(os.getenv("NEGATIVE_BOILERPLATE", "1"))
+AS_OF_DATE = os.getenv("AS_OF_DATE", "")
+
 # Scoring / Evaluation modes
 # Supported: "LCGS" (default), "HDR_AUDIT" (Handbuch der Rechtsförmlichkeit Audit)
 SCORING_MODE = os.getenv("SCORING_MODE", "LCGS").upper()

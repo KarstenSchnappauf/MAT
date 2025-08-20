@@ -69,122 +69,47 @@ REQUIRED_HIERARCHY_KEYS = {
 
 
 def evidence_tagger(finding: Finding) -> Finding:
-    """
-    Ensure at least one pinpoint citation exists before the finding can be emitted.
-    Populates finding.citations (normalized). Non-destructive to original fields.
-    """
-    candidate_texts: List[str] = [finding.issue]
-    # scan details strings
-    for k, v in (finding.details or {}).items():
-        if isinstance(v, str):
-            candidate_texts.append(v)
-    # scan web research snippets
-    for wr in getattr(finding, "web_research_results", []) or []:
-        if isinstance(wr, dict):
-            candidate_texts.append(wr.get("title", ""))
-            candidate_texts.append(wr.get("content", ""))
-    # scan norm_refs for textual forms (e.g., "Art. 20a GG")
-    try:
-        for nr in getattr(finding, "norm_refs", []) or []:
-            if isinstance(nr, dict):
-                # prefer full citation if present
-                s = nr.get("full_citation") or nr.get("law_name") or ""
-                if not s:
-                    # synthesize from parts
-                    parts = []
-                    if nr.get("article"):
-                        parts.append(f"Art. {nr['article']}")
-                    if nr.get("paragraph"):
-                        parts.append(f"§ {nr['paragraph']}")
-                    if nr.get("code"):
-                        parts.append(str(nr["code"]))
-                    s = " ".join(parts)
-                if s:
-                    candidate_texts.append(str(s))
-            else:
-                # object-like
-                s = getattr(nr, "full_citation", None) or getattr(nr, "law_name", None)
-                if not s:
-                    article = getattr(nr, "article", None)
-                    paragraph = getattr(nr, "paragraph", None)
-                    code = getattr(nr, "code", None)
-                    pieces = []
-                    if article:
-                        pieces.append(f"Art. {article}")
-                    if paragraph:
-                        pieces.append(f"§ {paragraph}")
-                    if code:
-                        pieces.append(str(code))
-                    s = " ".join(pieces)
-                if s:
-                    candidate_texts.append(str(s))
-    except Exception:
-        pass
-    # Prefer Qdrant retrieval metadata pinpoints when available in finding.details
-    try:
-        if isinstance(getattr(finding, "details", None), dict):
-            # Some agents attach retrieval context; scan for pinpoints
-            if "retrieval_diagnostics" in finding.details:
-                pass  # diagnostics only
-            # Look for propagated pinpoint fields
-            if finding.details.get("pinpoint"):
-                candidate_texts.insert(0, str(finding.details.get("pinpoint")))
-            if finding.details.get("anchor"):
-                candidate_texts.insert(0, str(finding.details.get("anchor")))
-    except Exception:
-        pass
-    citations = resolve_and_normalize_citations(candidate_texts)
-    # Harden normalization with Law-Hints and CELEX/Instrument tags where detectable
-    base = normalize_citations_list(citations)
-    hardened: List[str] = []
-    for c in base:
-        s = str(c).strip()
-        # Enforce law hints for statutes
-        if re.search(r"^§\s*\d+", s) and "KSG" not in s and re.search(r"klimaschutzgesetz|ksg", (finding.issue + str(finding.details)).lower()):
-            s = s + " KSG"
-        # EU instruments: annotate VO/RL with year/number if present in context text
-        if re.search(r"\bArt\.", s) and not re.search(r"\bAEUV|TFEU|\(EU\)|VO|Richtlinie", s):
-            ctx = (finding.issue + "\n" + " ".join(candidate_texts)).lower()
-            if "2018/1999" in ctx:
-                s = s + " VO (EU) 2018/1999"
-            elif "2021/1119" in ctx:
-                s = s + " VO (EU) 2021/1119"
-        hardened.append(s)
-    # Enforce pinpoint shape: prefer ECLI/Rn; else Art./§ + Abs./Satz with Law-Hint
-    # If none present, attempt to synthesize from detected anchors
-    anchors = []
-    try:
-        det = finding.details or {}
-        anchors = [str(a) for a in (det.get("anchors") or []) if isinstance(a, (str, int))]
-    except Exception:
-        anchors = []
-    enforced: List[str] = []
-    for s in hardened:
-        # Keep ECLI/Rn as-is
-        if re.search(r"ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+", s) or re.search(r"\bRn\.?\s*\d{1,4}\b", s):
-            enforced.append(s)
-            continue
-        # Ensure Art./§ carry Abs./Satz if plausible from text
-        if re.search(r"^Art\.", s) and not re.search(r"Abs\.", s):
-            m = re.search(r"\(\d+\)", "\n".join(candidate_texts))
-            s = s + (f" Abs. {m.group(0).strip('()')}" if m else "")
-        if re.search(r"^§\s*\d+", s) and not re.search(r"Abs\.", s):
-            m = re.search(r"Abs\.?\s*(\d+)", "\n".join(candidate_texts))
-            s = s + (f" Abs. {m.group(1)}" if m else "")
-        enforced.append(s)
-    if not enforced and anchors:
-        enforced = anchors[:1]
-    finding.citations = enforced or hardened
-    # Mirror citations into details["citations"] for downstream consumers (e.g., LCGS mapper)
-    if finding.details is None:
-        finding.details = {}
-    try:
-        finding.details["citations"] = finding.citations
-    except Exception:
-        # Ensure details acts like a dict even if mutated elsewhere
-        finding.details = dict(finding.details or {})
-        finding.details["citations"] = citations
-    return finding
+	"""
+	Enrich finding with normalized pinpoint citations. Prefers LLM-structured extractions.
+	"""
+	try:
+		candidate_texts: List[str] = []
+		# Prefer structured citations from LLM
+		details = finding.details or {}
+		if isinstance(details, dict):
+			for cs in details.get("citations_structured", []) or []:
+				if isinstance(cs, dict) and cs.get("pinpoint_text"):
+					candidate_texts.append(str(cs.get("pinpoint_text")))
+			# Add anchors from LLM
+			for a in details.get("anchors", []) or []:
+				if isinstance(a, (str, int)):
+					candidate_texts.append(str(a))
+		# Fallback: use raw citations field if present
+		candidate_texts.extend([str(c) for c in (finding.citations or []) if isinstance(c, (str, int))])
+		# Parent-law hinting
+		law_hint = ""
+		try:
+			pl = (details.get("retrieval_diagnostics") or {}).get("parent_law") if isinstance(details, dict) else {}
+			if isinstance(pl, dict) and pl.get("law_abbreviation"):
+				law_hint = str(pl.get("law_abbreviation"))
+		except Exception:
+			pass
+		# Apply law hint to §/Art references when missing
+		if law_hint:
+			augmented: List[str] = []
+			import re
+			for t in candidate_texts:
+				if re.search(r"^(§|Art\.)", t) and law_hint not in t:
+					augmented.append(f"{t} {law_hint}")
+				else:
+					augmented.append(t)
+			candidate_texts = augmented
+		citations = resolve_and_normalize_citations(candidate_texts)
+		base = normalize_citations_list(citations)
+		finding.citations = base[:2] if base else finding.citations
+	except Exception:
+		pass
+	return finding
 
 
 def citation_enricher(finding: Finding) -> Finding:

@@ -114,6 +114,11 @@ class AdvancedCollisionDetector(BaseAgent):
             "- Wenn Belege fehlen oder unsicher: antworte mit einem JSON, das 'details.abstain=true' und 'details.needs_additional_sources=true' enthält.\n"
             "CHECKLISTE (nicht ausgeben): [Pinpoint] [Zitatfenster] [Hard‑Truths‑Abgleich, falls erkennbar] [Hierarchy/Remedy bei Kollision]\n"
         )
+        self.system_prompt_standard += (
+            "\n\nAUSGABESTRUKTUR ERWEITERT (STRICT JSON):\n"
+            "- 'citations_structured': [ {{ 'law_abbreviation?': str, 'instrument?': 'GG|BGB|RL|VO', 'unit': '§|Art.|ECLI|Rn.', 'number?': str, 'absatz?': str, 'satz?': str, 'recital?': str, 'ecli?': str, 'pinpoint_text': str, 'start_offset?': int, 'end_offset?': int, 'source_doc_id?': str }} ]\n"
+            "- 'anchors': ['§13(1)s2', 'Art23(1)']\n"
+        )
         
         self.model_name = AGENT_MODEL
         # Reasoning models (o*) ignore/forbid temperature; pass only when supported
@@ -235,21 +240,39 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
         retrieval_diag: Dict[str, Any] = {}
         effective_context = context or ""
         try:
+            planned_cols = []
+            planned_wts = None
+            try:
+                sc = scratchpad.shared_context or {}
+                planned_cols = sc.get("collections") or []
+                planned_wts = sc.get("collection_weights") or None
+            except Exception:
+                planned_cols = []
+                planned_wts = None
+            cols = planned_cols or [QDRANT_COLLECTION, EU_LAW_COLLECTION]
+            from mas_legislative.utils.text_sanitizer import sanitize_query as _sq
+            from mas_legislative.utils.text_sanitizer import sanitize_text_for_search as _sft
+            clean_query = _sq(chunk)
+            if not clean_query:
+                clean_query = (_sft(chunk) or "")[:300]
+                clean_query = clean_query.strip()
             rs = robust_smart_collection_search(
-                query=chunk,
-                collections=[QDRANT_COLLECTION, EU_LAW_COLLECTION],
+                query=clean_query,
+                collections=cols,
                 top_k=TOP_K,
                 confidence_threshold=self.confidence_threshold,
                 max_retries=1,
                 enable_deep_web=False,
+                collection_weights=planned_wts if isinstance(planned_wts, dict) else None,
             )
             retrieved = rs.get("results", []) or []
             if not retrieved:
                 # Fallback to dual_collection_search
                 retrieved = dual_collection_search(
-                    query=chunk,
-                    collections=[QDRANT_COLLECTION, EU_LAW_COLLECTION],
+                    query=clean_query,
+                    collections=cols,
                     top_k=TOP_K,
+                    collection_weights=planned_wts if isinstance(planned_wts, dict) else None,
                 ) or []
                 retrieval_diag["fallback"] = "dual_collection_search"
 
@@ -271,18 +294,32 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                     # Prepend retrieval context to any incoming context for better grounding
                     effective_context = (joined[:4000] + ("\n\n" + effective_context if effective_context else ""))
 
-            # Propagate pinpoint/anchor from retrieval metadata if present (first high-score doc)
-            try:
-                if retrieved:
-                    m0 = retrieved[0].get("metadata", {}) or {}
-                    if m0.get("pinpoint"):
-                        retrieval_diag["pinpoint"] = m0.get("pinpoint")
-                    if m0.get("anchor"):
-                        retrieval_diag["anchor"] = m0.get("anchor")
-                    if retrieved[0].get("parent_law"):
-                        retrieval_diag["parent_law"] = retrieved[0].get("parent_law")
-            except Exception:
-                pass
+                # Aggregate top-N pinpoints/anchors from retrieval metadata
+                try:
+                    agg_anchors: List[str] = []
+                    for r in retrieved[: max(5, min(TOP_K, 12))]:
+                        m = r.get("metadata", {}) or {}
+                        if m.get("pinpoint"):
+                            agg_anchors.append(str(m.get("pinpoint")))
+                        if m.get("anchor"):
+                            agg_anchors.append(str(m.get("anchor")))
+                    if agg_anchors:
+                        retrieval_diag["anchors"] = list(dict.fromkeys([a for a in agg_anchors if a]))
+                except Exception:
+                    pass
+
+                # Propagate pinpoint/anchor from retrieval metadata if present (first high-score doc)
+                try:
+                    if retrieved:
+                        m0 = retrieved[0].get("metadata", {}) or {}
+                        if m0.get("pinpoint"):
+                            retrieval_diag["pinpoint"] = m0.get("pinpoint")
+                        if m0.get("anchor"):
+                            retrieval_diag["anchor"] = m0.get("anchor")
+                        if retrieved[0].get("parent_law"):
+                            retrieval_diag["parent_law"] = retrieved[0].get("parent_law")
+                except Exception:
+                    pass
 
             retrieval_diag.update({
                 "collections_used": [QDRANT_COLLECTION, EU_LAW_COLLECTION],
@@ -325,6 +362,15 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             
             # 7. Create enhanced finding
             finding = self._create_enhanced_finding(parsed_data, web_research_results, detailed_reasoning, enhanced_citations)
+            # Populate structured citations/anchors into details if present
+            try:
+                if isinstance(finding.details, dict):
+                    if parsed_data.get("citations_structured"):
+                        finding.details["citations_structured"] = parsed_data.get("citations_structured")
+                    if parsed_data.get("anchors"):
+                        finding.details["anchors"] = parsed_data.get("anchors")
+            except Exception:
+                pass
             # Populate justification_spans (HdR): map conflicting_passages to sides via simple heuristics
             try:
                 spans = []
@@ -364,6 +410,18 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             # Attach retrieval diagnostics for transparency
             try:
                 finding.details.setdefault("retrieval_diagnostics", retrieval_diag)
+                # Merge aggregated anchors from retrieval into details.anchors
+                agg = retrieval_diag.get("anchors") if isinstance(retrieval_diag, dict) else None
+                if agg:
+                    existing = finding.details.get("anchors") if isinstance(finding.details, dict) else []
+                    merged = []
+                    seen = set()
+                    for a in (list(existing or []) + list(agg or [])):
+                        s = str(a)
+                        if s and s not in seen:
+                            seen.add(s)
+                            merged.append(s)
+                    finding.details["anchors"] = merged
             except Exception:
                 pass
             return finding

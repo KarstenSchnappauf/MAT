@@ -150,7 +150,10 @@ class Finding(BaseModel):
     explanation: Optional[str] = None
     # Link citations to retrieval evidence via doc ids for validation
     citation_doc_ids: List[str] = []
-    # \ud83c\udf0c Minimal-invasive schema extensions for reflective abstention & triads
+    # 🌟 New: LLM-structured citations and anchors for regex-free detection
+    citations_structured: List[Dict[str, Any]] = []
+    anchors: List[str] = []
+    # 🌌 Minimal-invasive schema extensions for reflective abstention & triads
     stance: Optional[str] = None  # 'pro' | 'con' | 'rebuttal'
     argument_triad_id: Optional[str] = None
     manipulation_score: Optional[float] = None  # 0..1

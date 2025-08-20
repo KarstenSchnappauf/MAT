@@ -331,6 +331,14 @@ class TavilyLegalSearch:
             anchors = []
             if isinstance(details.get("anchors"), list):
                 anchors.extend([str(a) for a in details.get("anchors") if isinstance(a, (str, int))])
+            # Try to get law hint from parent_law
+            law_hint = ""
+            try:
+                pl = (details.get("retrieval_diagnostics") or {}).get("parent_law") if isinstance(details, dict) else {}
+                if isinstance(pl, dict):
+                    law_hint = pl.get("law_abbreviation") or pl.get("law_title") or ""
+            except Exception:
+                law_hint = ""
             # anchors from citations
             for c in finding.get("citations", []) or []:
                 cl = str(c)
@@ -338,22 +346,16 @@ class TavilyLegalSearch:
                     anchors.append(cl)
             # Normalize and build anchor queries
             for a in anchors[:max(1, max_queries//2)]:
-                # Build specific phrases to hit court commentary/jurisprudence
-                if re.search(r"\bRn\.?\s*(\d+)", a, flags=re.IGNORECASE):
-                    _add(f"{a} BVerfG Rn.")
-                elif "Art" in a or "art" in a.lower():
-                    _add(f"{a} Auslegung Anwendung")
-                elif "§" in a:
-                    # try to attach likely law token if present in refs
-                    law_hint = ""
-                    for ref in (finding.get("norm_refs") or [])[:2]:
-                        if isinstance(ref, str) and len(ref) < 50:
-                            law_hint = ref
-                            break
-                    if law_hint:
-                        _add(f"{a} {law_hint} Kommentar")
-                    else:
-                        _add(f"{a} Kommentar Auslegung")
+                # Attach law hint to bare paragraph/article
+                a_q = a
+                if law_hint and not re.search(r"\b(BGB|GG|KSG|AEUV|TFEU|VO|RL)\b|\(EU\)", a_q, flags=re.IGNORECASE):
+                    a_q = f"{a} {law_hint}"
+                if re.search(r"\bRn\.?\s*(\d+)", a_q, flags=re.IGNORECASE):
+                    _add(f"{a_q} BVerfG Rn.")
+                elif "Art" in a_q or "art" in a_q.lower():
+                    _add(f"{a_q} Auslegung Anwendung")
+                elif "§" in a_q:
+                    _add(f"{a_q} Kommentar Auslegung")
 
         # Add targeted norm reference queries
         norm_references = set()

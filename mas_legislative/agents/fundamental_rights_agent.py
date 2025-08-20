@@ -57,7 +57,7 @@ class FundamentalRightsAgent(BaseAgent):
         self.primary_prompt = ChatPromptTemplate.from_messages([
             ("system", self.system_prompt),
             ("user", (
-                "DRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}\n\n"
+                "ISSUE: {issue}\n\nDRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}\n\n"
                 "Pflicht: Füge präzise Pinpoint-Zitate (Art./§ + Abs./Satz bzw. ECLI+Rn.) in 'citations' hinzu.\n"
             )),
         ])
@@ -90,7 +90,11 @@ class FundamentalRightsAgent(BaseAgent):
         ctx = "\n\n".join([r.get("content", "") for r in rs.get("results", [])][:12])[:4000]
 
         chain = self.primary_prompt | self.llm | (lambda x: x.content)
-        raw = chain.invoke({"chunk": chunk, "context": (ctx or context or "")})
+        raw = chain.invoke({
+            "issue": (scratchpad.shared_context.get("planning_reasoning") if isinstance(scratchpad.shared_context, dict) else ""),
+            "chunk": chunk,
+            "context": (ctx or context or "")
+        })
 
         try:
             data = json.loads(self._clean_json(raw))

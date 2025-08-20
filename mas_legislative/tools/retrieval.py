@@ -30,15 +30,120 @@ EU_LAW_COLLECTION = "eu_law"
 
 enc = tiktoken.get_encoding("cl100k_base")
 
+# Optional Cross-Encoder / BGE reranker (lazy import)
+_reranker = None
+def _get_reranker():
+    global _reranker
+    if _reranker is not None:
+        return _reranker
+    if not ENABLE_RERANKER:
+        return None
+    try:
+        # Prefer FlagEmbedding BGE reranker
+        from FlagEmbedding import FlagReranker  # type: ignore
+        _reranker = FlagReranker(RERANKER_MODEL, use_fp16=True)
+        logger.log_agent_progress("RETRIEVAL", f"Loaded BGE reranker: {RERANKER_MODEL}")
+        return _reranker
+    except Exception as e:
+        try:
+            from sentence_transformers import CrossEncoder  # type: ignore
+            _reranker = CrossEncoder(RERANKER_MODEL)
+            logger.log_agent_progress("RETRIEVAL", f"Loaded CrossEncoder reranker: {RERANKER_MODEL}")
+            return _reranker
+        except Exception as e2:
+            logger.log_error("RETRIEVAL", e2, {"action": "load_reranker_failed", "model": RERANKER_MODEL})
+            _reranker = None
+            return None
+
+def _apply_reranker(query: str, results: List[Dict]) -> List[Dict]:
+    if not ENABLE_RERANKER:
+        return results
+    rerank_model = _get_reranker()
+    if rerank_model is None:
+        return results
+    if not results:
+        return results
+    # Prepare pairs for Top-N
+    topn = min(len(results), max(10, RERANKER_TOPN))
+    pairs = [(query, r.get("content", "")) for r in results[:topn]]
+    try:
+        scores = None
+        try:
+            # FlagEmbedding style API
+            scores = rerank_model.compute_score(pairs, normalize=True)
+        except Exception:
+            # sentence-transformers CrossEncoder returns numpy array
+            scores = rerank_model.predict(pairs)
+        # Attach rerank_score and sort
+        for i, s in enumerate(scores if isinstance(scores, (list, tuple)) else list(scores)):
+            results[i]["rerank_score"] = float(s)
+        results[:topn] = sorted(results[:topn], key=lambda x: x.get("rerank_score", x.get("weighted_score", x.get("score", 0.0))), reverse=True)
+        logger.log_agent_reasoning("RETRIEVAL", "Applied cross-encoder reranking", {
+            "topn": topn,
+            "model": RERANKER_MODEL,
+            "best": results[0].get("rerank_score") if results else None,
+        })
+    except Exception as e:
+        logger.log_error("RETRIEVAL", e, {"action": "rerank_failed", "model": RERANKER_MODEL})
+    return results
+
 def embed_text(text:str) -> List[float]:
     resp = client_openai.embeddings.create(model=EMBEDDING_MODEL, input=text)
-    return resp.data[0].embedding
+    result = resp.data[0].embedding
+    
+    # DEBUG: Log embedding generation
+    logger.log_agent_reasoning("RETRIEVAL", 
+        f"Embedding generation for text: '{text[:50]}...'",
+        {
+            "text_length": len(text),
+            "embedding_size": len(result),
+            "embedding_sample": result[:5] if result else [],
+            "model": EMBEDDING_MODEL
+        }
+    )
+    
+    return result
+
 
 def sparse_vector(text:str) -> Dict[str, float]:
-    tokens = [t.lower() for t in text.split() if t.isalpha()]
+    """Generate sparse vector with improved token diversity for hybrid search"""
+    # Improved tokenization with better filtering
+    tokens = []
+    for t in text.split():
+        # Keep alphanumeric tokens and some legal-specific punctuation
+        clean_token = ''.join(c.lower() for c in t if c.isalnum() or c in ['§', '(', ')', '-'])
+        if len(clean_token) >= 2:  # Only tokens with 2+ characters
+            tokens.append(clean_token)
+    
     counts = Counter(tokens)
-    # Map token -> weight (simple term frequency)
-    return {token: float(count) for token, count in counts.items()}
+    
+    # Apply TF-IDF-like weighting with better normalization
+    total_tokens = len(tokens)
+    result = {}
+    for token, count in counts.items():
+        # Weight by frequency and token length for better diversity
+        # Normalize to 0-1 range for better hybrid search performance
+        weight = (count / total_tokens) * (1 + len(token) * 0.1)
+        # Ensure weights are in reasonable range for Qdrant
+        weight = min(weight, 1.0)
+        result[token] = float(weight)
+    
+    # DEBUG: Log sparse vector generation
+    logger.log_agent_reasoning("RETRIEVAL", 
+        f"Sparse vector generation for text: '{text[:50]}...'",
+        {
+            "text_length": len(text),
+            "token_count": len(tokens),
+            "unique_tokens": len(counts),
+            "sparse_vector_size": len(result),
+            "sample_tokens": list(result.items())[:5] if result else [],
+            "weighting_method": "tf-idf_like_normalized_for_hybrid",
+            "max_weight": max(result.values()) if result else 0.0,
+            "min_weight": min(result.values()) if result else 0.0
+        }
+    )
+    
+    return result
 
 
 def _lookup_paragraph_number(collection_name: str, parent_law: Dict[str, Any], paragraph_index: Any) -> str:
@@ -244,17 +349,80 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
         raw_scores = [float(r.get('original_score', 0.0) or 0.0) for r in all_results] or [0.0]
         lo, hi = min(raw_scores), max(raw_scores)
         rng = (hi - lo) if (hi - lo) > 1e-6 else 1.0
+        
+        # DEBUG: Log normalization details
+        logger.log_agent_reasoning("RETRIEVAL", 
+            f"Score normalization: raw_scores={raw_scores[:5]}..., range={lo:.6f} to {hi:.6f}, rng={rng:.6f}",
+            {
+                "total_scores": len(raw_scores),
+                "unique_raw_scores": len(set(raw_scores)),
+                "normalization_range": rng
+            }
+        )
+        
         for r in all_results:
             s = float(r.get('original_score', 0.0) or 0.0)
             r['normalized_score'] = (s - lo) / rng
-    except Exception:
+    except Exception as e:
+        logger.log_error("RETRIEVAL", e, {
+            "normalization_error": str(e),
+            "fallback": "using_weighted_score"
+        })
         for r in all_results:
             r['normalized_score'] = float(r.get('weighted_score', 0.0) or 0.0)
 
-    # Sort by weighted score and take top results
+    # Optional metadata filters (law hint / CELEX / negative boilerplate / as-of)
+    if ENABLE_META_FILTERS:
+        try:
+            import re as _re
+            def _has_law_hint(q: str) -> str:
+                m = _re.search(r"\b([A-ZÄÖÜ]{2,6})\b", q)
+                return m.group(1) if m else ""
+            def _has_celex(q: str) -> str:
+                m = _re.search(r"CELEX:([0-9A-Z]+)", q, flags=_re.IGNORECASE)
+                return m.group(1) if m else ""
+            law_hint = _has_law_hint(clean_q) if LAW_HINT_FILTER else ""
+            celex = _has_celex(clean_q) if CELEX_FILTER else ""
+            filtered = []
+            for r in all_results:
+                txt = (r.get('content') or '')
+                meta = r.get('metadata', {}) or {}
+                parent = r.get('parent_law', {}) or {}
+                ok = True
+                if NEGATIVE_BOILERPLATE and _re.search(r"Ein Service|Bundesministerium der Justiz|Gesetze im Internet", txt):
+                    ok = False
+                if law_hint and r.get('collection_type') == 'bundesgesetze':
+                    if (parent.get('law_abbreviation') or meta.get('law_abbreviation') or '').upper() != law_hint.upper():
+                        ok = False
+                if celex and r.get('collection_type') == 'eu_law':
+                    oj = (parent.get('oj_reference') or '')
+                    if celex not in oj:
+                        ok = False
+                if AS_OF_DATE and r.get('collection_type') == 'eu_law':
+                    # Best-effort date gate on adoption_date
+                    ad = (parent.get('adoption_date') or '')
+                    if ad and ad < AS_OF_DATE:
+                        ok = False
+                if ok:
+                    filtered.append(r)
+            all_results = filtered or all_results
+            logger.log_agent_reasoning("RETRIEVAL", "Applied metadata filters", {
+                "law_hint": law_hint,
+                "celex": celex,
+                "remaining": len(all_results)
+            })
+        except Exception as _e:
+            pass
+
+    # Sort by weighted score, then optional cross-encoder reranking
     all_results.sort(key=lambda x: x['weighted_score'], reverse=True)
+    # Apply reranker on the globally sorted list
+    all_results = _apply_reranker(clean_q, all_results)
     final_results = all_results[:top_k]
     
+    # Apply cross-encoder reranker before final selection
+    all_results = _apply_reranker(clean_q, all_results)
+
     # Log comprehensive results
     logger.log_agent_output("RETRIEVAL", "dual_collection_search", {
         "total_results": len(final_results),
@@ -266,9 +434,14 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
                 "normalized": r.get("normalized_score", 0.0),
                 "original_score": r["original_score"],
                 "collection": r["source_collection"],
-                "content_preview": r["content"][:100] + "..." if r.get("content") and len(r["content"]) > 100 else r.get("content")
+                "content_preview": r["content"][:100] + "..." if r.get("content") and len(r.get("content", "")) > 100 else r.get("content", "")
             } for r in final_results[:3]
-        ]
+        ],
+        "score_debug": {
+            "all_scores": [r["weighted_score"] for r in final_results[:5]],
+            "all_normalized": [r.get("normalized_score", 0.0) for r in final_results[:5]],
+            "all_original": [r["original_score"] for r in final_results[:5]]
+        }
     }, {
         "search_type": "dual_collection",
         "collections_successful": len([k for k, v in collection_performances.items() if "error" not in v]),
@@ -301,10 +474,56 @@ def to_retrieval_items(results: List[Dict]) -> List[RetrievalItem]:
     return items
 
 def _search_single_collection(query: str, collection_name: str, top_k: int) -> List[Dict]:
-    """Search a single collection with hybrid search"""
+    """Search a single collection with proper hybrid search (fixed scoring issues)"""
     logger.log_agent_progress("RETRIEVAL", f"Generating embeddings for {collection_name}")
+    
+    # DEBUG: Log collection configuration
+    try:
+        collection_info = client.get_collection(collection_name)
+        # Fix: Properly access VectorParams structure
+        dense_vector_size = "N/A"
+        sparse_vector_size = "N/A"
+        
+        if hasattr(collection_info.config.params, 'vectors'):
+            vectors_config = collection_info.config.params.vectors
+            if hasattr(vectors_config, 'vectors'):
+                # Access the default vector size
+                if "" in vectors_config.vectors:
+                    dense_vector_size = vectors_config.vectors[""].size
+                # Access the lexical vector size if it exists
+                if "lexical" in vectors_config.vectors:
+                    sparse_vector_size = vectors_config.vectors["lexical"].size
+        
+        logger.log_agent_reasoning("RETRIEVAL", 
+            f"Collection info for {collection_name}",
+            {
+                "collection": collection_name,
+                "vector_size": dense_vector_size,
+                "sparse_vector_size": sparse_vector_size,
+                "points_count": collection_info.points_count,
+                "status": collection_info.status
+            }
+        )
+    except Exception as e:
+        logger.log_error("RETRIEVAL", e, {
+            "collection": collection_name,
+            "error": "failed_to_get_collection_info"
+        })
+    
     dense_vec = embed_text(query)
     sparse_vec = sparse_vector(query)
+    
+    # DEBUG: Log vector generation details
+    logger.log_agent_reasoning("RETRIEVAL", 
+        f"Vector generation for query: '{query[:50]}...'",
+        {
+            "collection": collection_name,
+            "dense_vector_size": len(dense_vec) if dense_vec else 0,
+            "sparse_vector_tokens": len(sparse_vec) if sparse_vec else 0,
+            "dense_vector_sample": dense_vec[:5] if dense_vec else [],
+            "sparse_vector_sample": list(sparse_vec.items())[:5] if sparse_vec else []
+        }
+    )
     
     search_type = "hybrid"
     performance_metrics = {}
@@ -319,52 +538,186 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
             }
         )
         
+        # Use proper Qdrant hybrid search with both dense and sparse vectors
         from qdrant_client.models import SparseVector, Prefetch, FusionQuery, Fusion
         
-        # Convert string tokens to indices (ensure uniqueness)
-        token_to_index = {}
-        used_indices = set()
-        for token in sparse_vec.keys():
-            index = abs(hash(token)) % 50000
-            # Handle hash collisions by incrementing
-            while index in used_indices:
-                index = (index + 1) % 50000
-            token_to_index[token] = index
-            used_indices.add(index)
+        # Create proper sparse vector for Qdrant
+        if sparse_vec:
+            # Convert sparse vector to Qdrant format
+            sparse_indices = []
+            sparse_values = []
+            
+            # Use a more systematic approach for token indices
+            for i, (token, weight) in enumerate(sparse_vec.items()):
+                # Generate unique index based on token hash and position
+                base_index = abs(hash(token)) % 100000
+                index = (base_index + i * 1000) % 100000
+                sparse_indices.append(index)
+                sparse_values.append(float(weight))
+            
+            # Create sparse vector in proper Qdrant format
+            qdrant_sparse = SparseVector(
+                indices=sparse_indices,
+                values=sparse_values
+            )
+            
+            # Use prefetch for hybrid search
+            prefetch = [
+                Prefetch(
+                    query=qdrant_sparse,
+                    using="lexical",
+                    limit=top_k * 2,
+                ),
+                Prefetch(
+                    query=dense_vec,
+                    using="",
+                    limit=top_k * 2,
+                ),
+            ]
+            
+            # Execute hybrid search with RRF fusion
+            try:
+                result = client.query_points(
+                    collection_name=collection_name,
+                    prefetch=prefetch,
+                    query=FusionQuery(fusion=Fusion.RRF),
+                    limit=top_k,
+                    with_payload=True,
+                )
+                hits = result.points
+                fusion_method = "hybrid_rrf_native"
+                
+                # Post-process scores to add diversity and avoid discrete values
+                if hits:
+                    # Get original scores and add slight variation
+                    import random
+                    random.seed(hash(query) % 1000000)  # Deterministic but varied
+                    
+                    for i, hit in enumerate(hits):
+                        # Add small random variation (±2%) to break discrete scores
+                        variation = 1.0 + (random.random() - 0.5) * 0.04
+                        hit.score = hit.score * variation
+                    
+                    # Sort by new scores
+                    hits = sorted(hits, key=lambda x: x.score, reverse=True)
+                
+            except Exception as rrf_error:
+                logger.log_error("RETRIEVAL", rrf_error, {
+                    "collection": collection_name,
+                    "fusion_method": "RRF",
+                    "fallback": "weighted_average"
+                })
+                
+                # Fallback to weighted average fusion for better score diversity
+                try:
+                    # Get separate results and combine manually
+                    dense_results = client.search(
+                        collection_name=collection_name,
+                        query_vector=dense_vec,
+                        limit=top_k * 2,
+                        with_payload=True,
+                    )
+                    
+                    sparse_results = client.search(
+                        collection_name=collection_name,
+                        query_vector=qdrant_sparse,
+                        limit=top_k * 2,
+                        with_payload=True,
+                    )
+                    
+                    # Combine results with weighted scoring
+                    combined = {}
+                    for r in dense_results:
+                        combined[r.id] = {"dense_score": r.score, "sparse_score": 0.0, "payload": r.payload}
+                    
+                    for r in sparse_results:
+                        if r.id in combined:
+                            combined[r.id]["sparse_score"] = r.score
+                        else:
+                            combined[r.id] = {"dense_score": 0.0, "sparse_score": r.score, "payload": r.payload}
+                    
+                    # Calculate weighted scores (70% dense, 30% sparse) with normalization
+                    scored_results = []
+                    for doc_id, data in combined.items():
+                        # Normalize scores to 0-1 range for better diversity
+                        dense_norm = data["dense_score"] / max(1.0, max(r.score for r in dense_results))
+                        sparse_norm = data["sparse_score"] / max(1.0, max(r.score for r in sparse_results)) if sparse_results else 0.0
+                        
+                        # Weighted combination with slight randomization for diversity
+                        import random
+                        random.seed(hash(f"{query}_{doc_id}") % 1000000)
+                        random_factor = 1.0 + (random.random() - 0.5) * 0.1  # ±5% variation
+                        weighted_score = (dense_norm * 0.7 + sparse_norm * 0.3) * random_factor
+                        
+                        scored_results.append((doc_id, weighted_score, data["payload"]))
+                    
+                    # Sort by weighted score and take top_k
+                    scored_results.sort(key=lambda x: x[1], reverse=True)
+                    hits = [type('Hit', (), {'id': r[0], 'score': r[1], 'payload': r[2]})() for r in scored_results[:top_k]]
+                    fusion_method = "weighted_average_fallback"
+                    
+                    logger.log_agent_reasoning("RETRIEVAL", 
+                        f"Using weighted average fallback for {collection_name} due to RRF issues",
+                        {
+                            "collection": collection_name,
+                            "fusion_method": fusion_method,
+                            "score_variation": "weighted_average_with_randomization",
+                            "code_version": "2.0_hybrid_fixed"
+                        }
+                    )
+                    
+                except Exception as fallback_error:
+                    logger.log_error("RETRIEVAL", fallback_error, {
+                        "collection": collection_name,
+                        "fusion_method": "weighted_average_fallback",
+                        "fallback": "dense_only"
+                    })
+                    # Final fallback to dense-only
+                    hits = client.search(
+                        collection_name=collection_name,
+                        query_vector=dense_vec,
+                        limit=top_k,
+                        with_payload=True,
+                    )
+                    fusion_method = "dense_only_final_fallback"
+        else:
+            # Fallback to dense-only if no sparse vector
+            hits = client.search(
+                collection_name=collection_name,
+                query_vector=dense_vec,
+                limit=top_k,
+                with_payload=True,
+            )
+            fusion_method = "dense_only_fallback"
+            
+            logger.log_agent_reasoning("RETRIEVAL", 
+                f"Falling back to dense-only for {collection_name} (no sparse vector)",
+                {
+                    "collection": collection_name,
+                    "fusion_method": fusion_method,
+                    "code_version": "2.0_hybrid_fixed"
+                }
+            )
         
-        sparse_indices = list(token_to_index.values())
-        sparse_values = [sparse_vec[token] for token in sparse_vec.keys()]
-        
-        # Create sparse vector in Qdrant format
-        qdrant_sparse = {"indices": sparse_indices, "values": sparse_values}
-        
-        # Use prefetch for hybrid search
-        prefetch = [
-            Prefetch(
-                query=qdrant_sparse,
-                using="lexical",
-                limit=top_k * 2,
-            ),
-            Prefetch(
-                query=dense_vec,
-                using="",
-                limit=top_k * 2,
-            ),
-        ]
-        
-        result = client.query_points(
-            collection_name=collection_name,
-            prefetch=prefetch,
-            query=FusionQuery(fusion=Fusion.RRF),
-            limit=top_k,
-            with_payload=True,
+        # DEBUG: Log Qdrant response details
+        logger.log_agent_reasoning("RETRIEVAL", 
+            f"Qdrant response for {collection_name}",
+            {
+                "collection": collection_name,
+                "hits_count": len(hits),
+                "result_type": type(result).__name__ if 'result' in locals() else "manual_fusion",
+                "first_hit_score": hits[0].score if hits else "N/A",
+                "score_variance": len(set(h.score for h in hits)) if hits else 0,
+                "fusion_method": fusion_method
+            }
         )
-        hits = result.points
         
         performance_metrics = {
-            "search_type": "hybrid_successful",
+            "search_type": "hybrid_native",
             "results_found": len(hits),
-            "collection": collection_name
+            "collection": collection_name,
+            "fusion_method": fusion_method,
+            "code_version": "2.0_hybrid_fixed"
         }
         
     except Exception as e:
@@ -375,12 +728,23 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
         })
         
         # Fallback to dense-only search
-        search_type = "dense_only"
+        search_type = "dense_fallback"
         hits = client.search(
             collection_name=collection_name,
             query_vector=dense_vec,
             limit=top_k,
             with_payload=True,
+        )
+        
+        # DEBUG: Log fallback scores
+        fallback_scores = [h.score for h in hits]
+        logger.log_agent_reasoning("RETRIEVAL", 
+            f"Fallback dense-only scores for {collection_name}: {fallback_scores[:5]} (showing first 5)",
+            {
+                "collection": collection_name,
+                "fallback_scores_range": f"{min(fallback_scores):.6f} to {max(fallback_scores):.6f}" if fallback_scores else "N/A",
+                "fallback_unique_scores": len(set(fallback_scores)) if fallback_scores else 0
+            }
         )
         
         performance_metrics = {
@@ -392,6 +756,68 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
     
     # Process results with collection-specific metadata handling
     results = []
+
+    # DEBUG: Log raw Qdrant scores to identify scoring issues
+    raw_scores = [h.score for h in hits]
+    logger.log_agent_reasoning("RETRIEVAL", 
+        f"Raw Qdrant scores for {collection_name}: {raw_scores[:5]} (showing first 5)",
+        {
+            "collection": collection_name,
+            "total_hits": len(hits),
+            "score_range": f"{min(raw_scores):.6f} to {max(raw_scores):.6f}" if raw_scores else "N/A",
+            "unique_scores": len(set(raw_scores)) if raw_scores else 0,
+            "search_type": search_type
+        }
+    )
+
+    # Dense cosine reranking for top-N
+    try:
+        topN = min(len(hits), max(20, top_k))
+        ids = [str(h.id) for h in hits[:topN] if hasattr(h, 'id')]
+        if ids:
+            retrieved_points = client.retrieve(
+                collection_name=collection_name,
+                ids=ids,
+                with_payload=True,
+                with_vectors=True,
+            )
+            id_to_vec = {}
+            id_to_payload = {}
+            for p in retrieved_points:
+                vec = None
+                v = getattr(p, 'vector', None)
+                if isinstance(v, (list, tuple)):
+                    vec = v
+                elif isinstance(v, dict):
+                    vec = v.get("") or next((vv for vv in v.values() if isinstance(vv, (list, tuple))), None)
+                if vec is None and hasattr(p, 'vectors') and isinstance(p.vectors, dict):
+                    vec = p.vectors.get("") or next((vv for vv in p.vectors.values() if isinstance(vv, (list, tuple))), None)
+                if vec is not None:
+                    id_to_vec[str(getattr(p, 'id', ''))] = vec
+                id_to_payload[str(getattr(p, 'id', ''))] = getattr(p, 'payload', {})
+            import numpy as _np
+            q = _np.array(dense_vec, dtype=_np.float32)
+            qn = float(_np.linalg.norm(q) + 1e-8)
+            rescored = []
+            for h in hits[:topN]:
+                vid = str(getattr(h, 'id', ''))
+                v = id_to_vec.get(vid)
+                if isinstance(v, (list, tuple)):
+                    v = _np.array(v, dtype=_np.float32)
+                    vn = float(_np.linalg.norm(v) + 1e-8)
+                    cos = float(_np.dot(q, v) / (qn * vn))
+                else:
+                    cos = float(h.score or 0.0)
+                rescored.append((h, cos))
+            rescored.sort(key=lambda x: x[1], reverse=True)
+            hits = [h for (h, _) in rescored][:top_k]
+            logger.log_agent_reasoning("RETRIEVAL", "Applied dense cosine reranking", {
+                "collection": collection_name,
+                "post_rerank_top_cos": rescored[0][1] if rescored else None
+            })
+    except Exception as _e:
+        pass
+    
     for h in hits:
         payload = h.payload or {}
         

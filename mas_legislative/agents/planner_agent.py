@@ -182,18 +182,18 @@ class AdvancedPlannerAgent(BaseAgent):
                 if any(m in txt_prompt for m in deny_eu_markers):
                     collections = [c for c in (collections or []) if c != "eu_law"] or ["bundesgesetze"]
                 else:
-                    # Default behavior: include EU only if explicit markers in prompt OR preview
+                    # Include EU only if explicit markers in prompt OR preview
                     txt = f"{custom_prompt} {document_preview or ''}".lower()
-                    eu_markers = ["eu ", "verordnung (eu)", "richtlinie (eu)", "eur-lex", "celex", "aeuv", "tfeu"]
-                    if not any(m in txt for m in eu_markers):
+                    eu_markers = ["richtlinie (eu)", "verordnung (eu)", "eur-lex", "celex", "aeuv", "tfeu", "eugh", "union law", "directive ", "regulation (eu)"]
+                    if any(m in txt for m in eu_markers):
+                        if "eu_law" not in collections:
+                            collections.append("eu_law")
+                    else:
                         collections = [c for c in collections if c != "eu_law"] or ["bundesgesetze"]
             if not collections:
                 collections = ["bundesgesetze"]
-            # If both present unintentionally, keep; otherwise don't upcast to EU unless detected
-            
             # Determine research mode based on complexity
             research_mode = "deep" if complexity in ["high", "critical"] else "standard"
-            
             # 🆕 O3-Enhanced planning with reasoning traces
             planning_input = self._create_enhanced_planning_input(task, collections, custom_prompt, complexity)
             
@@ -237,7 +237,7 @@ class AdvancedPlannerAgent(BaseAgent):
                 # Deterministic weights: eu_law 0.6, bundesgesetze 0.4 when both present
                 def _pin_weights(cols: List[str]) -> Dict[str, float]:
                     if set(cols) == set(["bundesgesetze", "eu_law"]) or ("bundesgesetze" in cols and "eu_law" in cols):
-                        return {"eu_law": 0.6, "bundesgesetze": 0.4}
+                        return {"eu_law": 0.7, "bundesgesetze": 0.3}
                     # fallback: equal weights
                     base = 1.0/len(cols) if cols else 1.0
                     return {c: base for c in cols}

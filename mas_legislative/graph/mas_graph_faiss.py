@@ -1069,6 +1069,35 @@ def build_faiss_graph():
         # only route to known agents; otherwise finish
         return nxt if nxt in CANONICAL_AGENT_KEYS else "report"
 
+    def _verify_structured_offsets(d: Dict[str, Any], retrieval_map: Dict[str, str]) -> None:
+        try:
+            det = d.get('details') or {}
+            structs = det.get('citations_structured') or []
+            if not isinstance(structs, list):
+                return
+            passed_any = False
+            for cs in structs[:4]:
+                if not isinstance(cs, dict):
+                    continue
+                doc_id = str(cs.get('source_doc_id') or '')
+                if not doc_id or doc_id not in retrieval_map:
+                    continue
+                txt = retrieval_map[doc_id]
+                so = cs.get('start_offset')
+                eo = cs.get('end_offset')
+                pin = cs.get('pinpoint_text')
+                if isinstance(so, int) and isinstance(eo, int) and isinstance(pin, str):
+                    if 0 <= so <= eo <= len(txt):
+                        span = txt[so:eo]
+                        if pin.strip() and span and pin.strip() in span:
+                            passed_any = True
+                            break
+            det.setdefault('evidence_validation', {})
+            det['evidence_validation']['passed'] = bool(passed_any)
+            d['details'] = det
+        except Exception:
+            pass
+
     def validate_findings(state):
         """Phase-1 gates (Evidence + Hierarchy) as a dedicated node.
         Produces validated_findings and blocked_findings irrespective of reporting.
@@ -1144,16 +1173,15 @@ def build_faiss_graph():
             legal_sections = []
         # Collect retrieval doc_ids seen for this step (if any) to populate citation_doc_ids
         retrieval_doc_ids: List[str] = []
+        # Build retrieval content map for offset verification
+        retrieval_map: Dict[str, str] = {}
         try:
             for r in state.get("audit_retrieval", []) or []:
-                if isinstance(r, dict):
-                    did = str(r.get("doc_id", ""))
-                else:
-                    did = str(getattr(r, "doc_id", ""))
-                if did:
-                    retrieval_doc_ids.append(did)
+                if isinstance(r, dict) and r.get('id') and r.get('content'):
+                    retrieval_map[str(r.get('id'))] = str(r.get('content'))
         except Exception:
-            retrieval_doc_ids = []
+            retrieval_map = {}
+        
         for f in validated_findings:
             if hasattr(f, 'dict'):
                 d = f.dict()
@@ -1245,6 +1273,7 @@ def build_faiss_graph():
             except Exception:
                 pass
 
+            _verify_structured_offsets(d, retrieval_map)
             enriched.append(d)
 
         # Domain Hard‑Truths Gate (pluggable providers; currently includes NIS2)

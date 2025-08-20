@@ -81,8 +81,30 @@ def sanitize_text_for_search(text: str) -> str:
 
 def sanitize_query(query: str, max_len: int = 800) -> str:
     q = sanitize_text_for_search(query or "")
-    # light cleanup for queries
-    q = q.replace("\n", " ").strip()
+    # remove common BMJ/BMJ-Portal headers/footers
+    try:
+        import re
+        # Drop lines starting with known boilerplate tokens
+        q = re.sub(r"(?:^|\n)(?:Ein Service\b.*|Bundesministerium der Justiz.*|Gesetze im Internet.*|www\.gesetze-im-internet\.de.*)(?:\n|$)", " ", q, flags=re.IGNORECASE)
+        q = re.sub(r"(?:^|\n)(?:\*\*Kein Ersatz.*Rechtsberatung\*\*).*", " ", q, flags=re.IGNORECASE)
+        # Collapse duplicated tokens (e.g., 'KSG KSG' → 'KSG')
+        tokens = [t for t in re.split(r"\s+", q) if t]
+        deduped = []
+        seen_pair = None
+        for t in tokens:
+            key = t.lower()
+            if seen_pair == key:
+                continue
+            deduped.append(t)
+            seen_pair = key
+        q = " "+" ".join(deduped)+" "
+        # Remove repeated law-hint patterns like '(KSG) KSG'
+        q = re.sub(r"\(\s*([A-ZÄÖÜ]{2,})\s*\)\s*\1\b", r"(\1)", q)
+        q = re.sub(r"\b([A-ZÄÖÜ]{2,})\s+\1\b", r"\1", q)
+        # Clean leftover multiple spaces
+        q = re.sub(r"\s+", " ", q).strip()
+    except Exception:
+        q = q.replace("\n", " ").strip()
     if len(q) > max_len:
         q = q[:max_len]
     return q
