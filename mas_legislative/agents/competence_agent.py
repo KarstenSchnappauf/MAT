@@ -117,7 +117,8 @@ class CompetenceAgent(BaseAgent):
             # LangGraph Reflection (1 Iteration) when weak evidence
             try:
                 needs_reflection = (finding.confidence or 0.0) < 0.65 or not (finding.citations or [])
-                if needs_reflection and int(os.getenv("ENABLE_REFLECTION", "1")) == 1:
+                from mas_legislative.config import ENABLE_REFLECTION
+                if needs_reflection and int(ENABLE_REFLECTION) == 1:
                     logger.log_agent_start("COMPETENCE_AGENT", "reflection_start", {
                         "reason": "weak_evidence",
                         "confidence": finding.confidence,
@@ -188,6 +189,26 @@ class CompetenceAgent(BaseAgent):
                         finding.details["web_research_results"] = web.get("results", [])[:3]
             except Exception:
                 pass
+            # Promote structured citations and resolve canonical links
+            try:
+                det = finding.details if isinstance(finding.details, dict) else {}
+                if isinstance(det.get("citations_structured"), list):
+                    texts = [str(cs.get("pinpoint_text")) for cs in det.get("citations_structured") or [] if isinstance(cs, dict) and cs.get("pinpoint_text")]
+                    if texts and not (finding.citations or []):
+                        finding.citations = texts[:2]
+                try:
+                    from mas_legislative.agents.base import BaseAgent as _BA
+                    finding = _BA.ensure_top_level_citations(self, finding)
+                except Exception:
+                    pass
+                from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
+                cits = [str(c) for c in (finding.citations or [])]
+                if cits:
+                    canon = to_canonical_sources(resolve_links_for_citations(cits))
+                    if canon:
+                        finding.canonical_sources = canon
+            except Exception:
+                pass
             return finding
         except Exception as e:
             logger.log_error("COMPETENCE_AGENT", e, {"action": "json_parse", "raw_preview": raw[:200]})
@@ -230,12 +251,6 @@ class CompetenceAgent(BaseAgent):
                     HumanMessage(content=user),
                 ]
                 resp = self.llm.invoke(messages)
-                try:
-                    logger.log_agent_progress("COMPETENCE_AGENT", "reflection_generate", {
-                        "response_len": len(resp.content or "")
-                    })
-                except Exception:
-                    pass
                 return state + [AIMessage(content=resp.content, name="generation")]
 
             def reflect_node(state):
@@ -245,18 +260,12 @@ class CompetenceAgent(BaseAgent):
                         last = m.content
                         break
                 crit_system = (
-                    "Du bist ein Reflection‑Kritiker. Prüfe die JSON‑Antwort auf: (1) Pinpoints, (2) autoritative Quellen, "
-                    "(3) Art. 70–74 GG inkl. Art. 72 Erforderlichkeit; (4) EU/Bund/Länder‑Abgrenzung; (5) Hierarchie/Remedy‑Konsistenz. "
-                    "Gib kurze, prägnante Kritik + bis zu 3 Seed‑Queries."
+                    "Du bist ein Reflection‑Kritiker. Prüfe strikt: (1) Pinpoints vorhanden, (2) Dual‑Evidence (Zitatfenster) erfüllt, "
+                    "(3) autoritative/kanonische Quellen (eur-lex/curia/gesetze-im-internet), (4) Hierarchie/Remedy‑Konsistenz, "
+                    "(5) Kompetenzlogik (Art. 70–74 GG; Art. 23; Art. 72). Gib kurze Hinweise + bis zu 3 Seed‑Queries. Keine JSON‑Antwort."
                 )
                 crit_user = f"JSON_ANTWORT:\n{last}\n\nGib prägnante Kritik und Seed‑Queries."
                 resp = self.llm.invoke([SystemMessage(content=crit_system), HumanMessage(content=crit_user)])
-                try:
-                    logger.log_agent_progress("COMPETENCE_AGENT", "reflection_critique", {
-                        "crit_len": len(resp.content or "")
-                    })
-                except Exception:
-                    pass
                 return state + [AIMessage(content=resp.content, name="reflection")]
 
             builder.add_node("generate", generate_node)
@@ -278,17 +287,9 @@ class CompetenceAgent(BaseAgent):
             final_state = graph.invoke([])
             for m in reversed(final_state):
                 if isinstance(m, AIMessage) and getattr(m, "name", "") == "generation":
-                    try:
-                        logger.log_agent_output("COMPETENCE_AGENT", "reflection_end", {"ok": True})
-                    except Exception:
-                        pass
                     return m.content
             return None
         except Exception:
-            try:
-                logger.log_agent_output("COMPETENCE_AGENT", "reflection_end", {"ok": False})
-            except Exception:
-                pass
             return None
 
 

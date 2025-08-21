@@ -31,6 +31,8 @@ AGENT_TEMPERATURE = float(os.getenv("AGENT_TEMPERATURE", "0.0"))
 O3_REASONING_TEMPERATURE = float(os.getenv("O3_REASONING_TEMPERATURE", "1.0"))
 REASONING_EFFORT = os.getenv("REASONING_EFFORT", "medium")  # hint for reasoning models
 REASONING_FORCE = int(os.getenv("REASONING_FORCE", "0"))  # 1 = always run O3 reasoning passes
+# Central reflection toggle (agents will use this instead of reading env directly)
+ENABLE_REFLECTION = int(os.getenv("ENABLE_REFLECTION", "1"))
 
 # Dual-evidence settings
 EVIDENCE_WINDOW_TOKENS = int(os.getenv("EVIDENCE_WINDOW_TOKENS", "40"))
@@ -66,6 +68,12 @@ LAW_HINT_FILTER = int(os.getenv("LAW_HINT_FILTER", "1"))
 CELEX_FILTER = int(os.getenv("CELEX_FILTER", "1"))
 NEGATIVE_BOILERPLATE = int(os.getenv("NEGATIVE_BOILERPLATE", "1"))
 AS_OF_DATE = os.getenv("AS_OF_DATE", "")
+
+# Query enforcement and web search policy
+# - ENFORCE_LAW_QUALIFIED_QUERIES: Disallow bare anchors like "Art. 4 Abs. 1" without law hint (KSG/CELEX/ECLI)
+# - TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION: Add negative filters (-GG -Grundgesetz) when context is not constitutional
+ENFORCE_LAW_QUALIFIED_QUERIES = int(os.getenv("ENFORCE_LAW_QUALIFIED_QUERIES", "1"))
+TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION = int(os.getenv("TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION", "1"))
 
 # Scoring / Evaluation modes
 # Supported: "LCGS" (default), "HDR_AUDIT" (Handbuch der Rechtsförmlichkeit Audit)

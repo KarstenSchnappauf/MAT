@@ -53,6 +53,11 @@ class FundamentalRightsAgent(BaseAgent):
             "  }\n"
             "}"
         )
+        # Escape braces in JSON example to avoid ChatPromptTemplate variable parsing
+        try:
+            self.system_prompt = self.system_prompt.replace("{", "{{").replace("}", "}}")
+        except Exception:
+            pass
 
         self.primary_prompt = ChatPromptTemplate.from_messages([
             ("system", self.system_prompt),
@@ -129,7 +134,8 @@ class FundamentalRightsAgent(BaseAgent):
             # LangGraph Reflection (1 Iteration) when weak evidence
             try:
                 needs_reflection = (finding.confidence or 0.0) < 0.65 or not (finding.citations or [])
-                if needs_reflection and int(os.getenv("ENABLE_REFLECTION", "1")) == 1:
+                from mas_legislative.config import ENABLE_REFLECTION
+                if needs_reflection and int(ENABLE_REFLECTION) == 1:
                     logger.log_agent_start("FUNDAMENTAL_RIGHTS_AGENT", "reflection_start", {
                         "reason": "weak_evidence",
                         "confidence": finding.confidence,
@@ -160,6 +166,25 @@ class FundamentalRightsAgent(BaseAgent):
                             )
                             try:
                                 revised = BaseAgent.ensure_top_level_citations(self, revised)
+                            except Exception:
+                                pass
+                            # Promote structured citations and resolve canonical on revised
+                            try:
+                                det_r = revised.details if isinstance(revised.details, dict) else {}
+                                if isinstance(det_r.get("citations_structured"), list):
+                                    texts_r = [str(cs.get("pinpoint_text")) for cs in det_r.get("citations_structured") or [] if isinstance(cs, dict) and cs.get("pinpoint_text")]
+                                    if texts_r and not (revised.citations or []):
+                                        revised.citations = texts_r[:2]
+                                try:
+                                    revised = BaseAgent.ensure_top_level_citations(self, revised)
+                                except Exception:
+                                    pass
+                                from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
+                                cits_r = [str(c) for c in (revised.citations or [])]
+                                if cits_r:
+                                    canon_r = to_canonical_sources(resolve_links_for_citations(cits_r))
+                                    if canon_r:
+                                        revised.canonical_sources = canon_r
                             except Exception:
                                 pass
                             # Prefer revised if it improves either confidence or adds pinpoints
@@ -209,6 +234,25 @@ class FundamentalRightsAgent(BaseAgent):
                         if ecli and not any("ECLI:" in str(c) for c in (finding.citations or [])):
                             finding.citations = (finding.citations or []) + [f"{ecli} Rn. 1"]
                             finding = BaseAgent.ensure_top_level_citations(self, finding)
+            except Exception:
+                pass
+            # Promote structured citations and resolve canonical on base finding
+            try:
+                det0 = finding.details if isinstance(finding.details, dict) else {}
+                if isinstance(det0.get("citations_structured"), list):
+                    texts0 = [str(cs.get("pinpoint_text")) for cs in det0.get("citations_structured") or [] if isinstance(cs, dict) and cs.get("pinpoint_text")]
+                    if texts0 and not (finding.citations or []):
+                        finding.citations = texts0[:2]
+                try:
+                    finding = BaseAgent.ensure_top_level_citations(self, finding)
+                except Exception:
+                    pass
+                from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
+                cits0 = [str(c) for c in (finding.citations or [])]
+                if cits0:
+                    canon0 = to_canonical_sources(resolve_links_for_citations(cits0))
+                    if canon0:
+                        finding.canonical_sources = canon0
             except Exception:
                 pass
             return finding
@@ -271,8 +315,9 @@ class FundamentalRightsAgent(BaseAgent):
                         break
                 crit_system = (
                     "Du bist ein Reflection‑Kritiker. Prüfe die JSON‑Antwort strikt auf: "
-                    "(1) Pinpoints vorhanden (ECLI+Rn. oder Art./§+Abs./Satz), (2) autoritative Quellen, "
-                    "(3) Konsistenz von Hierarchie/Remedy, (4) Vollständigkeit der Grundrechtsprüfung. "
+                    "(1) Pinpoints vorhanden (ECLI+Rn. oder Art./§+Abs./Satz), (2) Dual‑Evidence (Zitatfenster) erfüllt, "
+                    "(3) autoritative/kanonische Quellen (eur-lex/curia/gesetze-im-internet), "
+                    "(4) Konsistenz von Hierarchie/Remedy, (5) Vollständigkeit der Grundrechtsprüfung. "
                     "Gib kurze stichpunktartige Hinweise und bis zu 3 Seed‑Queries. Keine JSON‑Antwort."
                 )
                 crit_user = f"JSON_ANTWORT:\n{last}\n\nGib prägnante Kritik und Seed‑Queries."

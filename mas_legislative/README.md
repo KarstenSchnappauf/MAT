@@ -605,122 +605,159 @@ mas_legislative/                         # 30+ files, 5 directories
 
 ### **3-Stage Workflow Pipeline**
 
+Kurzübersicht (State‑View):
+
 ```mermaid
-graph TD
-    A["PDF Input"] --> B["FAISS Vector Store Processing"]
-    B --> C["O3-Enhanced Planning"]
-    C --> D["Scratchpad Initialization"]
-    D --> E["Primary Collision Detection"]
-    E --> F["Per-Agent Execution (Router)"]
-    F --> J["Judge Node (Runtime Eval + Guidance)"]
-    J --> V["Phase-1 Validation (Evidence + Hierarchy + Normalization)"]
-    V --> G["Collision Dashboard Generation"]
-    G --> H["Web Enhancement Decision"]
-    H --> I["Professional Report Output"]
-
-    subgraph Stage1 ["Stage 1: Preprocessing"]
-        B
-        C
-        D
-    end
-
-    subgraph Stage2 ["Stage 2: Analysis"]
-        E
-        F
-        V
-    end
-
-    subgraph Stage3 ["Stage 3: Reporting"]
-        G
-        H
-        I
-    end
+stateDiagram-v2
+  [*] --> Stage1
+  Stage1: Preprocessing
+  Stage1 --> Stage2
+  Stage2: Analysis
+  Stage2 --> Stage3
+  Stage3: Reporting
+  Stage3 --> [*]
 ```
+
+<details>
+  <summary>Stage 1 – Preprocessing & Planning</summary>
+
+```mermaid
+flowchart TD
+  A["PDF Input"] --> B["FAISS Processing"]
+  B --> C["O3 Planning"]
+  C --> D["Scratchpad Init"]
+  click B href "#faiss-vector-store-architecture" "FAISS‑Details"
+  click C href "#advancedplanneragent-o3" "Planner‑Details"
+```
+
+| Node | Zweck | Link |
+|------|-------|------|
+| FAISS Processing | PDF in semantische Suche | `mas_legislative/tools/faiss_pdf_store.py` |
+| O3 Planning | Sequenz, Collections, Weights | `mas_legislative/agents/planner_agent.py` |
+
+</details>
+
+<details>
+  <summary>Stage 2 – Analysis (Router/Judge/Gates)</summary>
+
+```mermaid
+flowchart TD
+  D["Scratchpad"] --> E["Primary Collision Detection"]
+  E --> R["Router"] --> J["Judge"] --> R
+  R --> V["Phase‑1 Validation"]
+  click E href "#advancedcollisiondetector" "CollisionDetector"
+  click J href "#judge-node-runtime-eval--guidance" "Judge‑Details"
+  click V href "#phase-1-validation-evidence--hierarchy" "Gates"
+```
+
+| Node | Zweck | Link |
+|------|-------|------|
+| Primary Collision Detection | Kollisionsgrundlage | `mas_legislative/agents/collision_detector.py` |
+| Router | Agenten‑Abarbeitung | README (Abschnitt unten) |
+| Judge | Runtime Eval + Guidance | `mas_legislative/agents/eval_agent.py` |
+| Phase‑1 Validation | Evidence + Hierarchy | `mas_legislative/tools/quality_gates.py` |
+
+</details>
+
+<details>
+  <summary>Stage 3 – Reporting & Web</summary>
+
+```mermaid
+flowchart TD
+  V["Validated Findings"] --> G["Collision Dashboard"] --> X["Explainer (Report)"]
+  X --> H["Web Enhancement Decision"] --> X
+  click G href "#collision-dashboard" "Dashboard"
+  click X href "#explaineragent" "Explainer"
+```
+
+| Node | Zweck | Link |
+|------|-------|------|
+| Collision Dashboard | Executive‑Übersicht | `mas_legislative/tools/collision_dashboard.py` |
+| Explainer | Markdown/PDF Report | `mas_legislative/agents/explainer.py` |
+
+</details>
 
 ### **Agent Interaction & Communication Architecture**
 
+<details>
+  <summary>Core Path – Collision → Judge → Router</summary>
+
 ```mermaid
-graph LR
-    subgraph Planning ["O3-Enhanced Planning Layer"]
-        P["AdvancedPlannerAgent (O3)"]
-    end
-
-    subgraph Flow ["Router, Judge (Guidance) & Validation"]
-        R["Router (explicit path_map)"]
-        J["Judge Node (Runtime Eval + Guidance → retries)"]
-        V["Phase-1 Validation (Evidence + Hierarchy + Normalization)"]
-    end
-
-    subgraph Communication ["Shared Communication Layer"]
-        S["Scratchpad\n- collision_findings\n- agent_insights\n- context_meta"]
-    end
-
-    subgraph Agents ["Specialized Analysis Agents"]
-        A1["AdvancedCollisionDetector"]
-        A2["ConstitutionEUVerifier\nEU-retry -> O3-enforced pass"]
-        A7["FundamentalRightsAgent\n(Art. 1–19 GG; Verhältnismäßigkeit)"]
-        A8["CompetenceAgent\n(Art. 30, 70–74, 72 GG; Art. 23 GG/AEUV)"]
-        A3["AdvancedDelegationChecker"]
-        A4["AdvancedTemporalLogicAgent"]
-        A5["AdvancedStructureAgent"]
-        A6["AdvancedLanguageReviewer"]
-        X["ExplainerAgent"]
-    end
-
-    subgraph Infrastructure ["Infrastructure Layer"]
-        F["FAISS (full PDF) Semantic Search"]
-        Q["Qdrant: bundesgesetze + eu_law"]
-        T["Tavily Web Search (curated domains)"]
-        RF["Reflection (LangGraph)\nGenerate→Reflect→Generate (1×)"]
-        D["Collision Dashboard"]
-    end
-
-    P --> R
-    R --> A1 --> S
-    R --> A2 --> S
-    R --> A7 --> S
-    R --> A8 --> S
-    R --> A3 --> S
-    R --> A4 --> S
-    R --> A5 --> S
-    R --> A6 --> S
-    A1 --> J --> R
-    A2 --> J --> R
-    A7 --> J --> R
-    A8 --> J --> R
-    A3 --> J --> R
-    A4 --> J --> R
-    A5 --> J --> R
-    A6 --> J --> R
-    S --> V --> X
-    X --> D
-
-    F --> A1
-    F --> A2
-    F --> A7
-    F --> A8
-    F --> A3
-    F --> A4
-    F --> A5
-    F --> A6
-
-    Q --> A1
-    Q --> A2
-    Q --> A7
-    Q --> A8
-    Q --> A3
-    Q --> A4
-    Q --> A5
-    Q --> A6
-
-    T -. "low conf. / guidance.use_deep_research" .-> A2
-    A2 -. "weak evidence" .-> RF
-    RF -. "revised JSON (if improved)" .-> A2
-    A7 -. "weak evidence" .-> RF
-    RF -. "revised JSON (if improved)" .-> A7
-    A8 -. "weak evidence" .-> RF
-    RF -. "revised JSON (if improved)" .-> A8
+flowchart LR
+  P["Planner"] --> R["Router"]
+  R --> ACD["AdvancedCollisionDetector"] --> J["Judge"] --> R
+  R --> V["Validation"] --> X["Explainer"]
+  click ACD href "mas_legislative/agents/collision_detector.py" "Open collision_detector.py"
+  click J href "mas_legislative/agents/eval_agent.py" "Open eval_agent.py"
+  click V href "mas_legislative/tools/quality_gates.py" "Open quality_gates.py"
+  click X href "mas_legislative/agents/explainer.py" "Open explainer.py"
 ```
+
+| Node | Zweck |
+|------|-------|
+| ACD | Primäre Kollisionsanalyse |
+| Judge | Guidance (Pinpoint/Dual‑Evidence/Canonical/ECLI) |
+
+</details>
+
+<details>
+  <summary>Constitution/EU Path – EU‑Retry & O3‑Enforced Pass</summary>
+
+```mermaid
+flowchart LR
+  R["Router"] --> CEV["ConstitutionEUVerifier"] --> J["Judge"] --> R
+  CEV -. "EU‑retry" .-> CEV
+  CEV -. "O3‑enforced pass" .-> CEV
+  click CEV href "mas_legislative/agents/constitution_eu_verifier.py" "Open constitution_eu_verifier.py"
+```
+
+| Node | Zweck |
+|------|-------|
+| CEV | Verfassung/EU‑Konformität, EU‑Retry, O3‑Enforced |
+
+</details>
+
+<details>
+  <summary>Support Agents – Delegation, Temporal, Structure, Language</summary>
+
+```mermaid
+flowchart LR
+  R["Router"] --> DEL["DelegationChecker"] --> J["Judge"] --> R
+  R --> TMP["TemporalAgent"] --> J --> R
+  R --> STR["StructureAgent"] --> J --> R
+  R --> LNG["LanguageReviewer"] --> J --> R
+  click DEL href "mas_legislative/agents/delegation_checker.py" "Open delegation_checker.py"
+  click TMP href "mas_legislative/agents/temporal_agent.py" "Open temporal_agent.py"
+  click STR href "mas_legislative/agents/structure_agent.py" "Open structure_agent.py"
+  click LNG href "mas_legislative/agents/language_reviewer.py" "Open language_reviewer.py"
+```
+
+| Agent | Schwerpunkt |
+|-------|-------------|
+| DelegationChecker | Art. 80 GG (Inhalt/Zweck/Ausmaß) |
+| TemporalAgent | Lex posterior, Übergänge, Fristen |
+| StructureAgent | Gliederung/Verweisungen |
+| LanguageReviewer | Terminologie/Klarheit |
+
+</details>
+
+<details>
+  <summary>Runtime Loop – Sequence View (Router ↔ Judge)</summary>
+
+```mermaid
+sequenceDiagram
+  participant Router
+  participant Agent
+  participant Judge
+  Router->>Agent: run(chunk, context)
+  Agent-->>Judge: Finding
+  Judge-->>Router: decision/guidance
+  alt retry_enforced / retry_deep
+    Router->>Agent: revised run (guided)
+  end
+```
+
+</details>
 
 ## 🎛️ **Command Line Interface & Usage**
 
@@ -795,6 +832,21 @@ Notes:
 - **O3-Enhanced Planning**: Planning model adjusts agent sequence based on document content
 - **FAISS Vector Search**: Direct PDF semantic search eliminates chunk iteration issues
 - **Real-Time Dashboard**: Collision findings presented in executive dashboard format
+
+#### Pinpoint & Canonical Links (Agent-level)
+- Structured citations promotion: Wenn `details.citations_structured` vorhanden ist, heben die Agenten deren `pinpoint_text` in `citations` (falls leer) und synchronisieren via `ensure_top_level_citations`.
+- Canonical resolution in Agents: Agenten rufen `tools/link_resolver.py` direkt auf, um aus CELEX/ECLI/§‑Tokens deterministische, autoritative URLs abzuleiten (EUR‑Lex, Curia/BVerfG/juris, gesetze‑im‑internet) und schreiben sie nach `finding.canonical_sources`.
+- No‑hallucination: LLMs geben keine endgültigen Links aus; die Canonicals werden deterministisch vom Resolver erzeugt und optional auf Erreichbarkeit geprüft.
+
+#### Reflection (Generate→Reflect→Generate) – scharf auf Evidenz
+- Alle Analyse‑Agenten nutzen eine 1‑Iteration‑Reflection. Der Kritiker fordert explizit: (1) Pinpoints, (2) Dual‑Evidence (Zitatfenster), (3) Canonical/autoritative Quellen, (4) Hierarchie/Remedy‑Konsistenz.
+- Aktiviert zentral über `ENABLE_REFLECTION` in `config.py` (Default 1). Adoption nur, wenn sich Score verbessert (Confidence + Pinpoints‑Bonus).
+
+Beispiel (Config):
+```python
+# config.py
+ENABLE_REFLECTION = 1  # 0 = aus, 1 = an (zentral für alle Agenten)
+```
 
 ## 🧪 **Evaluation & Metrics (LCGS)**
 

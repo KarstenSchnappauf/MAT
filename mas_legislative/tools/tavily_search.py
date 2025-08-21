@@ -16,6 +16,8 @@ from mas_legislative.config import (
     TAVILY_API_KEY,
     WEB_SEARCH_DOMAIN_WHITELIST,
     WEB_SEARCH_EU_DOMAIN_WHITELIST,
+    ENFORCE_LAW_QUALIFIED_QUERIES,
+    TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION,
 )
 from mas_legislative.utils.logger import logger
 
@@ -249,13 +251,17 @@ class TavilyLegalSearch:
         # If topic looks like a bare anchor (e.g., § 1 Abs. 2), add law hint from CURRENT_PDF_PATH
         try:
             import re as _re
-            if _re.match(r"^(?:art\.|§)\s*", topic, flags=_re.IGNORECASE):
+            bare_anchor = bool(_re.match(r"^(?:art\.|§)\s*", topic, flags=_re.IGNORECASE))
+            if bare_anchor:
                 pdf_path = os.getenv("CURRENT_PDF_PATH", "")
                 pflat = (pdf_path or "").lower()
                 if "ksg" in pflat or "klimaschutz" in pflat:
                     query_parts.append("Klimaschutzgesetz KSG")
                 elif "grundgesetz" in pflat or "bverfg" in pflat or "gg" in pflat:
                     query_parts.append("Grundgesetz GG")
+                # Hard guard: if no law hint could be inferred and enforcement is on, do not issue web search
+                if ENFORCE_LAW_QUALIFIED_QUERIES == 1 and not any(x for x in query_parts if "KSG" in x or "GG" in x or "VO (EU)" in x or "CELEX:" in topic or "ECLI:" in topic):
+                    return {"available": True, "results": [], "error": "law_qualified_required", "query_used": topic}
         except Exception:
             pass
         if context:
@@ -263,6 +269,11 @@ class TavilyLegalSearch:
         
         domain_whitelist = WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST
         query = " ".join(query_parts) + " " + " OR ".join(domain_whitelist)
+        # Optional negative filters to avoid GG if not in constitutional context
+        if TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION == 1:
+            low = (topic + " " + context).lower()
+            if not any(k in low for k in ["gg", "grundgesetz", "verfass", "bverfg", "ecli:de:bverfg"]):
+                query += " -GG -Grundgesetz"
         
         try:
             results_raw = None
@@ -331,6 +342,15 @@ class TavilyLegalSearch:
             anchors = []
             if isinstance(details.get("anchors"), list):
                 anchors.extend([str(a) for a in details.get("anchors") if isinstance(a, (str, int))])
+            # structured citations → pinpoint_text
+            try:
+                cstruct = details.get("citations_structured") or []
+                if isinstance(cstruct, list):
+                    for cs in cstruct:
+                        if isinstance(cs, dict) and cs.get("pinpoint_text"):
+                            anchors.append(str(cs.get("pinpoint_text")))
+            except Exception:
+                pass
             # Try to get law hint from parent_law
             law_hint = ""
             try:
@@ -350,6 +370,9 @@ class TavilyLegalSearch:
                 a_q = a
                 if law_hint and not re.search(r"\b(BGB|GG|KSG|AEUV|TFEU|VO|RL)\b|\(EU\)", a_q, flags=re.IGNORECASE):
                     a_q = f"{a} {law_hint}"
+                # Enforce law-qualified queries: skip truly bare anchors
+                if ENFORCE_LAW_QUALIFIED_QUERIES == 1 and not re.search(r"(KSG|GG|AEUV|TFEU|CELEX:|ECLI:|VO\s*\(EU\)|RL\s*\(EU\))", a_q, flags=re.IGNORECASE):
+                    continue
                 if re.search(r"\bRn\.?\s*(\d+)", a_q, flags=re.IGNORECASE):
                     _add(f"{a_q} BVerfG Rn.")
                 elif "Art" in a_q or "art" in a_q.lower():

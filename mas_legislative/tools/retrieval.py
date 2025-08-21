@@ -105,9 +105,30 @@ def embed_text(text:str) -> List[float]:
     return result
 
 
+def _ensure_law_qualified(query: str) -> str:
+    """Apply a minimal augmentation so that purely bare anchors gain a law hint.
+
+    This does not enforce anything (policy is handled at callers); it only tries to
+    add an obvious qualifier to avoid empty sparse vectors after sanitization.
+    """
+    try:
+        import re as _re
+        q = query or ""
+        # looks like a bare anchor and lacks any qualifier token
+        if _re.match(r"^\s*(?:Art\.|§)\s*\d+", q, flags=_re.IGNORECASE) and not _re.search(r"(KSG|GG|AEUV|TFEU|CELEX:|ECLI:|VO\s*\(EU\)|RL\s*\(EU\))", q, flags=_re.IGNORECASE):
+            # heuristic: common climate/EU terms → suggest VO (EU) 2018/842
+            if "emission" in q.lower() or "klima" in q.lower():
+                return q + " VO (EU) 2018/842"
+        return q
+    except Exception:
+        return query
+
+
 def sparse_vector(text:str) -> Dict[str, float]:
     """Generate sparse vector with improved token diversity for hybrid search"""
     # Improved tokenization with better filtering
+    # Guard: try to minimally law-qualify bare anchors to avoid empty lexical arm
+    text = _ensure_law_qualified(text)
     tokens = []
     for t in text.split():
         # Keep alphanumeric tokens and some legal-specific punctuation

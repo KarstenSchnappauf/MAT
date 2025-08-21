@@ -151,7 +151,8 @@ class ConstitutionEUVerifier(BaseAgent):
         # LangGraph Reflection (1 iteration) if weak evidence
         try:
             weak = (initial_finding.confidence or 0.0) < 0.65 or not (initial_finding.citations or [])
-            if weak and int(os.getenv("ENABLE_REFLECTION", "1")) == 1:
+            from mas_legislative.config import ENABLE_REFLECTION
+            if weak and int(ENABLE_REFLECTION) == 1:
                 logger.log_agent_start("CONSTITUTION_EU_VERIFIER", "reflection_start", {
                     "reason": "weak_evidence",
                     "confidence": initial_finding.confidence,

@@ -9,6 +9,8 @@ from typing import List, Dict, Any, Optional, Tuple
 from langchain_openai import ChatOpenAI
 from langchain.prompts import ChatPromptTemplate
 import json
+from langgraph.graph import MessageGraph, END
+from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
 # Import enhanced retrieval and web search
 from mas_legislative.tools.retrieval import smart_collection_search, dual_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION, robust_smart_collection_search
@@ -198,6 +200,67 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
         
         # Run collision analysis
         finding = self._run_standard_mode(chunk, context, scratchpad)
+
+        # Optional single-step reflection (LangGraph) when weak evidence
+        try:
+            needs_reflection = (float(getattr(finding, "confidence", 0.0) or 0.0) < 0.65) or not (getattr(finding, "citations", None) or [])
+            from mas_legislative.config import ENABLE_REFLECTION
+            if needs_reflection and int(ENABLE_REFLECTION) == 1:
+                logger.log_agent_start("ADVANCED_COLLISION_DETECTOR", "reflection_start", {
+                    "reason": "weak_evidence",
+                    "confidence": getattr(finding, "confidence", 0.0),
+                    "citations_count": len(getattr(finding, "citations", []) or [])
+                })
+                revised_raw = self._run_reflection_cycle(chunk=chunk, context=context)
+                if revised_raw:
+                    try:
+                        rdata = json.loads(self._clean_json_response(revised_raw))
+                    except Exception:
+                        rdata = None
+                    if isinstance(rdata, dict):
+                        # Build a revised finding conservatively
+                        if rdata.get("collision_detected", False):
+                            revised = self._create_enhanced_finding(rdata, [], "")
+                        else:
+                            revised = self._create_basic_finding(rdata)
+
+                        # carry over details.anchors if present in original
+                        try:
+                            if isinstance(finding.details, dict):
+                                existing_anchors = finding.details.get("anchors", []) or []
+                                if isinstance(revised.details, dict):
+                                    rev_anchors = revised.details.get("anchors", []) or []
+                                    merged = []
+                                    seen = set()
+                                    for a in list(existing_anchors) + list(rev_anchors):
+                                        s = str(a)
+                                        if s and s not in seen:
+                                            seen.add(s)
+                                            merged.append(s)
+                                    revised.details["anchors"] = merged
+                        except Exception:
+                            pass
+
+                        # Adopt if improved by score (confidence + 0.05 * pinpoints)
+                        def _score(f: Finding) -> float:
+                            try:
+                                pin = len(getattr(f, "citations", []) or [])
+                                return float(getattr(f, "confidence", 0.0) or 0.0) + 0.05 * pin
+                            except Exception:
+                                return float(getattr(f, "confidence", 0.0) or 0.0)
+                        if _score(revised) > _score(finding):
+                            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "reflection_improved", {
+                                "old_conf": getattr(finding, "confidence", 0.0),
+                                "new_conf": getattr(revised, "confidence", 0.0),
+                                "old_pins": len(getattr(finding, "citations", []) or []),
+                                "new_pins": len(getattr(revised, "citations", []) or [])
+                            })
+                            finding = revised
+                        else:
+                            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "reflection_no_improvement")
+        except Exception:
+            # Reflection is best-effort; ignore failures
+            pass
         
         # Update scratchpad with collision findings
         if finding.collision_data:
@@ -424,6 +487,26 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                     finding.details["anchors"] = merged
             except Exception:
                 pass
+            # Promote structured citations and resolve canonical links
+            try:
+                det = finding.details if isinstance(finding.details, dict) else {}
+                if isinstance(det.get("citations_structured"), list):
+                    texts = [str(cs.get("pinpoint_text")) for cs in det.get("citations_structured") or [] if isinstance(cs, dict) and cs.get("pinpoint_text")]
+                    if texts and not (finding.citations or []):
+                        finding.citations = texts[:2]
+                try:
+                    from mas_legislative.agents.base import BaseAgent as _BA
+                    finding = _BA.ensure_top_level_citations(self, finding)
+                except Exception:
+                    pass
+                from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
+                cits = [str(c) for c in (finding.citations or [])]
+                if cits:
+                    canon = to_canonical_sources(resolve_links_for_citations(cits))
+                    if canon:
+                        finding.canonical_sources = canon
+            except Exception:
+                pass
             return finding
         
         finding = self._create_basic_finding(parsed_data)
@@ -463,6 +546,72 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             cleaned = cleaned[:-3].strip()
         
         return cleaned
+
+    def _run_reflection_cycle(self, chunk: str, context: str) -> Optional[str]:
+        """One-iteration LangGraph reflection loop for collision analysis.
+
+        Pattern: generate (JSON) → reflect (critic with seed suggestions) → generate (revised JSON)
+        """
+        try:
+            builder = MessageGraph()
+
+            def generate_node(state):
+                reflection_text = ""
+                for m in reversed(state):
+                    if isinstance(m, AIMessage) and getattr(m, "name", "") == "reflection":
+                        reflection_text = m.content
+                        break
+                user = (
+                    f"DRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}\n\n"
+                    "Pflicht: Präzise Pinpoints (Art./§ + Abs./Satz bzw. ECLI+Rn.). Gib NUR JSON."
+                )
+                if reflection_text:
+                    user += f"\nREFLECTION_FEEDBACK:\n{reflection_text}\nRevidiere entsprechend. Nur JSON."
+                messages = [
+                    SystemMessage(content=self.system_prompt_standard),
+                    HumanMessage(content=user),
+                ]
+                resp = self.llm.invoke(messages)
+                return state + [AIMessage(content=resp.content, name="generation")]
+
+            def reflect_node(state):
+                last = ""
+                for m in reversed(state):
+                    if isinstance(m, AIMessage) and getattr(m, "name", "") == "generation":
+                        last = m.content
+                        break
+                crit_system = (
+                    "Du bist ein Reflection‑Kritiker. Prüfe strikt: (1) Pinpoints vorhanden, (2) Dual‑Evidence (Zitatfenster) erfüllt, "
+                    "(3) autoritative/kanonische Quellen (eur-lex/curia/gesetze-im-internet), (4) Remedy/Hierarchy‑Konsistenz, "
+                    "(5) korrekter Kollisions‑Typ, (6) ECLI+Rn bei Rechtsprechung. Gib kurze Hinweise + bis zu 3 Seed‑Queries."
+                )
+                crit_user = f"JSON_ANTWORT:\n{last}\n\nGib prägnante Kritik und Seed‑Queries."
+                resp = self.llm.invoke([SystemMessage(content=crit_system), HumanMessage(content=crit_user)])
+                return state + [AIMessage(content=resp.content, name="reflection")]
+
+            builder.add_node("generate", generate_node)
+            builder.add_node("reflect", reflect_node)
+            builder.set_entry_point("generate")
+
+            def should_continue(state):
+                gen_count = sum(1 for m in state if isinstance(m, AIMessage) and getattr(m, "name", "") == "generation")
+                has_reflect = any(isinstance(m, AIMessage) and getattr(m, "name", "") == "reflection" for m in state)
+                if gen_count == 0:
+                    return "reflect"
+                if gen_count == 1 and has_reflect:
+                    return "generate"
+                return END
+
+            builder.add_conditional_edges("generate", should_continue)
+            builder.add_edge("reflect", "generate")
+            graph = builder.compile()
+            final_state = graph.invoke([])
+            for m in reversed(final_state):
+                if isinstance(m, AIMessage) and getattr(m, "name", "") == "generation":
+                    return m.content
+            return None
+        except Exception:
+            return None
     
     def _conduct_eugh_research(self, collision_data: Dict[str, Any]) -> List[Dict[str, Any]]:
         """🆕 Conduct EuGH/BGH research for collision cases"""
