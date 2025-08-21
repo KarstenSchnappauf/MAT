@@ -619,6 +619,15 @@ stateDiagram-v2
 ```
 
 <details>
+  <summary>Legend / Abkürzungen</summary>
+
+- Knoten: kurze Labels (Planner, Router, Judge, Validation, Explainer)
+- Klickbar: Öffnet Code oder README‑Abschnitt (Mermaid `click`)
+- Views: State (Stages), Flowchart (Pfad), Sequence (Laufzeit)
+
+</details>
+
+<details>
   <summary>Stage 1 – Preprocessing & Planning</summary>
 
 ```mermaid
@@ -756,6 +765,30 @@ sequenceDiagram
     Router->>Agent: revised run (guided)
   end
 ```
+
+</details>
+
+<details>
+  <summary>Mini‑Karte: Support Agents (kompakt)</summary>
+
+```mermaid
+flowchart LR
+  subgraph Support
+    DEL[Delegation]:::s --> TMP[Temporal]:::s --> STR[Structure]:::s --> LNG[Language]:::s
+  end
+  classDef s fill:#eef,stroke:#99f,color:#000
+  click DEL href "mas_legislative/agents/delegation_checker.py" "Open delegation_checker.py"
+  click TMP href "mas_legislative/agents/temporal_agent.py" "Open temporal_agent.py"
+  click STR href "mas_legislative/agents/structure_agent.py" "Open structure_agent.py"
+  click LNG href "mas_legislative/agents/language_reviewer.py" "Open language_reviewer.py"
+```
+
+| Agent | Zweck | Link |
+|-------|-------|------|
+| Delegation | Art. 80 GG – Inhalt/Zweck/Ausmaß | `mas_legislative/agents/delegation_checker.py` |
+| Temporal | Lex posterior, Übergänge, Fristen | `mas_legislative/agents/temporal_agent.py` |
+| Structure | Gliederung, Verweisungen | `mas_legislative/agents/structure_agent.py` |
+| Language | Terminologie/Klarheit | `mas_legislative/agents/language_reviewer.py` |
 
 </details>
 
