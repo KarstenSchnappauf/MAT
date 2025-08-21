@@ -798,7 +798,7 @@ sequenceDiagram
   participant Dash as Collision Dashboard
   participant Expl as Explainer
   participant Web as Web Enhancement Decision
-  participant End as End
+  participant Output as Report Output
 
   PDF->>FAISS: load_pdf_to_faiss
   FAISS->>Planner: preview + plan
@@ -837,7 +837,7 @@ sequenceDiagram
   Expl->>Web: decide enhancement (<=3 searches)
   Web-->>Expl: authoritative context (optional)
   Expl-->>Dash: update dashboard
-  Expl-->>End: write report (md/pdf)
+  Expl-->>Output: write report (md/pdf)
 ```
 
 </details>
