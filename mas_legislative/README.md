@@ -651,17 +651,44 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  D["Scratchpad"] --> E["Primary Collision Detection"]
-  E --> R["Router"] --> J["Judge"] --> R
-  R --> V["Phase‑1 Validation"]
-  click E href "#advancedcollisiondetector" "CollisionDetector"
+  D["Scratchpad"]
+  R["Router"]
+  J["Judge"]
+  V["Phase‑1 Validation"]
+
+  %% Core path
+  D --> ACD["CollisionDetector"]
+  R --> ACD --> J --> R
+
+  %% Support agents
+  R --> CEV["ConstitutionEUVerifier"] --> J
+  R --> DEL["DelegationChecker"] --> J
+  R --> TMP["TemporalAgent"] --> J
+  R --> STR["StructureAgent"] --> J
+  R --> LNG["LanguageReviewer"] --> J
+
+  %% Validation
+  R --> V
+
+  %% Clickable nodes
+  click ACD href "mas_legislative/agents/collision_detector.py" "Open collision_detector.py"
+  click CEV href "mas_legislative/agents/constitution_eu_verifier.py" "Open constitution_eu_verifier.py"
+  click DEL href "mas_legislative/agents/delegation_checker.py" "Open delegation_checker.py"
+  click TMP href "mas_legislative/agents/temporal_agent.py" "Open temporal_agent.py"
+  click STR href "mas_legislative/agents/structure_agent.py" "Open structure_agent.py"
+  click LNG href "mas_legislative/agents/language_reviewer.py" "Open language_reviewer.py"
   click J href "#judge-node-runtime-eval--guidance" "Judge‑Details"
   click V href "#phase-1-validation-evidence--hierarchy" "Gates"
 ```
 
 | Node | Zweck | Link |
 |------|-------|------|
-| Primary Collision Detection | Kollisionsgrundlage | `mas_legislative/agents/collision_detector.py` |
+| CollisionDetector | Primäre Kollisionsanalyse | `mas_legislative/agents/collision_detector.py` |
+| ConstitutionEUVerifier | Verfassung/EU‑Konformität | `mas_legislative/agents/constitution_eu_verifier.py` |
+| DelegationChecker | Art. 80 GG (Inhalt/Zweck/Ausmaß) | `mas_legislative/agents/delegation_checker.py` |
+| TemporalAgent | Lex posterior, Übergänge, Fristen | `mas_legislative/agents/temporal_agent.py` |
+| StructureAgent | Gliederung/Verweisungen | `mas_legislative/agents/structure_agent.py` |
+| LanguageReviewer | Terminologie/Klarheit | `mas_legislative/agents/language_reviewer.py` |
 | Router | Agenten‑Abarbeitung | README (Abschnitt unten) |
 | Judge | Runtime Eval + Guidance | `mas_legislative/agents/eval_agent.py` |
 | Phase‑1 Validation | Evidence + Hierarchy | `mas_legislative/tools/quality_gates.py` |
@@ -751,19 +778,66 @@ flowchart LR
 </details>
 
 <details>
-  <summary>Runtime Loop – Sequence View (Router ↔ Judge)</summary>
+  <summary>Runtime Loop – Sequence View (End‑to‑End)</summary>
 
 ```mermaid
 sequenceDiagram
-  participant Router
-  participant Agent
-  participant Judge
-  Router->>Agent: run(chunk, context)
-  Agent-->>Judge: Finding
+  participant PDF as PDF Input
+  participant FAISS as FAISS Processing
+  participant Planner as Planner
+  participant Scratch as Scratchpad
+  participant Router as Router
+  participant ACD as CollisionDetector
+  participant CEV as ConstitutionEUVerifier
+  participant DEL as DelegationChecker
+  participant TMP as TemporalAgent
+  participant STR as StructureAgent
+  participant LNG as LanguageReviewer
+  participant Judge as Judge
+  participant V as Phase‑1 Validation
+  participant Dash as Collision Dashboard
+  participant Expl as Explainer
+  participant Web as Web Enhancement Decision
+  participant End as End
+
+  PDF->>FAISS: load_pdf_to_faiss
+  FAISS->>Planner: preview + plan
+  Planner->>Scratch: init scratchpad
+  Scratch->>Router: start
+
+  Router->>ACD: run(chunk, context)
+  ACD-->>Judge: Finding
   Judge-->>Router: decision/guidance
   alt retry_enforced / retry_deep
-    Router->>Agent: revised run (guided)
+    Router->>ACD: revised run (guided)
   end
+
+  Router->>CEV: run (conditional)
+  CEV-->>Judge: Finding
+  Judge-->>Router: decision/guidance
+
+  Router->>DEL: run (conditional)
+  DEL-->>Judge: Finding
+  Judge-->>Router: decision/guidance
+
+  Router->>TMP: run (conditional)
+  TMP-->>Judge: Finding
+  Judge-->>Router: decision/guidance
+
+  Router->>STR: run (conditional)
+  STR-->>Judge: Finding
+  Judge-->>Router: decision/guidance
+
+  Router->>LNG: run (conditional)
+  LNG-->>Judge: Finding
+  Judge-->>Router: decision/guidance
+
+  Router->>V: validate_phase1_gates
+  V-->>Expl: validated findings
+  Expl->>Web: decide enhancement (<=3 searches)
+  Web-->>Expl: authoritative context (optional)
+  Expl-->>Dash: update dashboard
+  Expl-->>End: write report (md/pdf)
 ```
 
 </details>
