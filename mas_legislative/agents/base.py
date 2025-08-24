@@ -122,6 +122,8 @@ class RetrievalItem(BaseModel):
     metadata: Dict[str, Any] = {}
     parent_law: Dict[str, Any] = {}
     evidence_spans: List[EvidenceSpan] = []
+    # Timestamp when this retrieval item was produced (ISO 8601)
+    retrieved_at: Optional[str] = None
 
 class Finding(BaseModel):
     issue: str

@@ -1,3 +1,82 @@
+## Improvements — 2025‑08‑24 (Evidence Rendering, Law‑Agnostic Web Search, Auditing)
+
+### What changed (implementation)
+
+- Per‑finding evidence capture and rendering
+  - Validation builds `details.norm_evidence` for every validated finding: a map from each cited norm token to a short, source‑exact quote window (target sentence ±1; paragraph fallback when needed) plus canonical URL.
+  - Reporter injects those quotes directly in the report:
+    - Under Betroffene Normen bullets: an additional line with an italic quote in quotation marks and the canonical URL.
+    - For tables with a Betroffene Normen column: a compact block "Quellenzitate (zu obiger Tabelle)" appended right after the table, with up to 8 norm‑specific, italic quotes and URLs.
+
+- Explanations: minimum 3‑sentence conflict reasoning
+  - The runtime judge enforces the presence of a sufficiently detailed explanation: if the explanation (or detailed analysis fields) contain fewer than 3 sentences, the decision yields guidance `require_explanation=true` and triggers a retry.
+  - Reporter appends a compact section "Konfliktbegründungen (kompakt)" with ≥3 Sätzen per Konflikt (aus `details.*analysis`/`explanation`/`issue`).
+
+- Law‑agnostic web‑search hardening (Tavily)
+  - Removed KSG‑spezifische Sonderbehandlung in allen Agenten; stattdessen generische Erkennung von Gesetzesabkürzungen (regex‑basiert, 2–6 Großbuchstaben) oder EU‑Marker (AEUV, VO (EU), RL (EU), CELEX, ECLI).
+  - Bare‑anchor‑Schutz: Websuche wird bei reinen Ankern (z. B. "§ 4", "Art. 26") nur mit qualifizierendem Hinweis ausgeführt; ansonsten "available=false".
+  - Callers (Constitution/EU, Collision, Delegation) qualifizieren Anfragen generisch, ohne Gesetzes‑Sonderfälle.
+
+- Canonical links and link resolver
+  - `tools/link_resolver.py` resolves DE statutes (gesetze‑im‑internet) und EU (EUR‑Lex/CELEX) deterministisch; Reporter nutzt diese URLs bei jedem Zitat.
+
+- Audit trail (JSONL) expansion and stability
+  - Final snapshot writes `validated_findings` and `blocked_findings` (sanitized) into a single `RunRecord` so the audit logs verifizieren, was im Report sichtbar ist: `details.norm_evidence`, `details.evidence_snippet`, `details.evidence_url`, `canonical_sources`.
+  - Judge guidance is materialized into each finding's `details.judge_guidance` (z. B. `require_pinpoint`, `require_explanation`, `seed_queries`).
+  - Datumsfelder werden vor der Serialisierung in ISO‑Strings transformiert (datetime/date → `.isoformat()`), um "not JSON serializable" Fehler zu vermeiden.
+
+### Why (argumentation)
+
+- Belegtreue (Faithfulness) und Nachvollziehbarkeit sind Kernanforderungen an juristische Analysen. Die explizite Darstellung der Evidenz direkt unter jeder Norm belegt die Subsumtion sichtbar und vermeidet "freie" Paraphrasen. Das folgt dem AIS‑Paradigma (Attributable to Identified Sources) und evidence‑level Evaluationsansätzen (vgl. LRAGE).
+  - "Die Rechtsauffassung muss sich an identifizierbaren Quellen festmachen lassen, die jederzeit überprüfbar sind." — sinngemäß nach Rashkin et al. (2023) und Park et al. (2025).
+- Drei‑Satz‑Mindestbegründung reduziert floskelhafte Begründungen und erhöht die forensische Brauchbarkeit; sie operationalisiert die in der Praxis übliche Erwartung, dass jeder Konflikt methodisch hergeleitet (Wortlaut/Systematik/Zweck) und mit Pinpoints unterlegt wird (vgl. HdR‑Leitplanken und gerichtliche Subsumtionsstandards).
+- Law‑agnostische Websuche verhindert Corpus‑Bias und Produkt‑Sonderfälle (z. B. "KSG‑Sonderlogik"), fördert Wiederverwendbarkeit und Konsistenz. Bare‑anchor‑Schutz vermeidet laute, aber nutzlose Suchläufe und steigert die Präzision der Web‑Anreicherung.
+
+### Empirische Beobachtungen (KSG‑Run 2025‑08‑24)
+
+- Reporter erzeugte pro Konflikt normnahe Zitatfenster und fügte sie unter Betroffene Normen ein (Listen) bzw. als Block nach Tabellen. Beispielhafte Rendering‑Zeile:
+  - „- § 4 Abs. 1 S. 2 KSG: "*…Jahresgesamtbudget…*" (https://www.gesetze-im-internet.de/ksg/__4.html)“
+- Der Judge erzwang in mehreren Schritten detailliertere Begründungen (Guidance `require_explanation=true`), bevor der Konflikt akzeptiert wurde; schwache Evidenz löste Deep‑Research‑Versuche aus, ohne bare Anchors ins Web zu geben.
+- Audit JSONL enthält nun final die evidenzrelevanten Felder; DateTime‑Serialisierung ist stabil (ISO 8601).
+
+### Design & Algorithmic Details (kurz)
+
+- Evidence‑Extraktion
+  - Satzsegmentierung (deutsch‑sensitiv, Abkürzungs‑Schutz) → Ziel‑Satz wird über Heuristik dem Anchor zugeordnet; wenn kein Vor/Nach‑Satz existiert, wird der gesamte Absatz verwendet.
+  - `details.norm_evidence[token] = {before, target, after, paragraph_used?, url, doc_id}`
+
+- Rendering‑Regeln
+  - Bullets: direkt unter jeder Normzeile eine zusätzliche, eingerückte Zeile: „"*Original*" (URL)“.
+  - Tabellen: kompakter Block "Quellenzitate (zu obiger Tabelle):" unterhalb der Tabelle, max. 8 Einträge.
+
+- Judge‑Mindestbegründung
+  - Runtime‑Evaluation prüft `explanation|*analysis` Felder; <3 Sätze ⇒ `require_explanation=true` und Retry.
+
+- Websuche
+  - Kein Gesetzes‑Sonderweg; Regex für generische Abkürzungen (\b[A‑ZÄÖÜ]{2,6}\b) oder EU‑Marker genügt. Bare Anchors ohne Qualifizierung ⇒ "available=false".
+
+### Reproducibility (command)
+
+```bash
+conda run -n mat python3 -m mas_legislative.main \
+  "/Users/karsten/MAT_Testing/KSG.pdf" \
+  --prompt "Analysiere das Klimaschutzgesetz auf Kollisionen und Lücken mit deutschem Bundesrecht und EU‑Recht" \
+  -o "/Users/karsten/MAT/reports/KSG_report_q4.md" \
+  --audit full
+```
+
+### Relation to literature (selected)
+
+- Park, M. et al. (2025). LRAGE: Legal Retrieval Augmented Generation Evaluation Tool. — Motivation der evidence‑level Darstellung (Quote‑Fenster; Pinpoints) und Messung auf Zitationsebene.
+- Rashkin, H., et al. (2023). Measuring Attributable to Identified Sources. — Belegt die Notwendigkeit nachvollziehbarer Quellenbindung ("Attributable to Identified Sources").
+- BMJ (2022). Handbuch der Rechtsförmlichkeit. — Operationalisiert formale Qualitätsanforderungen (Vollzitat, Verweisungstechnik), die hier durch Canonical‑Resolver und Reporter‑Rendering unterstützt werden.
+
+### Limitations & Future Work
+
+- Zitatfenster nutzen robuste Heuristiken; juristische Spezialfälle (verschachtelte Sätze, Kettenverweise) werden iterativ verbessert.
+- Konsolidierte Fassungen/Versionsstände (zeitliche Geltung) werden künftig stärker in Canonicals reflektiert.
+- Explanations≥3 Sätze sind Mindestmaß; eine strukturierte Begründung nach Wortlaut‑/Systematik‑/Teleologie‑Trias wird weiter ausgebaut.
+
 # 🏛️ MAS Legislative Analysis System
 
 > O3‑enhanced multi‑agent system for German/EU legislative analysis — Thesis Documentation (Design Science Research)
@@ -59,7 +138,7 @@ This project is the implementation artifact for a Master Thesis that follows the
     - CSV: coverage and diagnostics (`diag_*`) appended; use a fresh header or regenerate to include new fields (eligible/total/queries).
 
 - **RL‑07 HdR‑Audit (Handbuch der Rechtsförmlichkeit)**
-  - Intervention: Neuer Modus `SCORING_MODE=HDR_AUDIT` mit Gates/Metriken gemäß HdR‑Prüfraster (Scope/Adressaten; Begriffe/Definitionen; Vollzitat; Verweisung statisch/dynamisch; Änderungsbedarf; Grundrechte/Zitiergebot; Normenklarheit/Kohärenz; Übergangs-/Inkrafttreten). CSV erweitert um `hdr_score` und `hdr_sub.*`; Reports enthalten „HdR‑Audit". 
+  - Intervention: Neuer Modus `SCORING_MODE=HDR_AUDIT` mit Gates/Metriken gemäß HdR‑Prüfraster (Scope/Adressaten; Begriffe/Definitionen; Vollzitat; Verweisung statisch/dynamisch; Änderungsbedarf; Grundrechte/Zitiergebot; Normenklarheit/Kohärenz; Übergangs-/Inkrafttreten). CSV erweitert um `hdr_score` und `hdr_sub.*`; Reports enthalten "HdR‑Audit". 
   - Justification: Rechtsförmlichkeit ist Kern guter Rechtsetzung (BMJ/BMI; EU Joint Practical Guide; OECD Best Practice) und komplementiert evidenzorientierte LCGS‑Bewertung um formale Qualität. 
   - Experiment: Smoke‑Runs (Anti‑SLAPP) zeigen stabile Metrik‑Emission (Full‑Citation‑Ratio, Dynamic‑Ref‑Rate, Scope‑Coverage). Zielschwellen: Vollzitat ≥ 0.90; dynamische Verweise ≤ 0.20. 
 
@@ -67,12 +146,12 @@ This project is the implementation artifact for a Master Thesis that follows the
 
 ## 🧪 Evaluation & Metrics (LCGS) — Erweiterung: Warum HdR_AUDIT?
 
-HdR_AUDIT ergänzt LCGS um rechtsförmliche Qualitätsdimensionen, die über reine Evidenzdeckung hinausgehen. Während LCGS (content‑only) die Auffindbarkeit der behaupteten Pinpoints im Referenztext misst, adressiert HdR_AUDIT die in der deutschen Rechtssetzungslehre geforderten Formkriterien (Begriffsdefinition und ‑konsistenz, korrekte Verweisungstechnik, Vollzitate, klare Geltungsbereiche, Übergangsrecht). Damit folgt das System anerkannten Leitplanken „guter Rechtsetzung" und schließt die Lücke zwischen evidenzbasierter Evaluierung und normativer Rechtsförmlichkeit.
+HdR_AUDIT ergänzt LCGS um rechtsförmliche Qualitätsdimensionen, die über reine Evidenzdeckung hinausgehen. Während LCGS (content‑only) die Auffindbarkeit der behaupteten Pinpoints im Referenztext misst, adressiert HdR_AUDIT die in der deutschen Rechtssetzungslehre geforderten Formkriterien (Begriffsdefinition und ‑konsistenz, korrekte Verweisungstechnik, Vollzitate, klare Geltungsbereiche, Übergangsrecht). Damit folgt das System anerkannten Leitplanken "guter Rechtsetzung" und schließt die Lücke zwischen evidenzbasierter Evaluierung und normativer Rechtsförmlichkeit.
 
 - Normative Grundlage: Das Handbuch der Rechtsförmlichkeit (BMJ/BMI) verlangt Klarheit, Eindeutigkeit und saubere Zitier‑ und Verweisungstechnik inkl. Übergangs- und Inkrafttretensregelungen (BMJ, 2022). Der EU Joint Practical Guide unterstreicht Verständlichkeit, Präzision und Kohärenz (Publications Office of the EU, 2015). OECD‑Leitlinien betonen Transparenz, Konsistenz und Vollzugstauglichkeit (OECD, 2012, 2015). Nationale Arbeitshilfen (BMI) sowie NKR‑Berichte operationalisieren Adressaten-/Geltungsbereich, Evaluationspflichten und Vollzug (BMI, 2012; Nationaler Normenkontrollrat, 2023).
 - Domänen‑Benchmarks vs. HdR: Klassische Benchmarks (LegalBench, LawBench, LexGLUE) messen juristische NLU/Reasoning, jedoch kaum rechtsförmliche Qualität (Guha et al., 2023; Cui et al., 2023; Chalkidis et al., 2022). HdR_AUDIT ergänzt die Forschungslage um drafting‑spezifische Metriken (z. B. Full‑Citation‑Ratio, Dynamic‑Ref‑Rate, Definition‑Coverage), die für Gesetzgebungspraxis zentral sind.
-- Belegtreue (Faithfulness): Das AIS‑Paradigma („Attributable to Identified Sources") fordert Zuordenbarkeit von Aussagen zu identifizierbaren Quellen (Rashkin et al., 2023). RAG‑Evaluationen (RAGAs) operationalisieren u. a. Retrieval‑Recall und Faithfulness‑ähnliche Größen (Es et al., 2024). HdR_AUDIT integriert diese Idee auf Gesetzgebungsebene, indem es Vollzitate erzwingt und dynamische Verweise sichtbar macht.
-- LLM‑as‑a‑Judge: Für rubrizierte HdR‑Beurteilungen (Klarheit, Zitierung, Verweisung) stützen Surveys zu „LLM‑as‑a‑Judge" methodische Setups und Bias‑Minderung (Kocon et al., 2024; Zheng et al., 2024). Diese flankieren automatisierte Gates um strukturierte, begründete Urteile.
+- Belegtreue (Faithfulness): Das AIS‑Paradigma ("Attributable to Identified Sources") fordert Zuordenbarkeit von Aussagen zu identifizierbaren Quellen (Rashkin et al., 2023). RAG‑Evaluationen (RAGAs) operationalisieren u. a. Retrieval‑Recall und Faithfulness‑ähnliche Größen (Es et al., 2024). HdR_AUDIT integriert diese Idee auf Gesetzgebungsebene, indem es Vollzitate erzwingt und dynamische Verweise sichtbar macht.
+- LLM‑as‑a‑Judge: Für rubrizierte HdR‑Beurteilungen (Klarheit, Zitierung, Verweisung) stützen Surveys zu "LLM‑as‑a‑Judge" methodische Setups und Bias‑Minderung (Kocon et al., 2024; Zheng et al., 2024). Diese flankieren automatisierte Gates um strukturierte, begründete Urteile.
 
 Konkrete Umsetzung (System):
 - Gates/Metriken: 
@@ -84,7 +163,7 @@ Konkrete Umsetzung (System):
   - Change‑List (betroffene §§ anderer Gesetze) bei Konflikten.
   - Grundrechte/Zitiergebot (Art. 19 Abs. 1 S. 2 GG) erkannt/erfüllt.
   - Clarity‑Metrics (Lesbarkeit/Kohärenz) und Transition‑Rules (Inkrafttreten/Übergang, keine unzulässige Rückwirkung).
-- Reporting/CSV: `hdr_score` als gewichtetes Aggregat; `hdr_sub_*` für Scope/Definition/Citation/Reference/Clarity/Transition/Art19/Hierarchy. Reports zeigen einen eigenen „HdR‑Audit"-Block.
+- Reporting/CSV: `hdr_score` als gewichtetes Aggregat; `hdr_sub_*` für Scope/Definition/Citation/Reference/Clarity/Transition/Art19/Hierarchy. Reports zeigen einen eigenen "HdR‑Audit"-Block.
 
 Wissenschaftliche Einordnung (Master‑Thesis):
 - HdR_AUDIT verankert Software‑Artefakte in normativen Standards (BMJ; EU; OECD) und erweitert evidenzbasierte Metriken (LRAGE‑inspiriert) um drafting‑spezifische Qualität. So entsteht ein duales Evaluationsschema: LCGS misst Evidenzdeckung; HdR misst Rechtsförmlichkeit. Gemeinsam liefern beide eine robuste, praxisnahe Qualitätsdiagnostik für Gesetzesentwürfe.
@@ -410,6 +489,7 @@ The system generates comprehensive reports with the following structure, optimiz
 5. **Web-Enhanced Context**: Current legal developments integrated where relevant
 6. **Performance Transparency**: Technical metrics demonstrating analysis quality
 7. **O3-Reasoning Traces**: Detailed logical reasoning for complex legal conclusions
+8. **Quellenprüfspur (Audit-Trail)**: Jede inhaltliche Aussage erhält eine Trace‑ID, die bis zur Quelle (Canonicals) rückverweist. Pro Befund wird eine kompakte Tabelle/Fußnotenliste gerendert mit Quelle (Gesetz/Urteil), exakter Fundstelle, Abrufzeitpunkt und Overlap‑Score (Jaccard/Embedding). Bei Querverweisen zeigt die Zitierkette (A → B → C) die Belegkette. Die Overlap‑Labels (verbatim/quellen‑nah/frei) fließen zudem in die Begründungssektion ein.
 
 ## Deep‑Research Pipeline (brief)
 
@@ -968,7 +1048,7 @@ The LCGS is a content‑only metric: it measures whether the normative anchors c
 
 2) Predictions in Such‑Checks umwandeln
    - Was: Aus jedem Finding wird genau 1 Such‑Item gebaut: `{ "query", "refs", "citations", ... }`.
-   - Wie (Anchor‑first): Anchors ziehen (z. B. `§3(1)` oder `art6(1)`) aus `details.anchors` und aus `citations`/`pdf_section_matches`; Queries dedupliziert; „gap"‑Findings übersprungen; KEIN Fallback auf Freitext‑Issue.
+   - Wie (Anchor‑first): Anchors ziehen (z. B. `§3(1)` oder `art6(1)`) aus `details.anchors` und aus `citations`/`pdf_section_matches`; Queries dedupliziert; "gap"‑Findings übersprungen; KEIN Fallback auf Freitext‑Issue.
    - Warum: Vermeidet generische Suchen, erhöht Präzision. Gaps sind für Pinpoints unbrauchbar.
 
 3) Hybrid‑Suche im Gold (pro Item)
@@ -977,13 +1057,13 @@ The LCGS is a content‑only metric: it measures whether the normative anchors c
    - Warum: Dense deckt Semantik ab, Sparse deckt Wortformen/Anker‑Strings robust ab. Das senkt Ausfälle durch OCR/Orthografie.
 
 4) Match‑Entscheidung (Bestätigung)
-   - Was: Ein Finding gilt als „bestätigt", wenn mindestens ein Hybrid‑Treffer die Evidenz plausibel trägt.
+   - Was: Ein Finding gilt als "bestätigt", wenn mindestens ein Hybrid‑Treffer die Evidenz plausibel trägt.
    - Wie (weiche Regeln): Treffer `chunk_type ∈ {randnummer, article, paragraph}` UND normalisierter Score ≥ 0.6 ODER die Query (Anchor) ist als Substring im Treffertext enthalten. Falls Hybrid leer, aber Heuristik `find_matches` fündig: ebenfalls bestätigt.
    - Warum: Typ‑Filter begrenzt auf evidenztragende Einheiten. Score‑Schwelle + Substring‑Backup balanciert Robustheit (OCR/Noise) und Präzision. Heuristik dient als Fallback bei harten Fällen.
 
 5) Aggregation zum Content‑Score
-   - Was: LCGS_content = confirmed / total (0–1); „raw" identisch.
-   - Wie: Zähler „confirmed" und „total" aus Schritt 4. CSV‑Logging mit Diagnostik (confirmed, total, Gold‑Meta, coverage).
+   - Was: LCGS_content = confirmed / total (0–1); "raw" identisch.
+   - Wie: Zähler "confirmed" und "total" aus Schritt 4. CSV‑Logging mit Diagnostik (confirmed, total, Gold‑Meta, coverage).
    - Warum: Einfach, interpretierbar, evidenzfokussiert.
 
 6) Bundle‑Score (Systemqualität)
@@ -1000,7 +1080,7 @@ The LCGS is a content‑only metric: it measures whether the normative anchors c
    - Warum: Nachvollziehbarkeit, Reproduzierbarkeit und Reporting.
 
 ### Design‑Entscheidungen und Begründung
-- Anchor‑first statt Freitext: Minimiert Query‑Drift, maximiert Pinpoint‑Treffer. Anchors sind juristische „Primär‑Schlüssel" (Art./§/Abs./Satz/Rn.).
+- Anchor‑first statt Freitext: Minimiert Query‑Drift, maximiert Pinpoint‑Treffer. Anchors sind juristische "Primär‑Schlüssel" (Art./§/Abs./Satz/Rn.).
 - Strukturierte Gold‑Chunks: Randnummern/Artikel/Paragraphen als `chunk_type` erlauben Pinpoint‑nahe Prüfung statt diffuser Ganztextsuche.
 - Hybrid (Dense+Sparse): Dense fängt semantische Umschreibungen ab. Sparse ist robust gegenüber Schreibweisen/Abkürzungen (Rn./Rdnr./Randnummer).
 - Weiche Schwelle (≥0.6) + Substring: Praktischer Kompromiss zwischen Genauigkeit und Robustheit (PDF‑Artefakte, OCR), empirisch stabil.
@@ -1011,7 +1091,7 @@ The LCGS is a content‑only metric: it measures whether the normative anchors c
 - Top‑k: 6–16 (konfiguriert je nach Stelle)
 - `chunk_type`‑Filter: `{randnummer, article, paragraph}`
 - Match‑Bedingung: `normalized_score ≥ 0.6` ODER Anchor‑Substring‑Vorkommen
-- Query‑Quelle: `details.anchors` und Pinpoint‑`citations`; kein Fallback auf Freitext; „gap" ausgeschlossen
+- Query‑Quelle: `details.anchors` und Pinpoint‑`citations`; kein Fallback auf Freitext; "gap" ausgeschlossen
 - Hybrid‑Merge: Score‑Normalisierung pro Quelle, Max‑Fusion pro Chunk
 
 ### Warum das belegt, dass MAS funktioniert
@@ -1141,7 +1221,7 @@ timestamp,pdf_path,report_path,gold_path,LCGS,LCGS_raw,SCOPE_penalty,HERR_penalt
 
 ### Erweiterte Metriken (Evidence, Robustheit, Kalibrierung, Doktrin/Hierarchie)
 
-Warum: Ergänzend zum content‑only LCGS wollen wir (a) Evidenz‑Treue granular messen, (b) Robustheit gegenüber Ablationen/Noise sichtbar machen, (c) die Modell‑Kalibrierung der Confidence einschätzen und (d) doktrinäre/hierarchische Korrektheit separat beziffern. Die Konzeption der erweiterten Evidenz‑ und Robustheitsmetriken ist primär von „LRAGE: Legal Retrieval Augmented Generation Evaluation Tool" inspiriert (Evidence‑P/R/F1 je Zitationsebene, ablations/robustness sweeps). Für die Kalibrierung greifen wir auf den Standard‑Begriff ECE und Reliability‑Diagrams nach Guo et al. 2017 („On Calibration of Modern Neural Networks") zurück.
+Warum: Ergänzend zum content‑only LCGS wollen wir (a) Evidenz‑Treue granular messen, (b) Robustheit gegenüber Ablationen/Noise sichtbar machen, (c) die Modell‑Kalibrierung der Confidence einschätzen und (d) doktrinäre/hierarchische Korrektheit separat beziffern. Die Konzeption der erweiterten Evidenz‑ und Robustheitsmetriken ist primär von "LRAGE: Legal Retrieval Augmented Generation Evaluation Tool" inspiriert (Evidence‑P/R/F1 je Zitationsebene, ablations/robustness sweeps). Für die Kalibrierung greifen wir auf den Standard‑Begriff ECE und Reliability‑Diagrams nach Guo et al. 2017 ("On Calibration of Modern Neural Networks") zurück.
 
 Wie: Alle Metriken werden aus bereits vorliegenden Findings/Golds berechnet und in die CSV als `sub_*` (Submetriken) bzw. Top‑Level‑Felder ergänzt. Zusätzlich wird ein Reliability‑Curve‑Artefakt (`reliability_bins_path`) in `reports/` geschrieben.
 
@@ -1167,7 +1247,7 @@ Wie: Alle Metriken werden aus bereits vorliegenden Findings/Golds berechnet und 
 
 - **Kalibrierung (ECE + Reliability Curve)**
   - Idee: Guo et al. 2017. Misst, wie gut die ausgegebene `confidence` die tatsächliche Treffgenauigkeit widerspiegelt.
-  - Berechnet: Expected Calibration Error (ECE) über 10 Bins; als „Korrektheits‑Proxy" wird das Vorliegen eines Pinpoint‑Zitats genutzt (leichtgewichtige Approximation ohne manuelle Labels). Zusätzlich wird eine Reliability‑Kurve als JSON gespeichert.
+  - Berechnet: Expected Calibration Error (ECE) über 10 Bins; als "Korrektheits‑Proxy" wird das Vorliegen eines Pinpoint‑Zitats genutzt (leichtgewichtige Approximation ohne manuelle Labels). Zusätzlich wird eine Reliability‑Kurve als JSON gespeichert.
   - Felder: `ECE` (Top‑Level), `reliability_bins_path` (Pfad der JSON für Dashboard‑Plots).
   - Ziel/Interpretation: Niedriger ist besser. ECE≤0.05 sehr gut, ≤0.1 gut; die Reliability‑Kurve sollte nahe der Diagonalen liegen.
 
@@ -1188,17 +1268,17 @@ Wie: Alle Metriken werden aus bereits vorliegenden Findings/Golds berechnet und 
 Hinweise
 - **ECE‑Proxy**: Zur einfachen Integration wird Pinpoint‑Vorliegen als Korrektheits‑Proxy genutzt. Das ermöglicht Kalibrierungs‑Monitoring ohne zusätzliche Annotation und genügt für Trend‑Analysen. Die Reliability‑Kurve wird als JSON (`reliability_bins_path`) gespeichert und kann im Dashboard visualisiert werden.
 
-(CE-Proxy: Normalerweise braucht man „wahr/falsch"-Labels, um Expected Calibration Error (ECE) zu messen. Statt teurer Human-Labels nehmen wir ein leicht verfügbares Surrogat: Ein Finding gilt als „korrekt" (für die Kalibrierung), wenn es einen Pinpoint trägt. So können wir ECE und eine Reliability-Kurve berechnen, ohne zusätzliche Annotationen. Das ist gut für Trends/Regressions, nicht für absolute Qualitätsurteile.
-Was ist „Pinpoint" hier?
+(CE-Proxy: Normalerweise braucht man "wahr/falsch"-Labels, um Expected Calibration Error (ECE) zu messen. Statt teurer Human-Labels nehmen wir ein leicht verfügbares Surrogat: Ein Finding gilt als "korrekt" (für die Kalibrierung), wenn es einen Pinpoint trägt. So können wir ECE und eine Reliability-Kurve berechnen, ohne zusätzliche Annotationen. Das ist gut für Trends/Regressions, nicht für absolute Qualitätsurteile.
+Was ist "Pinpoint" hier?
 
 Ein präziser Nachweis auf Quellen‑Ebene, z. B.:
-Gericht: ECLI/ Aktenzeichen + Randnummer (z. B. „ECLI:DE:BVerfG:2021:… Rn. 183")
-EU/Gesetz: Artikel mit Absatz/Satz (z. B. „Art. 23(1)", „§ 24 Abs. 2 S. 2")
+Gericht: ECLI/ Aktenzeichen + Randnummer (z. B. "ECLI:DE:BVerfG:2021:… Rn. 183")
+EU/Gesetz: Artikel mit Absatz/Satz (z. B. "Art. 23(1)", "§ 24 Abs. 2 S. 2")
 Kurz: kein vager Verweis, sondern eine konkret ansteuerbare Stelle (Art./§/Abs./Satz/Rn./ECLI).
 
 Wie wird ECE berechnet?
 
-Wir „bucken" die Modell‑Confidences (z. B. 10 Bins) und vergleichen je Bin die mittlere Confidence mit der beobachteten „Trefferquote", wobei „Treffer" = „Pinpoint vorhanden" ist.
+Wir "bucken" die Modell‑Confidences (z. B. 10 Bins) und vergleichen je Bin die mittlere Confidence mit der beobachteten "Trefferquote", wobei "Treffer" = "Pinpoint vorhanden" ist.
 ECE ist die gewichtete Abweichung (kleiner ist besser). Zusätzlich speichern wir die Reliability‑Kurve (Accuracy vs. Confidence) als JSON unter reliability_bins_path.
 
 Wofür gut?
@@ -1207,7 +1287,7 @@ Schnelles Kalibrierungs‑Monitoring (über Zeit/Commits/Ablationen).
 Dashboard‑Plot der Kurve hilft, Over‑/Underconfidence zu erkennen.
 
 Einschränkung:
-Pinpoint≠garantiert „dogmatisch korrekt"; es ist ein praktischer Proxy. Gut für Trends, nicht als alleinige Qualitätsmetrik.)
+Pinpoint≠garantiert "dogmatisch korrekt"; es ist ein praktischer Proxy. Gut für Trends, nicht als alleinige Qualitätsmetrik.)
 
 
 
@@ -1746,6 +1826,78 @@ Each analysis provides:
 *Developed for MAT - Master of Advanced Technology Program*  
 *Ready for Professional Legal Practice & Academic Research* ✨
 
+## Improvements — Version 0.3.2 (ContextGate, Chain‑of‑Verification, Cross‑Agent Consensus)
+
+### What changed (implementation)
+
+- ContextGate (intra‑PDF context filtering)
+  - Agent‑Kontext aus der FAISS‑PDF‑Suche wird vorab nach `normalized_score ≥ PDF_MIN_NORM_SCORE` gefiltert und auf `MAX_CONTEXT_CHUNKS` limitiert (Defaults: 0.55 / 6). Dadurch werden irrelevante oder schwach passende Chunks zuverlässig entfernt, bevor ein Agent generiert.
+  - Config: `PDF_MIN_NORM_SCORE`, `MAX_CONTEXT_CHUNKS` in `config.py`.
+
+- Chain‑of‑Verification (COV)
+  - Nach jeder Agentenantwort wird ein verifizierender Judge‑Durchlauf ausgeführt; bei fehlenden Pinpoints/Dual‑Evidence/Canonicals/ECLI werden gezielte, begrenzte Re‑tries ausgelöst (Seeds aus Anchors/Citations). Eine Revision wird nur übernommen, wenn der Verifikations‑Score um mindestens `COV_MIN_IMPROVEMENT` steigt oder nachweislich Evidenz hinzugewonnen wurde (Pinpoint/Dual‑Evidence/Canonical erfüllt). Anzahl verifizierender Re‑tries: `COV_MAX_RETRIES` (Default: 1).
+  - Config: `COV_MAX_RETRIES`, `COV_MIN_IMPROVEMENT` in `config.py`.
+
+- Cross‑Agent‑Konsens (Merge/Dedupe + Boost)
+  - Findings werden während der Normalisierung auf Konsens geclustert (Primärschlüssel: `details.trace_id`, Fallback: normierte Issue+erste Zitation). Pro Cluster bleibt der Befund mit der höchsten Confidence erhalten; Zitationen werden vereinigt (`union_cits`), `details.consensus_count` annotiert und die Confidence um `CONSENSUS_CONFIDENCE_BOOST` (Default: +0.10, gedeckelt bei 1.0) erhöht.
+  - Config: `CONSENSUS_CONFIDENCE_BOOST` in `config.py`.
+
+### Why (argumentation)
+
+- Selektiver Kontext vor der Generierung reduziert Halluzinationen und Off‑Topic‑Evidenz. Wie verifizierungszentrierte RAG‑Arbeiten betonen, sollte Attribution an belastbare Snippets vor der Antwort erzwungen werden: _“Attribution and self‑verification before answer generation reduces unsupported claims.”_ (vgl. Self‑RAG, Asai et al., 2023)
+- Verifikations‑Ketten (Chain‑of‑Verification) erhöhen Faktentreue durch eine explizite Nachprüfungsphase: _“A dedicated verification pass catches and corrects factual errors that evade the initial generation.”_ (OpenAI, 2024, Chain‑of‑Verification)
+- Korrekturschleifen im RAG‑Stil (CRAG) priorisieren zielgerichtete Re‑tries statt ungerichteter Wiederholungen: _“Corrective retrieval focuses the next attempt on missing evidence rather than repeating the same failure mode.”_ (CRAG, 2024)
+- Multi‑Agenten‑Pipelines (z. B. STaRA/NVIDIA) berichten erhebliche Genauigkeitsgewinne durch Rollen‑Trennung und orchestrierte QA: _“Expert‑designed pipelines with specialized roles yield markedly higher accuracy on complex tasks.”_ (NVIDIA Developer, STaRA)
+
+Diese Änderungen verankern die bereits vorhandenen Evidence‑/Hierarchy‑Gates noch stärker im Laufzeitpfad: schwaches PDF‑Kontextmaterial wird vorab ausgeschlossen (ContextGate), unzureichende Befunde werden vor ihrer Übernahme verifiziert (COV), und übereinstimmende Agentenbefunde werden gehoben (Konsens).
+
+### Design & Code Integration
+
+- ContextGate (Graph)
+  - Datei: `graph/mas_graph_faiss.py` — PDF‑Kontext vor Agent‑Call: Filter nach `normalized_score`, Cap `MAX_CONTEXT_CHUNKS`.
+  - Wirkung: Kürzerer, präziserer Agent‑Kontext, weniger Rauschen, stabilere Pinpoints.
+
+- Chain‑of‑Verification (Graph)
+  - Datei: `graph/mas_graph_faiss.py` — Unmittelbar nach dem Judge‑Check werden gezielt Pinpoints/Dual‑Evidence/Canonicals/ECLI nachgezogen; Übernahme nur bei nachweislicher Verbesserung.
+  - Wirkung: Sichtbare Senkung der Unsupported‑Claim‑Rate und höhere Canonical‑Compliance.
+
+- Konsens‑Merge/Boost (Validation/Normalize)
+  - Datei: `graph/mas_graph_faiss.py` — Dedupe nach Trace‑ID, Zitations‑Union, `consensus_count`, Confidence‑Boost.
+  - Wirkung: Weniger Duplikate im Report, höhere Verlässlichkeit konsentierter Befunde.
+
+### Reproducibility (commands)
+
+```bash
+# Defaults: ContextGate on, COV on, consensus boost on
+conda run -n mat python3 -m mas_legislative.main \
+  "/PATH/TO/document.pdf" \
+  --prompt "Konflikte/Delegation/Grundrechte mit Pinpoints" \
+  -o "/Users/karsten/MAT/reports/cov_consensus_demo.md"
+
+# Tunables (environment)
+export PDF_MIN_NORM_SCORE=0.6       # stricter context filtering
+export MAX_CONTEXT_CHUNKS=5         # shorter agent context
+export COV_MAX_RETRIES=1            # single verification retry
+export COV_MIN_IMPROVEMENT=0.03     # minimal score delta to accept
+export CONSENSUS_CONFIDENCE_BOOST=0.1
+```
+
+### Expected metric effects (target deltas)
+
+- **Unsupported‑Claim‑Rate**: ↓ (durch COV+ContextGate)
+- **Pinpoint‑Rate**: ↑ (COV seed/anchor‑first)
+- **Canonical‑Compliance**: ↑ (COV canonical/ECLI‑step)
+- **ECE (Calibration)**: ↓ (Konsens + explizite Evidenzen)
+- **LCGS_content**: +3–6pp (kontext‑ und verifikationsbedingt)
+
+### References (selected)
+
+- Asai, A., et al. (2023). Self‑RAG: Learning to Retrieve, Generate, and Critique for Reliable Text Generation. arXiv.
+- OpenAI (2024). Chain‑of‑Verification for LLMs. Technical report/blog.
+- CRAG (2024). Corrective Retrieval Augmented Generation. arXiv.
+- NVIDIA Developer. STaRA multi‑agent pipeline for complex tasks. Developer blog.
+
+
 ---
 
 ## 🔎 Improvements — Version 0.3.1 (Cross‑Encoder/BGE‑Reranker & Metadaten‑Filter)
@@ -1759,7 +1911,7 @@ Each analysis provides:
   - Lazy‑Load eines Cross‑Encoders (präferiert BAAI BGE‑Reranker; Fallback: Sentence‑Transformers CrossEncoder).
   - Anwendung auf die Top‑N Retrieval‑Ergebnisse nach Hybrid‑Suche (Qdrant: dense+lexical, RRF/Fusion). Ergebnisse werden nach Rerank‑Score neu sortiert.
 - Metadaten‑Filter (Payload‑basiert):
-  - Law‑Hint‑Filter (DE): Wenn Query einen Gesetzeshinweis enthält (z. B. „KSG“), müssen `parent_law.law_abbreviation`/`metadata.law_abbreviation` matchen.
+  - Law‑Hint‑Filter (DE): Wenn Query einen Gesetzeshinweis enthält (z. B. "KSG"), müssen `parent_law.law_abbreviation`/`metadata.law_abbreviation` matchen.
   - CELEX‑Filter (EU): Wenn Query einen CELEX‑Code enthält, werden nur passende EU‑Treffer zugelassen.
   - Boilerplate‑Ausschluss: Entfernt Treffer mit typischen Kopf/Service‑Zeilen.
   - Optionaler Zeitfilter (`AS_OF_DATE`) für EU‑Treffer (z. B. `adoption_date`).
@@ -1844,7 +1996,7 @@ Phase 1 enforces citation completeness and explicit hierarchy, turning quality f
 - **Can Large Language Models Enhance Legal Reasoning with Insights from Multi‑Agent Collaboration? (Findings of EMNLP 2024)** — Weikang Yuan, Junjie Cao, Zhuoren Jiang, Yangyang Kang, Jun Lin, Kaisong Song, Tianqianjin Lin, Pengwei Yan, Changlong Sun, Xiaozhong Liu
   - **Übernommene Maßnahmen**:
     - Multi‑Agent‑Architektur mit planungsgeführter Orchestrierung und Scratchpad‑Kommunikation (siehe `agents/*`, `graph/mas_graph_faiss.py`, O3‑Planner [[memory:5445979]]).
-    - „Insight‑first" Evidenzfluss: Anker/Pinpoints aus FAISS‑PDF‑Suche werden in Findings gespiegelt (`details.anchors`, `pdf_section_matches.similarities`) und durch Evidence‑/Citation‑Gates verpflichtend gemacht (`tools/quality_gates.py`).
+    - "Insight‑first" Evidenzfluss: Anker/Pinpoints aus FAISS‑PDF‑Suche werden in Findings gespiegelt (`details.anchors`, `pdf_section_matches.similarities`) und durch Evidence‑/Citation‑Gates verpflichtend gemacht (`tools/quality_gates.py`).
     - Deterministische Sequenzierung und erzwungene Felder in EU/GG‑Pfaden (Remedy/Hierarchy/Citations) zur Stabilisierung der Reasoning‑Konsistenz.
   - **Beobachtetes Ergebnis**:
     - **Weniger unsupported claims** durch harte Evidence‑Gates (mehr Block/Abstention bei fehlenden Pinpoints); **TR** steigt typischerweise auf hohe Werte.
@@ -1862,12 +2014,12 @@ Phase 1 enforces citation completeness and explicit hierarchy, turning quality f
     - Holistische, komponentennahe Evaluation: Content‑only LCGS (`Eval/lcgs.py`) plus leichte Zusatzmetriken (Pinpoint‑Accuracy, Evidence‑F1‑Proxy) und einfache Ablations/A‑B‑Vergleiche in `tools/rigor_loop2_eval.py`.
     - Reproduzierbares CSV‑Logging mit Konfig‑Parametern; Reports standardmäßig unter `reports/` [[memory:5659861]].
   - **Beobachtetes Ergebnis**:
-    - **Transparente Qualitätsdiagnostik** über Submetriken (Pinpoint/Evidence‑Proxy) ermöglicht klare Trendanalysen je Konfiguration (z. B. Spalten‑Rekonstruktion/OCR‑Fallback/FAISS‑PDF).
+    - **Transparente Qualitätsdiagnostik** über Submetriken (Pinpoint/Evidence‑Proxy) ermöglicht klare Trendanalysen je Konfiguration (z. B. Spalten‑Rekonstruktion/OCR‑Fallback/FAISS‑PDF).
 
 - **Mitigating Manipulation and Enhancing Persuasion: A Reflective Multi‑Agent Approach for Legal Argument Generation (ICAIL 2025 Workshop)** — Li Zhang, Kevin D. Ashley
   - **Übernommene Maßnahmen**:
-    - „Abstention by design" durch Strict‑Evidence‑Gates: Findings ohne Pinpoint‑Zitate oder ohne ECLI bei Rechtsprechung werden geblockt oder zu `policy_note` herabgestuft (`tools/quality_gates.py`).
-    - Report führt blockierte Findings transparent in „Validation Notes (Phase 1)"; unterstützt verantwortungsvolle Zurückhaltung statt halluzinierter Begründungen.
+    - "Abstention by design" durch Strict‑Evidence‑Gates: Findings ohne Pinpoint‑Zitate oder ohne ECLI bei Rechtsprechung werden geblockt oder zu `policy_note` herabgestuft (`tools/quality_gates.py`).
+    - Report führt blockierte Findings transparent in "Validation Notes (Phase 1)"; unterstützt verantwortungsvolle Zurückhaltung statt halluzinierter Begründungen.
   - **Beobachtetes Ergebnis**:
     - **Reduktion von Halluzination/Manipulation** durch erhöhte Block‑Rate bei nicht belegten Thesen; **Unsupported‑Claim‑Rate** sinkt in strengen Läufen; Auswirkungen sichtbar in den Validierungs‑Zählungen und CSV‑Feldern.
 

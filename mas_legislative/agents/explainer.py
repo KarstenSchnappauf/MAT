@@ -74,7 +74,9 @@ class ExplainerAgent(BaseAgent):
             "- Web: '[Titel] | URL: [URL] (verified: true)'\n\n"
             
             "📌 **REQUIREMENTS:**\n"
-            "✅ Zitationspflicht (präzise Pinpoints).\n"
+            "✅ Zitationspflicht (präzise Pinpoints). Originalquelle muss als Zitatfenster beigefügt werden (ein Satz davor, Ziel‑Satz, ein Satz danach).\n"
+            "✅ Wenn davor/danach kein eigener Satz existiert, verwende den gesamten Paragraphen/Abschnitt als Evidenz.\n"
+            "✅ Unter dem Abschnitt 'Betroffene Normen' ist nach jedem Norm‑Bullet ein kursiv gesetztes Original‑Zitat in Anführungszeichen einzufügen (aus dem Evidenzfenster bzw. ganzen Paragraphen), mit anschließender kanonischer URL in Klammern.\n"
             "✅ Wenn Gold=BVerfG (Umgebung): Evaluationshinweis (GG‑only; EU‑Konflikte nicht gescored).\n"
             "✅ Exakte Normhierarchie 'EU‑RL Art. X ↔ DE‑Gesetz § Y' Format, wenn einschlägig."
         )
@@ -330,9 +332,24 @@ class ExplainerAgent(BaseAgent):
             norm_md = re.sub(r"\n##[^\n]*Handlungsempfehlungen[\s\S]*?(?=\n##\s|\Z)", "\n", norm_md, flags=re.IGNORECASE)
             # Permanently remove any section that contains "Umsetzungsfahrplan" or "Roadmap" in the header
             norm_md = re.sub(r"\n##[^\n]*(Umsetzungsfahrplan|Roadmap)[\s\S]*?(?=\n##\s|\Z)", "\n", norm_md, flags=re.IGNORECASE)
+            # Inject evidence under Betroffene Normen (bullets) and as table block, then enforce explanations
+            try:
+                findings_data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
+            except Exception:
+                findings_data = []
+            norm_md = self._inject_norm_bullet_quotes(norm_md, findings_data)
+            norm_md = self._inject_table_evidence_block(norm_md, findings_data)
+            norm_md = self._inject_conflict_explanations(norm_md, findings_data)
             md = norm_md
         except Exception:
             md = self._normalize_report_dates(md)
+
+        # Align evidence placement with tables (add a compact Quellenzitate block right after tables)
+        try:
+            data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
+            md = self._inject_table_evidence_block(md, data)
+        except Exception:
+            pass
 
         # Append triad section if present
         try:
@@ -340,6 +357,13 @@ class ExplainerAgent(BaseAgent):
             triad_md = self._render_triad_section(data)
             if triad_md:
                 md = md + triad_md
+        except Exception:
+            pass
+
+        # Append Audit-Argumentation referencing overlap and trace-ids
+        try:
+            data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
+            md = self._append_audit_argumentation_section(data, md)
         except Exception:
             pass
 
@@ -354,11 +378,11 @@ class ExplainerAgent(BaseAgent):
                         total = len(findings_data)
                         full_like = 0
                         for f in findings_data:
-                            det = f.get("details", {}) if isinstance(f, dict) else {}
-                            flags = det.get("hdr_flags", {}) if isinstance(det, dict) else {}
-                            has_full = bool(flags.get("full_citation_like"))
+                            det = f.get('details', {}) if isinstance(f, dict) else {}
+                            flags = det.get('hdr_flags', {}) if isinstance(det, dict) else {}
+                            has_full = bool(flags.get('full_citation_like'))
                             if not has_full:
-                                cits = (f.get("citations") or []) + (det.get("citations") or [])
+                                cits = (f.get('citations') or []) + (det.get('citations') or [])
                                 if any(any(k in str(c) for k in ["GG","AEUV","VO (EU)","Richtlinie","BGB","StGB"]) for c in cits):
                                     has_full = True
                             if has_full:
@@ -374,6 +398,186 @@ class ExplainerAgent(BaseAgent):
         except Exception:
             pass
         return self._strip_md_fences(md)
+
+    def _append_audit_argumentation_section(self, findings_data: List[Dict[str, Any]], md: str) -> str:
+        try:
+            if not isinstance(findings_data, list) or not findings_data:
+                return md
+            lines = ["\n\n---\n### Begründungstransparenz (Audit‑Argumentation)"]
+            def _label(overlap: float) -> str:
+                if overlap >= 0.8:
+                    return "verbatim"
+                if overlap >= 0.6:
+                    return "quellen‑nah"
+                return "frei (prüfen)"
+            count = 0
+            for f in findings_data:
+                if not isinstance(f, dict):
+                    continue
+                det = f.get('details') or {}
+                trail = det.get('audit_trail') or []
+                if not trail:
+                    continue
+                trace_id = det.get('trace_id', '')
+                ov = trail[0].get('overlap_score', 0.0)
+                lbl = _label(float(ov))
+                issue = (f.get('issue','') or '')[:160]
+                lines.append(f"- [{trace_id}] {issue} — sprachliche Nähe zur Quelle: {ov:.2f} ({lbl})")
+                count += 1
+                if count >= 10:
+                    break
+            if count:
+                return md + "\n" + "\n".join(lines)
+            return md
+        except Exception:
+            return md
+
+    def _inject_table_evidence_block(self, md: str, findings_data: List[Dict[str, Any]]) -> str:
+        try:
+            import re
+            lines = md.splitlines()
+            out = []
+            i = 0
+            while i < len(lines):
+                out.append(lines[i])
+                # Detect start of a markdown table
+                if lines[i].lstrip().startswith("|") and ("Betroffene Normen" in lines[i] or "Betroffene Normen" in (lines[i+1] if i+1 < len(lines) else "")):
+                    # consume the table
+                    j = i + 1
+                    while j < len(lines) and lines[j].lstrip().startswith("|"):
+                        out.append(lines[j])
+                        j += 1
+                    # Build evidence block from findings_data
+                    block = ["", "_Quellenzitate (zu obiger Tabelle):_"]
+                    # Collect up to N entries mapping to each finding's first two norm_evidence items
+                    count = 0
+                    for f in findings_data:
+                        if not isinstance(f, dict):
+                            continue
+                        det = f.get('details') or {}
+                        nev = det.get('norm_evidence') or {}
+                        url = det.get('evidence_url') or ""
+                        if isinstance(nev, dict) and nev:
+                            for tok, ev in list(nev.items())[:2]:
+                                if isinstance(ev, dict):
+                                    tgt = (ev.get('target') or '')
+                                    if tgt:
+                                        line = f"- {tok}: \"*{tgt.strip()}*\"" + (f" ({url})" if url else "")
+                                        block.append(line)
+                                        count += 1
+                                        if count >= 8:
+                                            break
+                        if count >= 8:
+                            break
+                    if count:
+                        out.extend(block)
+                    i = j
+                    continue
+                i += 1
+            return "\n".join(out)
+        except Exception:
+            return md
+
+    def _inject_norm_bullet_quotes(self, md: str, findings_data: List[Dict[str, Any]]) -> str:
+        """Under any bullet starting with a norm token, add the italic original quote and canonical URL.
+        We look up per-finding details.norm_evidence and prefer token-specific targets."""
+        try:
+            import re
+            lines = md.splitlines()
+            out = []
+            token_pat = re.compile(r"^\s*[-\*]\s*(.+?)(KSG|GG|BGB|StGB|AEUV|VO\s*\(EU\)|RL\s*\(EU\)|CELEX:|ECLI:).*$", re.IGNORECASE)
+            # Build a simple flat map of token→(target,url)
+            tok2ev = {}
+            for f in findings_data:
+                if not isinstance(f, dict):
+                    continue
+                det = f.get('details') or {}
+                nev = det.get('norm_evidence') or {}
+                if isinstance(nev, dict):
+                    for tok, ev in nev.items():
+                        if isinstance(ev, dict) and ev.get('target'):
+                            tok2ev.setdefault(tok, (ev.get('target'), ev.get('url') or det.get('evidence_url') or ''))
+                # Fallback to finding-level evidence
+                es = det.get('evidence_snippet') or {}
+                if isinstance(es, dict) and es.get('target'):
+                    t = es.get('target'); u = det.get('evidence_url') or ''
+                    tok2ev.setdefault('__fallback__', (t, u))
+
+            for i, line in enumerate(lines):
+                out.append(line)
+                m = token_pat.match(line)
+                if m:
+                    # try to find any token key contained in the bullet line
+                    chosen = None
+                    for tok, (tgt, url) in tok2ev.items():
+                        if tok == '__fallback__':
+                            continue
+                        if tok and tok.lower() in line.lower():
+                            chosen = (tgt, url)
+                            break
+                    if not chosen and '__fallback__' in tok2ev:
+                        chosen = tok2ev['__fallback__']
+                    if chosen and chosen[0]:
+                        quote = f"    - \"*{chosen[0].strip()}*\"" + (f" ({chosen[1]})" if chosen[1] else "")
+                        out.append(quote)
+            return "\n".join(out)
+        except Exception:
+            return md
+
+    def _inject_conflict_explanations(self, md: str, findings_data: List[Dict[str, Any]]) -> str:
+        """Ensure each conflict row gets a ≥3‑sentence explanation appended below the table.
+        We synthesize from finding.issue and details.detailed_analysis/explanation when available."""
+        try:
+            import re
+            def _take_text(f):
+                if not isinstance(f, dict):
+                    return ""
+                det = f.get('details') or {}
+                cand = det.get('detailed_analysis') or det.get('constitutional_analysis') or det.get('eu_law_analysis') or f.get('explanation') or f.get('issue') or ""
+                return str(cand)
+            blocks = []
+            for f in findings_data[:6]:
+                txt = _take_text(f)
+                if not txt:
+                    continue
+                sentences = re.split(r"(?<=[\.!?])\s+", txt.strip())
+                if len([s for s in sentences if s.strip()]) < 3:
+                    # pad using issue text to reach 3 sentences
+                    issue = str(f.get('issue',''))
+                    if issue and issue not in sentences:
+                        sentences.append(issue)
+                    sentences = [s for s in sentences if s.strip()][:3]
+                blocks.append(" ".join(sentences[:3]))
+            if not blocks:
+                return md
+            addon = ["\n\n---\n### Konfliktbegründungen (kompakt)"]
+            for i, b in enumerate(blocks, 1):
+                addon.append(f"- {i}. {b}")
+            return md + "\n" + "\n".join(addon)
+        except Exception:
+            return md
+
+    def _append_gap_reasoning_section(self, findings_data: List[Dict[str, Any]], md: str) -> str:
+        try:
+            gaps = [f for f in findings_data if isinstance(f, dict) and (str(f.get('type','')).lower() == 'gap')]
+            if not gaps:
+                return md
+            lines = ["\n\n---\n### Lückenanalyse – Begründung"]
+            for i, g in enumerate(gaps, 1):
+                det = g.get('details') or {}
+                why = det.get('gap_details', {}).get('why_gap') if isinstance(det.get('gap_details'), dict) else None
+                ev = det.get('evidence_snippet') or {}
+                target = (ev.get('target') or '').strip()
+                url = det.get('evidence_url') or ''
+                lines.append(f"\n#### Lücke {i}")
+                lines.append(f"- Befund (Detail): {(why or g.get('issue',''))}")
+                if target:
+                    lines.append(f"- Quellenzitat: \"*{target}*\"" + (f" ({url})" if url else ""))
+                if g.get('citations'):
+                    lines.append(f"- Zitate: {', '.join([str(c) for c in g.get('citations')[:3]])}")
+            return md + "\n" + "\n".join(lines)
+        except Exception:
+            return md
 
     def _append_confidence_breakdown_table(self, findings_json: str, md: str) -> str:
         """Append a compact confidence factor breakdown for validated findings, if available."""

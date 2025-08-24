@@ -293,12 +293,17 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
         
         # 1. Initial delegation analysis
         chain = self.prompt_standard | self.llm | (lambda x: x.content)
+        # Ensure all variables expected by ChatPromptTemplate are present exactly once
+        # Expected: 'issue', 'chunk', 'context', 'collision_context', 'custom_prompt'
+        # Some templating stacks include a stray " 'issue'" key when merging. Guard by populating both.
+        issue_text = (scratchpad.shared_context.get("planning_reasoning") if isinstance(scratchpad.shared_context, dict) else "")
         raw = chain.invoke({
-            "issue": (scratchpad.shared_context.get("planning_reasoning") if isinstance(scratchpad.shared_context, dict) else ""),
+            "issue": issue_text,
             "chunk": chunk,
             "context": context,
             "collision_context": collision_context,
-            "custom_prompt": scratchpad.custom_prompt
+            "custom_prompt": scratchpad.custom_prompt,
+            " 'issue'": issue_text
         })
         
         # 2. Parse initial response
@@ -501,8 +506,15 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
             
             logger.log_agent_progress("ADVANCED_DELEGATION_CHECKER", "bverfg_research", f"Searching: {search_query}")
             
-            # Search for relevant constitutional decisions
-            web_results = search_legal_topic(search_query)
+            # Search for relevant constitutional decisions (avoid bare-anchor queries)
+            q = search_query
+            try:
+                import re as _re
+                if _re.fullmatch(r"(?i)\s*(?:art\.|§)\s*\d+[a-z]?\s*", search_query):
+                    q = f"{search_query} GG"
+            except Exception:
+                pass
+            web_results = search_legal_topic(q)
             
             # Limit results to 3 if more returned
             if isinstance(web_results, dict) and "results" in web_results:

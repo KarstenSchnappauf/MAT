@@ -133,6 +133,15 @@ class TavilyLegalSearch:
         
         # Extract key legal concepts and issues for search
         search_queries = [sanitize_query(q) for q in self._generate_search_queries(findings, max_searches)]
+        # Guard: if all queries look like bare anchors (e.g., "§ 4", "Art. 26") without law hints, skip web search
+        try:
+            import re as _re
+            def _bare(q: str) -> bool:
+                return bool(_re.fullmatch(r"(?i)\s*(?:art\.|§)\s*\d+[a-z]?\s*", q))
+            if search_queries and all(_bare(q) for q in search_queries):
+                return {"available": True, "results": [], "metadata": {"queries_executed": 0, "total_results": 0, "successful_searches": 0, "query_details": []}, "summary": ""}
+        except Exception:
+            pass
         
         all_results = []
         search_metadata = {
@@ -207,10 +216,10 @@ class TavilyLegalSearch:
                 })
         
         result = {
-            "available": True,
+            "available": bool(all_results),
             "results": all_results,
             "metadata": search_metadata,
-            "summary": self._generate_search_summary(all_results)
+            "summary": self._generate_search_summary(all_results) if all_results else ""
         }
         
         logger.log_agent_output("TAVILY", "current_legal_context_search", {
@@ -255,12 +264,10 @@ class TavilyLegalSearch:
             if bare_anchor:
                 pdf_path = os.getenv("CURRENT_PDF_PATH", "")
                 pflat = (pdf_path or "").lower()
-                if "ksg" in pflat or "klimaschutz" in pflat:
-                    query_parts.append("Klimaschutzgesetz KSG")
-                elif "grundgesetz" in pflat or "bverfg" in pflat or "gg" in pflat:
+                if "grundgesetz" in pflat or "bverfg" in pflat or "gg" in pflat:
                     query_parts.append("Grundgesetz GG")
                 # Hard guard: if no law hint could be inferred and enforcement is on, do not issue web search
-                if ENFORCE_LAW_QUALIFIED_QUERIES == 1 and not any(x for x in query_parts if "KSG" in x or "GG" in x or "VO (EU)" in x or "CELEX:" in topic or "ECLI:" in topic):
+                if ENFORCE_LAW_QUALIFIED_QUERIES == 1 and not any(x for x in query_parts if __import__('re').search(r"\b[A-ZÄÖÜ]{2,6}\b|VO\s*\(EU\)|RL\s*\(EU\)|CELEX:|ECLI:", x)):
                     return {"available": True, "results": [], "error": "law_qualified_required", "query_used": topic}
         except Exception:
             pass
@@ -269,6 +276,13 @@ class TavilyLegalSearch:
         
         domain_whitelist = WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST
         query = " ".join(query_parts) + " " + " OR ".join(domain_whitelist)
+        # If the topic is a pure paragraph/article without law hint and enforcement is on, avoid issuing a useless search
+        try:
+            import re as _re
+            if ENFORCE_LAW_QUALIFIED_QUERIES == 1 and _re.fullmatch(r"(?i)\s*(?:art\.|§)\s*\d+[a-z]?\s*", topic) and not _re.search(r"\b[A-ZÄÖÜ]{2,6}\b|AEUV|TFEU|VO\s*\(EU\)|RL\s*\(EU\)|CELEX:|ECLI:", query):
+                return {"available": True, "results": [], "query_used": topic, "topic": topic}
+        except Exception:
+            pass
         # Optional negative filters to avoid GG if not in constitutional context
         if TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION == 1:
             low = (topic + " " + context).lower()
@@ -295,7 +309,7 @@ class TavilyLegalSearch:
                 processed_results = self._process_search_results(self._normalize_tool_output(raw_fb), topic)
             
             result = {
-                "available": True,
+                "available": bool(processed_results),
                 "results": processed_results,
                 "query_used": query,
                 "topic": topic
@@ -368,10 +382,10 @@ class TavilyLegalSearch:
             for a in anchors[:max(1, max_queries//2)]:
                 # Attach law hint to bare paragraph/article
                 a_q = a
-                if law_hint and not re.search(r"\b(BGB|GG|KSG|AEUV|TFEU|VO|RL)\b|\(EU\)", a_q, flags=re.IGNORECASE):
+                if law_hint and not re.search(r"\b([A-ZÄÖÜ]{2,6}|AEUV|TFEU|VO|RL)\b|\(EU\)", a_q, flags=re.IGNORECASE):
                     a_q = f"{a} {law_hint}"
                 # Enforce law-qualified queries: skip truly bare anchors
-                if ENFORCE_LAW_QUALIFIED_QUERIES == 1 and not re.search(r"(KSG|GG|AEUV|TFEU|CELEX:|ECLI:|VO\s*\(EU\)|RL\s*\(EU\))", a_q, flags=re.IGNORECASE):
+                if ENFORCE_LAW_QUALIFIED_QUERIES == 1 and not re.search(r"(\b[A-ZÄÖÜ]{2,6}\b|AEUV|TFEU|CELEX:|ECLI:|VO\s*\(EU\)|RL\s*\(EU\))", a_q, flags=re.IGNORECASE):
                     continue
                 if re.search(r"\bRn\.?\s*(\d+)", a_q, flags=re.IGNORECASE):
                     _add(f"{a_q} BVerfG Rn.")

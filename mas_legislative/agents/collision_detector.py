@@ -626,8 +626,22 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             
             logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "web_research", f"Searching: {search_query}")
             
-            # Search for relevant court decisions
-            web_results = search_legal_topic(search_query)
+            # Search for relevant court decisions (avoid bare-anchor queries)
+            q = search_query
+            try:
+                import re as _re
+                if _re.fullmatch(r"(?i)\s*(?:art\.|§)\s*\d+[a-z]?\s*", search_query):
+                    norms = " ".join(collision_data.get('affected_norms', []) or [])
+                    if any(k in norms for k in ["VO (EU)", "Richtlinie", "AEUV"]):
+                        q = f"{search_query} VO (EU)"
+                    else:
+                        # Generic law-abbreviation hint (e.g., GG, BGB, TEHG)
+                        m = _re.search(r"\b[A-ZÄÖÜ]{2,6}\b", norms)
+                        if m:
+                            q = f"{search_query} {m.group(0)}"
+            except Exception:
+                pass
+            web_results = search_legal_topic(q)
             
             # Limit results to 3 if more returned
             if isinstance(web_results, dict) and "results" in web_results:

@@ -401,11 +401,16 @@ def build_faiss_graph():
                     faiss_pinpoints: List[Dict[str, Any]] = []
                     if state.get("faiss_available", False):
                         from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
+                        from mas_legislative.config import PDF_MIN_NORM_SCORE, MAX_CONTEXT_CHUNKS
                         pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=max(10, TOP_K)) or []
+                        # ContextGate: filter by normalized score and cap number of chunks
+                        gated_hits = [h for h in pdf_hits if float(h.get("normalized_score", 0.0)) >= float(PDF_MIN_NORM_SCORE)]
+                        gated_hits.sort(key=lambda x: float(x.get("normalized_score", 0.0)), reverse=True)
+                        gated_hits = gated_hits[:max(1, int(MAX_CONTEXT_CHUNKS))]
                         # Build lightweight context and collect pinpoints (anchor/page_id)
                         joined = []
                         total_len = 0
-                        for hit in pdf_hits:
+                        for hit in gated_hits:
                             c = hit.get("content", "")
                             if not c:
                                 continue
@@ -547,12 +552,11 @@ def build_faiss_graph():
                                 law_hint = ""
                                 try:
                                     pdf_path = state.get("pdf_path", "")
-                                    if isinstance(pdf_path, str) and ("KSG" in pdf_path or "Klimaschutz" in pdf_path):
-                                        law_hint = "KSG"
                                 except Exception:
                                     law_hint = ""
                                 if not law_hint and isinstance(title_hint, str) and "Klimaschutz" in title_hint:
-                                    law_hint = "KSG"
+                                    # Do not force law hints based on file names; keep generic
+                                    pass
                                 return " ".join(parts + ([law_hint] if law_hint else []))
                             # Art. pattern
                             m2 = _re.match(r"^art\s*(\d+[a-zA-Z]?)\s*(?:\((\d+)\))?", s, flags=_re.IGNORECASE)
@@ -863,14 +867,27 @@ def build_faiss_graph():
                     except Exception:
                         pass
 
-                # If robust search indicates low confidence on Qdrant, immediately escalate to web context
+                # If robust search indicates low confidence on Qdrant, escalate to web context (after two iterations)
                 try:
                     rd = (finding.details or {}).get("retrieval_diagnostics") if hasattr(finding, "details") else {}
                     needs_more = False
                     if isinstance(rd, dict):
                         cm = rd.get("confidence_metrics", {}) or {}
                         needs_more = bool(rd.get("needs_additional_search") or (cm.get("overall_confidence", 1.0) < 0.5))
-                    if (needs_more or eval_result.get("decision") == "retry_deep") and agent_key in ("ConstitutionEUVerifier", "AdvancedCollisionDetector"):
+                    # detect iteration count via a simple counter in details
+                    try:
+                        iter_count = 1
+                        det_loc2 = getattr(finding, 'details', {}) if hasattr(finding, 'details') else {}
+                        if isinstance(det_loc2, dict):
+                            iter_count = int(det_loc2.get('iteration_count', 1))
+                            det_loc2['iteration_count'] = iter_count + 1
+                            if isinstance(finding, dict):
+                                finding['details'] = det_loc2
+                            else:
+                                finding.details = det_loc2  # type: ignore[attr-defined]
+                    except Exception:
+                        iter_count = 2
+                    if (needs_more or eval_result.get("decision") == "retry_deep") and iter_count >= 2 and agent_key in ("ConstitutionEUVerifier", "AdvancedCollisionDetector"):
                         from mas_legislative.agents.constitution_eu_verifier import ConstitutionEUVerifier as _V
                         if isinstance(agent, _V) and hasattr(agent, "run_with_web_enhancement"):
                             # Apply guidance for deep research
@@ -1030,6 +1047,22 @@ def build_faiss_graph():
             except Exception:
                 pass
             logger.log_agent_output("EVAL", "runtime_judge_node", result)
+            # also materialize the judge guidance into finding for end-of-run audit
+            try:
+                guid = result.get("guidance", {}) if isinstance(result, dict) else {}
+                if isinstance(last, dict):
+                    det = last.get("details") or {}
+                    if not isinstance(det, dict):
+                        det = {}
+                    det["judge_guidance"] = guid
+                    last["details"] = det
+                else:
+                    det = getattr(last, "details", {}) or {}
+                    if isinstance(det, dict):
+                        det["judge_guidance"] = guid
+                        last.details = det  # type: ignore[attr-defined]
+            except Exception:
+                pass
         except Exception as e:
             logger.log_error("EVAL", e, {"action": "runtime_judge_node"})
         return {}
@@ -1174,11 +1207,17 @@ def build_faiss_graph():
         # Collect retrieval doc_ids seen for this step (if any) to populate citation_doc_ids
         retrieval_doc_ids: List[str] = []
         # Build retrieval content map for offset verification
-        retrieval_map: Dict[str, str] = {}
+        retrieval_map: Dict[str, Any] = {}
         try:
             for r in state.get("audit_retrieval", []) or []:
-                if isinstance(r, dict) and r.get('id') and r.get('content'):
-                    retrieval_map[str(r.get('id'))] = str(r.get('content'))
+                if isinstance(r, dict):
+                    _rid = str(r.get('id') or r.get('doc_id') or "")
+                    if _rid:
+                        retrieval_doc_ids.append(_rid)
+                        retrieval_map[_rid] = {
+                            "content": str(r.get('content', '')),
+                            "retrieved_at": r.get('retrieved_at')
+                        }
         except Exception:
             retrieval_map = {}
         
@@ -1251,9 +1290,11 @@ def build_faiss_graph():
                     if isinstance(enh, list):
                         for s in enh:
                             if isinstance(s, str):
-                                m = re.search(r"Qdrant-ID:\s*([\w\-]+)", s)
-                                if m:
-                                    found_ids.add(m.group(1))
+                                if "Qdrant-ID:" in s:
+                                    _idx = s.find("Qdrant-ID:") + len("Qdrant-ID:")
+                                    _val = s[_idx:].strip().split()[0]
+                                    if _val:
+                                        found_ids.add(_val)
                 for nr in d.get('norm_refs') or []:
                     if isinstance(nr, dict) and nr.get('qdrant_id'):
                         found_ids.add(str(nr.get('qdrant_id')))
@@ -1261,20 +1302,245 @@ def build_faiss_graph():
                     intersect = [x for x in found_ids if x in retrieval_doc_ids]
                     if intersect:
                         d['citation_doc_ids'] = intersect
-                # Fallback: if still empty, link top retrieval ids for traceability
                 if retrieval_doc_ids and not d.get('citation_doc_ids'):
                     d['citation_doc_ids'] = retrieval_doc_ids[:3]
-                # If evaluating against a gold PDF, add a gold linkage hint for traceability
-                gold_pdf = os.getenv('EVAL_GOLD_PDF_PATH', '')
-                if gold_pdf and not d.get('citation_doc_ids'):
-                    d['citation_doc_ids'] = [f"gold:{os.path.basename(gold_pdf)}"]
-                    d.setdefault('details', {})
-                    d['details']['gold_pdf_path'] = gold_pdf
             except Exception:
                 pass
 
-            _verify_structured_offsets(d, retrieval_map)
+            # Build norm-level evidence map from citations and norm_refs
+            try:
+                norm_evidence = {}
+                tokens = []
+                if isinstance(d.get('citations'), list):
+                    tokens.extend([str(x) for x in d.get('citations')])
+                for nr in d.get('norm_refs') or []:
+                    if isinstance(nr, dict):
+                        t = nr.get('full_citation') or nr.get('paragraph') or nr.get('article')
+                        if t:
+                            tokens.append(str(t))
+                    elif isinstance(nr, str):
+                        tokens.append(nr)
+                # Use the same snippet extraction strategy as evidence_snippet
+                def _sent_split(s: str) -> List[str]:
+                    try:
+                        import re as _re
+                        p = _re.sub(r"\b(Art|Abs|S|vgl|z\.?B)\.", lambda m: m.group(0).replace('.', '§§'), s)
+                        p = _re.sub(r"\bRn\.\s*\d+", lambda m: m.group(0).replace('.', '§§'), p)
+                        parts = _re.split(r"(?<=[\.!?])\s+(?=[A-ZÄÖÜ])", p.strip())
+                        return [x.replace('§§', '.').strip() for x in parts if x.strip()] or [s]
+                    except Exception:
+                        return [s]
+                for tok in tokens[:6]:
+                    anchor = str(tok)
+                    # choose first retrieval doc for anchor (heuristic)
+                    if retrieval_map:
+                        doc_id = next(iter(retrieval_map.keys()))
+                        content = (retrieval_map.get(doc_id) or {}).get('content', '')
+                        sents = _sent_split(content)
+                        idx = 0
+                        low = anchor.lower()
+                        for i, s in enumerate(sents):
+                            if low in s.lower():
+                                idx = i
+                                break
+                        before = sents[idx-1] if idx-1 >= 0 else None
+                        target = sents[idx] if idx < len(sents) else None
+                        after = sents[idx+1] if idx+1 < len(sents) else None
+                        paragraph_used = bool(before is None or after is None)
+                        if paragraph_used:
+                            target = content.strip()[:1000]
+                        ev = {
+                            'before': before,
+                            'target': target,
+                            'after': after,
+                            'anchor': anchor,
+                            'doc_id': doc_id,
+                            'paragraph_used': paragraph_used
+                        }
+                        norm_evidence[anchor] = ev
+                if norm_evidence:
+                    det_local = d.get('details') or {}
+                    if not isinstance(det_local, dict):
+                        det_local = {}
+                    det_local['norm_evidence'] = norm_evidence
+                    d['details'] = det_local
+            except Exception:
+                pass
             enriched.append(d)
+
+        # === Audit trail enrichment ===
+        def _trace_id(issue: str, cites: List[str]) -> str:
+            import hashlib as _hl
+            base = (issue or "") + "|" + (cites[0] if (cites or []) else "")
+            return "TRACE-" + _hl.sha1(base.encode("utf-8")).hexdigest()[:8]
+        def _jaccard(a: str, b: str) -> float:
+            try:
+                sa = set((a or "").lower().split()); sb = set((b or "").lower().split())
+                inter = len(sa & sb); union = len(sa | sb) or 1
+                return inter/union
+            except Exception:
+                return 0.0
+        def _cosine(a: str, b: str) -> float:
+            try:
+                from mas_legislative.tools.retrieval import embed_text
+                import numpy as _np
+                va = _np.array(embed_text(a), dtype=_np.float32)
+                vb = _np.array(embed_text(b), dtype=_np.float32)
+                na = float(_np.linalg.norm(va) + 1e-8); nb = float(_np.linalg.norm(vb) + 1e-8)
+                return float(_np.dot(va, vb) / (na * nb))
+            except Exception:
+                return 0.0
+        def _overlap(stmt: str, ev: str) -> float:
+            j = _jaccard(stmt, ev); c = _cosine(stmt, ev)
+            return j if c <= 0 else max(0.0, min(1.0, 0.5*j + 0.5*c))
+
+        enriched2: List[Dict[str, Any]] = []
+        for d in enriched:
+            if not isinstance(d, dict):
+                enriched2.append(d); continue
+            det = d.get('details') or {}
+            if not isinstance(det, dict):
+                det = {}
+            nev = det.get('norm_evidence') or {}
+            issue_text = d.get('issue', '')
+            cites = d.get('citations') or []
+            cids = d.get('citation_doc_ids') or []
+            # pick representative evidence target
+            ev_target = ""
+            if isinstance(nev, dict) and nev:
+                try:
+                    ev_target = next((v.get('target') for v in nev.values() if isinstance(v, dict) and v.get('target')), "")
+                except Exception:
+                    ev_target = ""
+            if not ev_target:
+                ev_target = (det.get('evidence_snippet', {}) or {}).get('target', '')
+            rows: List[Dict[str, Any]] = []
+            for cid in cids[:4]:
+                mp = retrieval_map.get(str(cid)) or {}
+                rows.append({
+                    "trace_id": _trace_id(issue_text, cites),
+                    "citation_doc_id": str(cid),
+                    "canonical_uri": ((d.get('canonical_sources') or [{}])[0] or {}).get('canonical_uri', '') if isinstance(d.get('canonical_sources'), list) else "",
+                    "retrieved_at": mp.get('retrieved_at'),
+                    "overlap_score": round(float(_overlap(issue_text, ev_target)), 3)
+                })
+            try:
+                from mas_legislative.tools.norm_normalizer import tag_cross_references
+                chain_text = " ".join([(v or {}).get('target', '') for v in (nev.values() if isinstance(nev, dict) else [])])
+                chain = tag_cross_references(chain_text).get('refs', []) if chain_text else []
+            except Exception:
+                chain = []
+            det['audit_trail'] = rows
+            det['citation_chain'] = chain
+            det['trace_id'] = _trace_id(issue_text, cites)
+            d['details'] = det
+            enriched2.append(d)
+
+        validated_findings = enriched2
+
+        # ----------------------------
+        # Attach evidence snippets and canonical evidence URLs per finding
+        # ----------------------------
+        def _split_sentences(text: str) -> List[str]:
+            try:
+                import re as _re
+                # Simple, legal-aware sentence splitter (guards common abbreviations)
+                # Note: protects "Art.", "Abs.", "S.", "vgl.", "z.B." and numbers like "Rn. 123"
+                protected = _re.sub(r"\b(Art|Abs|S|vgl|z\.?B)\.", lambda m: m.group(0).replace('.', '§§'), text)
+                protected = _re.sub(r"\bRn\.\s*\d+", lambda m: m.group(0).replace('.', '§§'), protected)
+                parts = _re.split(r"(?<=[\.!?])\s+(?=[A-ZÄÖÜ])", protected.strip())
+                out = []
+                for p in parts:
+                    s = p.replace('§§', '.')
+                    s = s.strip()
+                    if s:
+                        out.append(s)
+                return out or [text]
+            except Exception:
+                return [text]
+
+        def _attach_evidence(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            out: List[Dict[str, Any]] = []
+            from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
+            for d in findings:
+                if not isinstance(d, dict):
+                    out.append(d)
+                    continue
+                det = d.get('details') or {}
+                if not isinstance(det, dict):
+                    det = {}
+                # choose doc_id from citation_doc_ids when available and present in retrieval_map
+                doc_id = None
+                for cid in (d.get('citation_doc_ids') or []):
+                    if isinstance(cid, str) and cid in retrieval_map:
+                        doc_id = cid
+                        break
+                # fallback: take any retrieval_map entry
+                if not doc_id and retrieval_map:
+                    try:
+                        doc_id = next(iter(retrieval_map.keys()))
+                    except Exception:
+                        doc_id = None
+                snippet_obj = None
+                if doc_id and doc_id in retrieval_map:
+                    content = retrieval_map.get(doc_id, '')
+                    # Anchor token from citations or anchors
+                    anchor = None
+                    cits = [str(c) for c in (d.get('citations') or []) if isinstance(c, (str, int))]
+                    if cits:
+                        anchor = cits[0]
+                    elif isinstance(det, dict) and (det.get('anchors')):
+                        try:
+                            anchor = str((det.get('anchors') or [None])[0])
+                        except Exception:
+                            anchor = None
+                    # Split into sentences and find the one with anchor token; fallback to first sentence
+                    sentences = _split_sentences(content)
+                    target_idx = 0
+                    if anchor:
+                        low_anchor = str(anchor).lower()
+                        for i, s in enumerate(sentences):
+                            if low_anchor in s.lower():
+                                target_idx = i
+                                break
+                    before = sentences[target_idx - 1] if target_idx - 1 >= 0 else None
+                    target = sentences[target_idx] if target_idx < len(sentences) else None
+                    after = sentences[target_idx + 1] if target_idx + 1 < len(sentences) else None
+                    use_paragraph = False
+                    if before is None or after is None:
+                        # Fallback: use entire paragraph/chunk text as evidence
+                        use_paragraph = True
+                    snippet_obj = {
+                        "before": before if not use_paragraph else None,
+                        "target": target if not use_paragraph else content.strip(),
+                        "after": after if not use_paragraph else None,
+                        "anchor": anchor or "",
+                        "doc_id": doc_id,
+                        "paragraph_used": bool(use_paragraph),
+                    }
+                # attach canonical evidence URL from citations
+                evidence_url = None
+                try:
+                    tokens_for_links = [str(c) for c in (d.get('citations') or []) if c]
+                    link_rows = resolve_links_for_citations(tokens_for_links) if tokens_for_links else []
+                    canon = to_canonical_sources(link_rows) if link_rows else []
+                    if canon:
+                        evidence_url = canon[0].get('canonical_uri')
+                    det.setdefault('canonical_sources', canon)
+                except Exception:
+                    pass
+                if snippet_obj:
+                    det['evidence_snippet'] = snippet_obj
+                if evidence_url:
+                    det['evidence_url'] = evidence_url
+                d['details'] = det
+                out.append(d)
+            return out
+
+        try:
+            enriched = _attach_evidence(enriched)
+        except Exception:
+            pass
 
         # Domain Hard‑Truths Gate (pluggable providers; currently includes NIS2)
         try:
@@ -1440,6 +1706,76 @@ def build_faiss_graph():
 
         validated_findings = enriched
 
+        # Consensus merge/dedupe with confidence boost
+        try:
+            from mas_legislative.config import CONSENSUS_CONFIDENCE_BOOST
+            clusters: Dict[str, List[int]] = {}
+            # Build clusters by trace_id (computed above)
+            for i, vf in enumerate(validated_findings):
+                try:
+                    if hasattr(vf, 'dict'):
+                        d = vf.dict()
+                    elif isinstance(vf, dict):
+                        d = vf
+                    else:
+                        continue
+                    tid = str(((d.get('details') or {}) or {}).get('trace_id') or '')
+                    if not tid:
+                        # fallback key: normalized issue + first citation
+                        import re as _re
+                        issue = _re.sub(r"\s+", " ", str(d.get('issue',''))).strip().lower()
+                        first_cit = (d.get('citations') or [""])[0] if isinstance(d.get('citations'), list) else ""
+                        tid = f"FALLBACK-{issue[:40]}|{str(first_cit)[:20]}"
+                    clusters.setdefault(tid, []).append(i)
+                except Exception:
+                    continue
+            to_keep = set(range(len(validated_findings)))
+            for tid, idxs in clusters.items():
+                if len(idxs) <= 1:
+                    continue
+                # pick the best by confidence
+                best_idx = max(idxs, key=lambda j: float((validated_findings[j].get('confidence') if isinstance(validated_findings[j], dict) else getattr(validated_findings[j], 'confidence', 0.0)) or 0.0))
+                # union citations and mark consensus_count
+                union_cits: List[str] = []
+                seen = set()
+                for j in idxs:
+                    d = validated_findings[j] if isinstance(validated_findings[j], dict) else (validated_findings[j].dict() if hasattr(validated_findings[j], 'dict') else {})
+                    for c in (d.get('citations') or []):
+                        s = str(c)
+                        if s and s not in seen:
+                            seen.add(s); union_cits.append(s)
+                # write back to best
+                try:
+                    if isinstance(validated_findings[best_idx], dict):
+                        validated_findings[best_idx]['citations'] = union_cits[:4]
+                        detb = validated_findings[best_idx].get('details') or {}
+                        if isinstance(detb, dict):
+                            detb['consensus_count'] = len(idxs)
+                            validated_findings[best_idx]['details'] = detb
+                        # apply confidence boost (bounded)
+                        cur = float(validated_findings[best_idx].get('confidence', 0.0) or 0.0)
+                        validated_findings[best_idx]['confidence'] = min(1.0, cur + float(CONSENSUS_CONFIDENCE_BOOST))
+                    else:
+                        # model instance
+                        d = validated_findings[best_idx].dict()
+                        detb = d.get('details') or {}
+                        if isinstance(detb, dict):
+                            detb['consensus_count'] = len(idxs)
+                        d['details'] = detb
+                        d['citations'] = union_cits[:4]
+                        cur = float(getattr(validated_findings[best_idx], 'confidence', 0.0) or 0.0)
+                        d['confidence'] = min(1.0, cur + float(CONSENSUS_CONFIDENCE_BOOST))
+                        validated_findings[best_idx] = d
+                except Exception:
+                    pass
+                # drop non-best duplicates
+                for j in idxs:
+                    if j != best_idx and j in to_keep:
+                        to_keep.remove(j)
+            validated_findings = [validated_findings[i] for i in sorted(list(to_keep))]
+        except Exception:
+            pass
+
         # Compute Full‑Citation‑Ratio (proxy) across validated findings and annotate for HdR gates/reporting
         try:
             total = len(validated_findings or [])
@@ -1574,8 +1910,8 @@ def build_faiss_graph():
             hardened: List[str] = []
             for t in tokens:
                 s = _re.sub(r"\s+", " ", t).strip()
-                if _re.match(r"^§\s*\d+", s) and "KSG" not in s and "klimaschutz" in (md.lower()):
-                    s = s + " KSG"
+                # Avoid injecting specific law hints (keep neutral rendering)
+                pass
                 if _re.match(r"^Art\.", s) and not _re.search(r"AEUV|TFEU|\(EU\)|VO|Richtlinie", s):
                     if "2018/1999" in md:
                         s = s + " VO (EU) 2018/1999"
@@ -1706,7 +2042,7 @@ def build_faiss_graph():
                             if isinstance(vf, dict) and isinstance(vf.get("citations"), list):
                                 cits = [str(x) for x in vf.get("citations") if isinstance(x, (str, int))]
                             for c in cits:
-                                if ("Art. 20a" in c) or ("KSG" in c) or ("VO (EU)" in c) or ("ECLI:" in c):
+                                if ("Art. 20a" in c) or ("VO (EU)" in c) or ("ECLI:" in c):
                                     seed_queries.append(c)
                                     if len(seed_queries) >= 2:
                                         break
@@ -1773,11 +2109,151 @@ def build_faiss_graph():
                 "blocked_findings": blocked_findings,
             }
 
+            # Append per-finding Evidence sections (quote window + canonical link)
+            try:
+                def _append_evidence_sections(md: str, vf: List[Dict[str, Any]]) -> str:
+                    if not isinstance(vf, list) or not vf:
+                        return md
+                    lines: List[str] = ["\n\n---\n## Evidenz je Finding"]
+                    import re as _re
+                    def _trim(s: str, n: int = 400) -> str:
+                        s = (s or "").strip()
+                        return (s[:n] + "…") if len(s) > n else s
+                    for i, f in enumerate(vf, 1):
+                        if not isinstance(f, dict):
+                            continue
+                        det = f.get('details') or {}
+                        if not isinstance(det, dict):
+                            det = {}
+                        ev = det.get('evidence_snippet') or {}
+                        if not isinstance(ev, dict):
+                            ev = {}
+                        before = _trim(str(ev.get('before') or ""))
+                        target = _trim(str(ev.get('target') or ""))
+                        after = _trim(str(ev.get('after') or ""))
+                        url = det.get('evidence_url') or ""
+                        cits = f.get('citations') or []
+                        cit_label = _re.sub(r"\s+", " ", ", ".join([str(c) for c in (cits[:2] or [])]))
+                        lines.append(f"\n### Finding {i}")
+                        if cit_label:
+                            lines.append(f"- Zitat: {cit_label}")
+                        if url:
+                            lines.append(f"- Quelle: [{url}]({url})")
+                        if before or target or after:
+                            lines.append("- Evidence:")
+                            if before:
+                                lines.append(f"  - Vorher: {before}")
+                            if target:
+                                lines.append(f"  - Ziel: **{target}**")
+                            if after:
+                                lines.append(f"  - Nachher: {after}")
+                        elif url:
+                            # At least show the canonical URL when snippet missing
+                            lines.append(f"- Evidence: siehe Quelle")
+                    return md + "\n" + "\n".join(lines)
+
+                updates["report_md"] = _append_evidence_sections(updates["report_md"], validated_findings)
+            except Exception:
+                pass
+
+            # Inject per-norm italicized original quotes under "Betroffene Normen" bullets using available norm_evidence/url
+            try:
+                import re as _re
+                vf_map = []
+                for f in validated_findings:
+                    if hasattr(f, 'dict'):
+                        vf_map.append(f.dict())
+                    elif isinstance(f, dict):
+                        vf_map.append(f)
+                # Build a simple lookup of first evidence target and url per finding
+                ev_texts = []
+                for f in vf_map:
+                    det = f.get('details') or {}
+                    norm_ev = det.get('norm_evidence') or {}
+                    # choose any one as fallback; renderer will reuse for bullets generically
+                    if isinstance(norm_ev, dict) and norm_ev:
+                        any_ev = next(iter(norm_ev.values()))
+                        target = ((any_ev.get('target') or '') if isinstance(any_ev, dict) else '')
+                    else:
+                        ev = det.get('evidence_snippet') or {}
+                        target = (ev.get('target') or '').strip()
+                        if not target:
+                            bt = (ev.get('before') or '').strip()
+                            at = (ev.get('after') or '').strip()
+                            target = (bt + " " + at).strip()[:300]
+                    url = det.get('evidence_url') or ''
+                    ev_texts.append((target, url, norm_ev))
+                def _inject(md_text: str) -> str:
+                    lines = md_text.splitlines()
+                    out = []
+                    fi = -1
+                    for ln in lines:
+                        out.append(ln)
+                        if _re.match(r"^\s*[-•]\s*Betroffene Normen\s*$", ln):
+                            fi += 1
+                        elif fi >= 0 and _re.match(r"^\s*[•\-]\s", ln):
+                            # After a norm bullet, append quote line if available
+                            try:
+                                tgt, url, norm_ev_map = ev_texts[fi] if fi < len(ev_texts) else ("", "", {})
+                            except Exception:
+                                tgt, url, norm_ev_map = "", "", {}
+                            use = tgt
+                            # try to choose a norm-specific evidence if token is visible in the line
+                            if isinstance(norm_ev_map, dict):
+                                for token, ev in norm_ev_map.items():
+                                    if isinstance(ev, dict) and (token and token in ln):
+                                        cand = (ev.get('target') or '')
+                                        if cand:
+                                            use = cand
+                                            break
+                            if use:
+                                q = f"  – \"*{use.strip()}*\"" + (f" ({url})" if url else "")
+                                out.append(q)
+                    return "\n".join(out)
+                updates["report_md"] = _inject(updates["report_md"])
+            except Exception:
+                pass
+
             # Append sources footer
             try:
                 updates["report_md"] = _append_sources_footer(report_md, validated_findings)
             except Exception:
                 pass
+
+            # Final audit snapshot: write validated findings (with evidence fields) as a RunRecord
+            try:
+                from mas_legislative.agents.base import RunRecord as _RR, Finding as _F
+                from mas_legislative.utils.runlog import build_meta_info, append_record, get_audit_log_level
+                # Build one compact record that carries the validated findings array in finding.details
+                meta = build_meta_info(state.get("sequence", []) or list(AGENT_MAP.keys()))
+                # sanitize datetimes within findings by best-effort conversion
+                import datetime as _dt
+                import json as _json
+                def _sanitize(obj):
+                    if isinstance(obj, dict):
+                        return {k: _sanitize(v) for k, v in obj.items()}
+                    if isinstance(obj, list):
+                        return [_sanitize(x) for x in obj]
+                    if isinstance(obj, _dt.datetime) or isinstance(obj, _dt.date):
+                        return obj.isoformat()
+                    return obj
+                vf_sanitized = _sanitize(validated_findings)
+                bf_sanitized = _sanitize(blocked_findings)
+                # Pack a synthetic finding to carry the snapshot; keep small but include key fields
+                snapshot = {
+                    "issue": "FINAL_SNAPSHOT",
+                    "confidence": 1.0,
+                    "details": {
+                        "validated_findings": vf_sanitized,
+                        "blocked_findings": bf_sanitized,
+                        "web_available": bool(state.get("web_context_available", False))
+                    }
+                }
+                rr = _RR.from_agent("REPORTER", snapshot, query=(state.get("custom_prompt", "") or (state.get("pdf_path", "") or "report")), meta=meta)
+                rr.audit_log_level = get_audit_log_level()
+                append_record(rr)
+            except Exception as _audit_err:
+                logger.log_error("REPORT", _audit_err, {"action": "final_audit_snapshot"})
 
             # Insert Case-Law reference section if evaluation against BVerfG is active
             try:

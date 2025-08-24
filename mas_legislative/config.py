@@ -91,6 +91,20 @@ HDR_ART19_REQUIRED = int(os.getenv("HDR_ART19_REQUIRED", "1"))
 MAX_CHUNK_TOKENS = 800
 CHUNK_OVERLAP = 50
 
+# ContextGate (intra-PDF context filtering) and consensus controls
+# - PDF_MIN_NORM_SCORE: minimal normalized score (0..1) a PDF chunk must have to be included in agent context
+# - MAX_CONTEXT_CHUNKS: maximum number of PDF chunks to concatenate into the agent context
+# - CONSENSUS_CONFIDENCE_BOOST: additive boost (0..1) applied to confidence when multiple agents agree
+PDF_MIN_NORM_SCORE = float(os.getenv("PDF_MIN_NORM_SCORE", "0.55"))
+MAX_CONTEXT_CHUNKS = int(os.getenv("MAX_CONTEXT_CHUNKS", "6"))
+CONSENSUS_CONFIDENCE_BOOST = float(os.getenv("CONSENSUS_CONFIDENCE_BOOST", "0.1"))
+
+# Chain-of-Verification (COV)
+# - COV_MAX_RETRIES: extra verification-guided retries when judge flags missing evidence/canonicals
+# - COV_MIN_IMPROVEMENT: minimal confidence improvement required to accept a retried finding
+COV_MAX_RETRIES = int(os.getenv("COV_MAX_RETRIES", "1"))
+COV_MIN_IMPROVEMENT = float(os.getenv("COV_MIN_IMPROVEMENT", "0.03"))
+
 # Output paths (container-friendly default; override via OUTPUT_DIR)
 OUTPUT_DIR = os.getenv(
     "OUTPUT_DIR",
@@ -119,14 +133,12 @@ WEB_SEARCH_DOMAIN_WHITELIST: list[str] = _parse_domain_list(
         "site:gesetze-bayern.de",
         "site:landesrecht-bw.de",
         "site:justiz.de",
+        "site:buzer.de",
     ],
 )
 
 # EU sources (kept separate for de_only modes in deep research)
 WEB_SEARCH_EU_DOMAIN_WHITELIST: list[str] = _parse_domain_list(
     "WEB_SEARCH_EU_WHITELIST",
-    [
-        "site:eur-lex.europa.eu",
-        "site:curia.europa.eu",
-    ],
+    ["site:eur-lex.europa.eu", "site:curia.europa.eu", "site:buzer.de"],
 )

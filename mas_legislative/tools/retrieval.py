@@ -115,10 +115,9 @@ def _ensure_law_qualified(query: str) -> str:
         import re as _re
         q = query or ""
         # looks like a bare anchor and lacks any qualifier token
-        if _re.match(r"^\s*(?:Art\.|§)\s*\d+", q, flags=_re.IGNORECASE) and not _re.search(r"(KSG|GG|AEUV|TFEU|CELEX:|ECLI:|VO\s*\(EU\)|RL\s*\(EU\))", q, flags=_re.IGNORECASE):
-            # heuristic: common climate/EU terms → suggest VO (EU) 2018/842
-            if "emission" in q.lower() or "klima" in q.lower():
-                return q + " VO (EU) 2018/842"
+        if _re.match(r"^\s*(?:Art\.|§)\s*\d+", q, flags=_re.IGNORECASE) and not _re.search(r"(\b[A-ZÄÖÜ]{2,6}\b|AEUV|TFEU|CELEX:|ECLI:|VO\s*\(EU\)|RL\s*\(EU\))", q, flags=_re.IGNORECASE):
+            # remain generic: do not inject specific law names; callers may add hints when available
+            return q
         return q
     except Exception:
         return query
@@ -478,6 +477,8 @@ def to_retrieval_items(results: List[Dict]) -> List[RetrievalItem]:
     Expected input keys per result: id, score, content, metadata, parent_law, collection_type.
     """
     items: List[RetrievalItem] = []
+    from datetime import datetime as _dt
+    iso_now = _dt.now().isoformat()
     for i, r in enumerate(results):
         doc_id = str(r.get("id", ""))
         collection = r.get("collection_type") or r.get("source_collection") or "bundesgesetze"
@@ -490,6 +491,7 @@ def to_retrieval_items(results: List[Dict]) -> List[RetrievalItem]:
             metadata=r.get("metadata", {}),
             parent_law=r.get("parent_law", {}),
             evidence_spans=[],
+            retrieved_at=iso_now,
         )
         items.append(item)
     return items
@@ -1207,9 +1209,8 @@ def deep_web_research(query: str, max_results: int = 6) -> List[Dict[str, Any]]:
     try:
         pdf_path = os.getenv("CURRENT_PDF_PATH", "")
         pflat = (pdf_path or "").lower()
-        if "ksg" in pflat or "klimaschutz" in pflat:
-            law_hint = "KSG"
-        elif "grundgesetz" in pflat or "bverfg" in pflat or "gg" in pflat:
+        # Keep neutral: only infer GG (constitutional) generically; avoid specific statute names
+        if "grundgesetz" in pflat or "bverfg" in pflat or "gg" in pflat:
             law_hint = "GG"
     except Exception:
         law_hint = ""

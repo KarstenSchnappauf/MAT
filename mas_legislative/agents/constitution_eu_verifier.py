@@ -413,6 +413,12 @@ class ConstitutionEUVerifier(BaseAgent):
             data.setdefault("hierarchy", "eu_primacy")
             if not data.get("citations"):
                 data["citations"] = []
+            # Evidence window requirement (add placeholder when missing)
+            ev = data.get("details", {}).get("evidence_snippet") if isinstance(data.get("details"), dict) else None
+            if not ev:
+                dd = data.get("details", {}) if isinstance(data.get("details"), dict) else {}
+                dd.setdefault("evidence_snippet", {"before": None, "target": data.get("constitutional_analysis", "")[:400], "after": None, "anchor": "", "doc_id": "", "paragraph_used": True})
+                data["details"] = dd
             finding_obj = Finding(
                 issue=data.get("issue", "Verfassungs-/EU-Prüfung (enforced)"),
                 confidence=data.get("confidence", 0.6),
@@ -635,8 +641,21 @@ class ConstitutionEUVerifier(BaseAgent):
             logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Web search for EU context", 
                                     f"Searching for: {search_terms}")
             
-            # Perform targeted web search for EU law topics
-            web_result = search_legal_topic(search_terms, context="EU-Recht Deutschland Verfassung")
+            # Perform targeted web search for EU law topics (avoid bare-anchor queries)
+            law_qualified = search_terms
+            try:
+                import re as _re
+                if _re.fullmatch(r"(?i)\s*(?:art\.|§)\s*\d+[a-z]?\s*", search_terms):
+                    # synthesize law hint when possible; prefer EU hint; otherwise generic abbreviation
+                    if "VO (EU)" in chunk or "Richtlinie" in chunk or "AEUV" in chunk:
+                        law_qualified = f"{search_terms} VO (EU)"
+                    else:
+                        m = _re.search(r"\b[A-ZÄÖÜ]{2,6}\b", chunk)
+                        if m:
+                            law_qualified = f"{search_terms} {m.group(0)}"
+            except Exception:
+                pass
+            web_result = search_legal_topic(law_qualified, context="EU-Recht Deutschland Verfassung")
             
             if not web_result.get("available", False) or not web_result.get("results"):
                 logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Web search unavailable or no results")

@@ -21,7 +21,7 @@ class EvalAgent(BaseAgent):
             "'bundle': {'score': float|null, 'decision': str, 'subs': dict}, "
             "'csv_row_written': bool}. "
             "Hinweise: Prüfe, ob Findings Pinpoints aus Qdrant‑Metadaten ('details.pinpoint'/'details.anchors') korrekt nutzen, "
-            "ob Dual‑Evidence vorhanden ist und ob autoritative Links (gesetze‑im‑internet/EUR‑Lex/Curia/BVerfG) gesetzt wurden."
+            "ob Dual‑Evidence vorhanden ist (EVIDENCE_SNIPPET mit [vorher/Ziel/nachher] oder ganzer Paragraph) und ob autoritative Links (gesetze‑im‑internet/EUR‑Lex/Curia/BVerfG) gesetzt wurden."
         )
         self.model_name = "eval-local"
 
@@ -192,6 +192,50 @@ class EvalAgent(BaseAgent):
         if not has_official:
             reasons.append("no_official_canonical")
 
+        # Explanation presence (require detailed, traceable reasoning)
+        det = f.get("details") if isinstance(f, dict) else {}
+        def _len_ok(s: str) -> bool:
+            try:
+                return len((s or "").strip()) >= 80
+            except Exception:
+                return False
+        explanation_present = False
+        try:
+            explanation_present = bool(
+                (isinstance(f.get("explanation"), str) and _len_ok(f.get("explanation", ""))) or
+                (isinstance(det, dict) and (
+                    (isinstance(det.get("explanation"), str) and _len_ok(det.get("explanation", ""))) or
+                    (isinstance(det.get("constitutional_analysis"), str) and _len_ok(det.get("constitutional_analysis", ""))) or
+                    (isinstance(det.get("eu_law_analysis"), str) and _len_ok(det.get("eu_law_analysis", ""))) or
+                    (isinstance(det.get("detailed_analysis"), str) and _len_ok(det.get("detailed_analysis", "")))
+                ))
+            )
+        except Exception:
+            explanation_present = False
+        # Enforce ≥3 sentences (very light heuristic)
+        def _sentences(s: str) -> int:
+            try:
+                import re
+                parts = re.split(r"[\.!?]\s+", (s or "").strip())
+                return len([p for p in parts if p])
+            except Exception:
+                return 0
+        sent_ok = False
+        if explanation_present:
+            fields = [
+                f.get("explanation", "") if isinstance(f, dict) else "",
+                (det.get("explanation") if isinstance(det, dict) else "") if isinstance(det, dict) else "",
+                (det.get("constitutional_analysis") if isinstance(det, dict) else "") if isinstance(det, dict) else "",
+                (det.get("eu_law_analysis") if isinstance(det, dict) else "") if isinstance(det, dict) else "",
+                (det.get("detailed_analysis") if isinstance(det, dict) else "") if isinstance(det, dict) else "",
+            ]
+            sent_ok = any(_sentences(x) >= 3 for x in fields if isinstance(x, str))
+        checks["has_explanation"] = bool(explanation_present and sent_ok)
+        if not explanation_present:
+            reasons.append("missing_explanation")
+        elif not sent_ok:
+            reasons.append("explanation_too_short")
+
         # Case-law ECLI requirement
         case_like = any(re.search(r"\b(BVerfG|BGH|BVerwG|EuGH|Urteil|Beschluss|Az\.)\b", c, flags=re.IGNORECASE) for c in citations)
         has_ecli = any(re.search(pat_ecli, c) for c in citations)
@@ -281,6 +325,7 @@ class EvalAgent(BaseAgent):
             "require_pinpoint": False,
             "require_dual_evidence": False,
             "require_canonical": False,
+            "require_explanation": False,
             "require_ecli": False,
             "use_deep_research": False,
             "de_only": False,
@@ -308,6 +353,8 @@ class EvalAgent(BaseAgent):
             guidance["require_dual_evidence"] = True
         if not checks.get("has_canonical_official"):
             guidance["require_canonical"] = True
+        if not checks.get("has_explanation"):
+            guidance["require_explanation"] = True
         if checks.get("case_law_without_ecli"):
             guidance["require_ecli"] = True
         # Seed queries from anchors/citations

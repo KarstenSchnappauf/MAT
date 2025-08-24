@@ -74,6 +74,13 @@ def _tehg_paragraph_link(par_num: str) -> Tuple[str, str]:
     return primary, secondary
 
 
+def _ksg_paragraph_link(par_num: str) -> Tuple[str, str]:
+    # Klimaschutzgesetz (KSG) path on gesetze-im-internet is 'ksg'
+    primary = f"https://www.gesetze-im-internet.de/ksg/__{par_num}.html"
+    secondary = "https://www.gesetze-im-internet.de/ksg/"
+    return primary, secondary
+
+
 def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
     """
     Resolve authoritative links for each citation token.
@@ -135,6 +142,11 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
             # BSIG explicit context
             if mentions_bsig:
                 primary, secondary = _bsig_paragraph_link(par_n)
+                results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+                continue
+            # KSG
+            if re.search(r"\bKSG\b|Klimaschutzgesetz", t, flags=re.IGNORECASE):
+                primary, secondary = _ksg_paragraph_link(par_n)
                 results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
                 continue
             # GWB
