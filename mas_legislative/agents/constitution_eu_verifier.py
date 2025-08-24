@@ -34,6 +34,11 @@ class ConstitutionEUVerifier(BaseAgent):
             "- Baue aus dem stärksten Anker eine kanonische Pinpoint-Zeichenkette (z. B. '§ 4 Abs. 1 S. 2 KSG' oder 'Art. 23 Abs. 1 AEUV').\n"
             "- Gib diese Pinpoints in 'citations' zurück und halte 'details.anchors' synchron.\n"
         )
+        # Sanitize braces in system prompt to avoid ChatPromptTemplate variable parsing
+        try:
+            self.system_prompt = self.system_prompt.replace("{", "{{").replace("}", "}}")
+        except Exception:
+            pass
         self.model_name = AGENT_MODEL
         if str(self.model_name).lower().startswith("o"):
             self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
@@ -50,7 +55,7 @@ class ConstitutionEUVerifier(BaseAgent):
                 "DRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}\n\n"
                 "BEISPIEL (VIEWSHOT – nur Orientierung):\n"
                 "// Kontext: § 1 KSG …; § 4 KSG …\n"
-                "// Erwartetes JSON: { 'issue': 'Normenklarheit § 1 KSG', 'citations': ['§ 1 KSG'] }\n"
+                "// Erwartetes JSON: {{ 'issue': 'Normenklarheit § 1 KSG', 'citations': ['§ 1 KSG'] }}\n"
             ))
         ])
         
@@ -73,19 +78,45 @@ class ConstitutionEUVerifier(BaseAgent):
             "\n\nCONSTRAINTS:\n"
             "- Gib ausschließlich valides JSON zurück (keine Prosa).\n"
             "- Pflicht: Pinpoint + Kurz‑Zitatfenster (±N Tokens) mit Validierung; bei Mangel abstain + needs_additional_sources=true.\n"
+            "- 'constitutional_analysis' und/oder 'eu_law_analysis' MÜSSEN jeweils mindestens 2 Sätze für jede Begründung enthalten (juristisch nachvollziehbar mit ausdrücklichem Bezug zu den angeführten Pinpoints).\n"
+            "- Begründungen MÜSSEN auf wörtlichen Originalnorm‑Zitaten aus dem Kontext beruhen (keine freien Paraphrasen); die Zitatfenster sind in 'details' abzulegen.\n"
             "CHECKLISTE (nicht ausgeben): [Pinpoint] [Zitatfenster] [Hierarchy/Remedy] [Hard‑Truths‑Abgleich wenn erkennbar]\n"
         )
+        # Apply global directive to system prompt
+        try:
+            self.apply_global_prompt_rules()
+        except Exception:
+            pass
+        # Re-sanitize after appending constraints and rebuild primary prompt to ensure constraints are active
+        try:
+            self.system_prompt = self.system_prompt.replace("{", "{{").replace("}", "}}")
+        except Exception:
+            pass
+        self.primary_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt),
+            ("user", (
+                "DRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}\n\n"
+                "BEISPIEL (VIEWSHOT – nur Orientierung):\n"
+                "// Kontext: § 1 KSG …; § 4 KSG …\n"
+                "// Erwartetes JSON: {{ 'issue': 'Normenklarheit § 1 KSG', 'citations': ['§ 1 KSG'] }}\n"
+            ))
+        ])
 
         # Enforced fields prompt (o3) to guarantee remedy/hierarchy/citations
+        _enforced_system = (
+            "Du führst eine VERPFLICHTENDE Verfassungs- und EU-Rechtsprüfung durch. "
+            "Gib ZWINGEND remedy, hierarchy und citations an. Mindestens EIN Pinpoint-Zitat im Feld 'citations' (ECLI+Rn. oder Art./§+Abs./Satz). Antworte als JSON: "
+            "{'issue': str, 'confidence': 0-1, 'norm_refs': list, 'severity': str, "
+            "'constitutional_analysis': str, 'eu_law_analysis': str, 'final_assessment': str, "
+            "'remedy': 'amend|narrow-interpret|disapply', 'hierarchy': 'eu_primacy|lex_specialis|lex_posterior|gg_supremacy', "
+            "'citations': ['präzise zitate (Art./§, Abs., Rn./ECLI)']}"
+        )
+        try:
+            _enforced_system = _enforced_system.replace("{", "{{").replace("}", "}}")
+        except Exception:
+            pass
         self.enforced_fields_prompt = ChatPromptTemplate.from_messages([
-            ("system", (
-                "Du führst eine VERPFLICHTENDE Verfassungs- und EU-Rechtsprüfung durch. "
-                "Gib ZWINGEND remedy, hierarchy und citations an. Mindestens EIN Pinpoint-Zitat im Feld 'citations' (ECLI+Rn. oder Art./§+Abs./Satz). Antworte als JSON: "
-                "{'issue': str, 'confidence': 0-1, 'norm_refs': list, 'severity': str, "
-                "'constitutional_analysis': str, 'eu_law_analysis': str, 'final_assessment': str, "
-                "'remedy': 'amend|narrow-interpret|disapply', 'hierarchy': 'eu_primacy|lex_specialis|lex_posterior|gg_supremacy', "
-                "'citations': ['präzise zitate (Art./§, Abs., Rn./ECLI)']}"
-            )),
+            ("system", _enforced_system),
             ("user", "DRAFT_CHUNK:\n{chunk}\n---\nDE_KONTEXT:\n{de_context}\n---\nEU_KONTEXT:\n{eu_context}")
         ])
         

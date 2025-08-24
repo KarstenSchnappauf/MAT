@@ -686,6 +686,50 @@ def build_faiss_graph():
                 # Guidance-driven retries and enrichments (pinpoint → dual evidence → canonical → ECLI → deep research)
                 try:
                     guid = eval_result.get("guidance", {}) or {}
+                    # NEW: Execute guidance.retrieval_plan if present
+                    try:
+                        plan = guid.get("retrieval_plan") or {}
+                        qlist = [str(q) for q in (plan.get("queries") or []) if q]
+                        if qlist:
+                            from mas_legislative.tools.retrieval import robust_smart_collection_search, to_retrieval_items
+                            # Optionally toggle reranker/meta filters per plan
+                            toggle_reranker = plan.get("reranker_on")
+                            toggle_meta = plan.get("meta_filters_on")
+                            _prev_rr = None
+                            _prev_mf = None
+                            if toggle_reranker is not None or toggle_meta is not None:
+                                from mas_legislative import config as _cfg
+                                try:
+                                    if toggle_reranker is not None:
+                                        _prev_rr = _cfg.ENABLE_RERANKER
+                                        _cfg.ENABLE_RERANKER = int(bool(toggle_reranker))
+                                    if toggle_meta is not None:
+                                        _prev_mf = _cfg.ENABLE_META_FILTERS
+                                        _cfg.ENABLE_META_FILTERS = int(bool(toggle_meta))
+                                except Exception:
+                                    pass
+                            try:
+                                plan_cols = plan.get("collections") or guid.get("collections_override") or state.get("collections", []) or []
+                                plan_topk = int(plan.get("top_k") or guid.get("top_k_override") or max(16, TOP_K))
+                                merged_items: List[Any] = []
+                                for q in qlist:
+                                    rs = robust_smart_collection_search(query=q, collections=plan_cols or [QDRANT_COLLECTION], top_k=plan_topk, confidence_threshold=0.6, max_retries=guid.get("max_retries", 2), enable_deep_web=True)
+                                    items = to_retrieval_items(rs.get("results", []))
+                                    merged_items.extend(items)
+                                if merged_items:
+                                    retrieval_items_for_audit = merged_items
+                            finally:
+                                # restore toggles
+                                try:
+                                    from mas_legislative import config as _cfg2
+                                    if _prev_rr is not None:
+                                        _cfg2.ENABLE_RERANKER = _prev_rr
+                                    if _prev_mf is not None:
+                                        _cfg2.ENABLE_META_FILTERS = _prev_mf
+                                except Exception:
+                                    pass
+                    except Exception:
+                        pass
                     # 1) Pinpoint-first: synthesize anchors and retry retrieval to derive citations
                     if guid.get("require_pinpoint"):
                         # seeds from guidance + finding details
@@ -728,7 +772,7 @@ def build_faiss_graph():
                             if v:
                                 query = " ".join(list(dict.fromkeys(v))[:2])
                                 break
-                        if query:
+                        if query and not guid.get("retrieval_plan", {}).get("queries"):
                             cols = guid.get("collections_override") or state.get("collections", [QDRANT_COLLECTION]) or [QDRANT_COLLECTION]
                             topk = guid.get("top_k_override") or max(16, TOP_K)
                             rs = retr.robust_smart_collection_search(query=query, collections=cols, top_k=topk, confidence_threshold=0.6, max_retries=guid.get("max_retries", 2), enable_deep_web=True)
@@ -1206,18 +1250,28 @@ def build_faiss_graph():
             legal_sections = []
         # Collect retrieval doc_ids seen for this step (if any) to populate citation_doc_ids
         retrieval_doc_ids: List[str] = []
-        # Build retrieval content map for offset verification
+        # Build retrieval content map for offset verification (accept dicts OR RetrievalItem objects)
         retrieval_map: Dict[str, Any] = {}
         try:
             for r in state.get("audit_retrieval", []) or []:
+                _rid = ""
+                _content = ""
+                _retrieved_at = None
                 if isinstance(r, dict):
-                    _rid = str(r.get('id') or r.get('doc_id') or "")
-                    if _rid:
-                        retrieval_doc_ids.append(_rid)
-                        retrieval_map[_rid] = {
-                            "content": str(r.get('content', '')),
-                            "retrieved_at": r.get('retrieved_at')
-                        }
+                    _rid = str(r.get('doc_id') or r.get('id') or "")
+                    _content = str(r.get('content', ''))
+                    _retrieved_at = r.get('retrieved_at')
+                else:
+                    # Pydantic RetrievalItem or similar object
+                    try:
+                        _rid = str(getattr(r, 'doc_id', '') or getattr(r, 'id', '') or "")
+                        _content = str(getattr(r, 'content', '') or "")
+                        _retrieved_at = getattr(r, 'retrieved_at', None)
+                    except Exception:
+                        _rid = ""
+                if _rid:
+                    retrieval_doc_ids.append(_rid)
+                    retrieval_map[_rid] = {"content": _content, "retrieved_at": _retrieved_at}
         except Exception:
             retrieval_map = {}
         

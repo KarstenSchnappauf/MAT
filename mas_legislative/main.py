@@ -85,10 +85,14 @@ def main():
                 os.environ["CURRENT_PDF_PATH"] = args.pdf_path
             except Exception:
                 pass
+        # Only apply a prompt if user provided one; system-level defaults live in agent system prompts
         if args.prompt:
             initial_state["custom_prompt"] = args.prompt
-            logger.log_agent_progress("SYSTEM", "Custom prompt integration", 
-                                    f"User instructions: {args.prompt[:150]}{'...' if len(args.prompt) > 150 else ''}")
+            logger.log_agent_progress(
+                "SYSTEM",
+                "Custom prompt integration",
+                f"User instructions: {args.prompt[:150]}{'...' if len(args.prompt) > 150 else ''}"
+            )
         
         # Raise recursion limit to reduce GraphRecursionError risk on complex runs
         final_state = workflow.invoke(initial_state, config={"recursion_limit": 35})

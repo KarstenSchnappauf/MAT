@@ -63,9 +63,14 @@ class FundamentalRightsAgent(BaseAgent):
             ("system", self.system_prompt),
             ("user", (
                 "ISSUE: {issue}\n\nDRAFT_CHUNK:\n{chunk}\n---\nRETRIEVED_CONTEXT:\n{context}\n\n"
-                "Pflicht: Füge präzise Pinpoint-Zitate (Art./§ + Abs./Satz bzw. ECLI+Rn.) in 'citations' hinzu.\n"
+                "Pflicht: Füge präzise Pinpoint-Zitate (Art./§ + Abs./Satz bzw. ECLI+Rn.) in 'citations' hinzu. Begründungen MÜSSEN sich auf wörtliche Originalnorm‑Zitate stützen (Zitatfenster) und mindestens 2 vollständige Sätze zu jedem Zitat enthalten.\n"
             )),
         ])
+        # Apply global directive to system prompt
+        try:
+            self.apply_global_prompt_rules()
+        except Exception:
+            pass
 
         self.confidence_threshold = 0.6
 

@@ -7,6 +7,9 @@
   - Reporter injects those quotes directly in the report:
     - Under Betroffene Normen bullets: an additional line with an italic quote in quotation marks and the canonical URL.
     - For tables with a Betroffene Normen column: a compact block "Quellenzitate (zu obiger Tabelle)" appended right after the table, with up to 8 norm‑specific, italic quotes and URLs.
+    - Neu: In Tabellen mit Spalte "Konfliktbeschreibung" wird in jeder Tabellenzeile direkt im Zelleninhalt ein kurzes Originalzitat (≤3 Sätze) kursiv und in Anführungszeichen eingefügt – mit kanonischer URL daneben.
+    - Neu: In den Unterabschnitten der Detailanalyse werden ebenfalls inline Zitate (kursiv, "…") mit Canonicals angefügt.
+    - Neu: Die Abweichungsmatrix (gesetz‑agnostisch) wird pro Zeile um Hintergrund, Argumentationskern sowie Originalzitate erweitert.
 
 - Explanations: minimum 3‑sentence conflict reasoning
   - The runtime judge enforces the presence of a sufficiently detailed explanation: if the explanation (or detailed analysis fields) contain fewer than 3 sentences, the decision yields guidance `require_explanation=true` and triggers a retry.
@@ -24,6 +27,15 @@
   - Final snapshot writes `validated_findings` and `blocked_findings` (sanitized) into a single `RunRecord` so the audit logs verifizieren, was im Report sichtbar ist: `details.norm_evidence`, `details.evidence_snippet`, `details.evidence_url`, `canonical_sources`.
   - Judge guidance is materialized into each finding's `details.judge_guidance` (z. B. `require_pinpoint`, `require_explanation`, `seed_queries`).
   - Datumsfelder werden vor der Serialisierung in ISO‑Strings transformiert (datetime/date → `.isoformat()`), um "not JSON serializable" Fehler zu vermeiden.
+  
+  - Judge‑gesteuerter Retriever (Guidance → retrieval_plan)
+    - Runtime‑Judge liefert `guidance.retrieval_plan` {queries, collections, top_k, reranker_on?, meta_filters_on?}.
+    - Graph führt den Plan aus (Queries iterieren, Overrides anwenden, Reranker/Filter toggeln) und merged alle Treffer in `retrieval_items_for_audit` ⇒ stabile `norm_evidence`.
+    - Pinpoint‑Retry greift nur, wenn kein `retrieval_plan` vorhanden ist; Canonical/Evidence‑Schritte bleiben aktiv.
+
+  - Globale Agenten‑Direktive (immer aktiv)
+    - Fest im `BaseAgent`: Inline‑Originalzitate (≤3 Sätze, kursiv, "…") + kanonische URL pro Referenz; auch in Konfliktbeschreibung‑Tabellenzellen und Detailanalyse.
+    - CLI‑Prompts sind additiv; kein Default‑Prompt nötig.
 
 ### Why (argumentation)
 
@@ -739,6 +751,8 @@ flowchart TD
   %% Core path
   D --> ACD["CollisionDetector"]
   R --> ACD --> J --> R
+  %% Judge executes retrieval_plan (if present) before next routing
+  J --> P["Execute guidance.retrieval_plan\n(queries, collections, top_k, reranker/meta filters)"] --> R
 
   %% Support agents
   R --> CEV["ConstitutionEUVerifier"] --> J
@@ -888,6 +902,7 @@ sequenceDiagram
   Router->>ACD: run(chunk, context)
   ACD-->>Judge: Finding
   Judge-->>Router: decision/guidance
+  Note over Judge,Router: If guidance.retrieval_plan present → execute plan (iterate queries, apply overrides/toggles), merge to audit retrieval
   alt retry_enforced / retry_deep
     Router->>ACD: revised run (guided)
   end

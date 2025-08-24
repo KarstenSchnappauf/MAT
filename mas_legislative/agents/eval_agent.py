@@ -333,6 +333,14 @@ class EvalAgent(BaseAgent):
             "top_k_override": None,
             "max_retries": 1,
             "seed_queries": [],
+            # New structured retrieval plan, consumed by graph
+            "retrieval_plan": {
+                "queries": [],           # list[str]
+                "collections": None,     # list[str] or None → use defaults/overrides
+                "top_k": None,           # int or None
+                "reranker_on": None,     # bool or None (leave as configured)
+                "meta_filters_on": None  # bool or None
+            },
         }
         # Scope detection from custom prompt
         try:
@@ -365,6 +373,52 @@ class EvalAgent(BaseAgent):
                 guidance["seed_queries"].append(str(a))
             for c in (f.get("citations") or [])[:2]:
                 guidance["seed_queries"].append(str(c))
+        except Exception:
+            pass
+
+        # Optional pinpoint synthesis if citations empty but LAW_HINTS/anchors present
+        try:
+            cits_empty = not (f.get("citations") or [])
+            det = f.get("details", {}) if isinstance(f.get("details"), dict) else {}
+            anchors = det.get("anchors", []) if isinstance(det, dict) else []
+            law_abbr = ""
+            try:
+                pl = det.get('parent_law') if isinstance(det, dict) else {}
+                if isinstance(pl, dict):
+                    law_abbr = str(pl.get('law_abbreviation', '')).strip()
+            except Exception:
+                law_abbr = ""
+            if cits_empty and (anchors or law_abbr):
+                seeds = []
+                for a in anchors[:3]:
+                    s = str(a)
+                    if law_abbr and law_abbr not in s:
+                        seeds.append(f"{law_abbr} {s}")
+                    else:
+                        seeds.append(s)
+                # Heuristic: detect EU CELEX from custom prompt or anchors
+                cp = str((context or {}).get("custom_prompt", ""))
+                import re as _re
+                m = _re.search(r"CELEX:([0-9A-Z]+)", cp + " " + " ".join([str(x) for x in anchors]), flags=_re.IGNORECASE)
+                celex = m.group(1) if m else ""
+                if celex and law_abbr:
+                    seeds.append(f"CELEX:{celex} Art. Abs. {law_abbr}")
+                guidance["seed_queries"].extend(seeds)
+        except Exception:
+            pass
+
+        # Construct retrieval_plan from seed queries and overrides
+        try:
+            plan_q = list(dict.fromkeys([q for q in guidance["seed_queries"] if isinstance(q, str)]))[:4]
+            guidance["retrieval_plan"]["queries"] = plan_q
+            cols = guidance.get("collections_override") or (context or {}).get("collections") or None
+            if cols:
+                guidance["retrieval_plan"]["collections"] = cols
+            if guidance.get("top_k_override"):
+                guidance["retrieval_plan"]["top_k"] = int(guidance["top_k_override"])  # type: ignore
+            # Toggle heuristics: if require_canonical or dual_evidence failed → keep reranker/meta_filters on
+            guidance["retrieval_plan"]["reranker_on"] = True if (not checks.get("dual_evidence_ok") or not checks.get("has_canonical_official")) else None
+            guidance["retrieval_plan"]["meta_filters_on"] = True if (checks.get("has_pinpoint") is False) else None
         except Exception:
             pass
         # Collections override

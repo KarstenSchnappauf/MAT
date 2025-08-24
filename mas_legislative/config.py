@@ -105,6 +105,13 @@ CONSENSUS_CONFIDENCE_BOOST = float(os.getenv("CONSENSUS_CONFIDENCE_BOOST", "0.1"
 COV_MAX_RETRIES = int(os.getenv("COV_MAX_RETRIES", "1"))
 COV_MIN_IMPROVEMENT = float(os.getenv("COV_MIN_IMPROVEMENT", "0.03"))
 
+# Default analysis prompt (applied when user does not provide --prompt)
+# Ensures inline original quotes and canonical URLs across all reports without manual input.
+DEFAULT_ANALYSIS_PROMPT = os.getenv(
+    "DEFAULT_ANALYSIS_PROMPT",
+    "Analysiere streng nach Originalnormen; füge pro Referenz ein kurzes Originalzitat (<=3 Sätze) in Kursiv und in \"\" ein; daneben kanonische URL. Zitate auch in Tabellen-Spalte Konfliktbeschreibung und in der Detailanalyse inline einfügen."
+)
+
 # Output paths (container-friendly default; override via OUTPUT_DIR)
 OUTPUT_DIR = os.getenv(
     "OUTPUT_DIR",

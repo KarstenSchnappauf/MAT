@@ -158,7 +158,7 @@ class ExplainerAgent(BaseAgent):
         # 🆕 FORCE O3-Enhanced for Collision Dashboard or NIS2/EU-Richtlinien
         if ("COLLISION_DASHBOARD:" in findings_json or 
             (custom_prompt and any(keyword in custom_prompt.lower() for keyword in [
-                "nis2", "richtlinie (eu)", "abweichung", "directive", "eu-recht", "2022/2555"
+                "richtlinie (eu)", "abweichung", "directive", "eu-recht"
             ]))):
             logger.log_agent_progress("EXPLAINER", "O3-Enhanced features FORCED by Dashboard or NIS2/EU detection")
             md = self.run_with_web_context(findings_json, enable_web_search=True, custom_prompt=custom_prompt)
@@ -348,6 +348,12 @@ class ExplainerAgent(BaseAgent):
         try:
             data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
             md = self._inject_table_evidence_block(md, data)
+            # 🆕 Expand deviation matrices (e.g., NIS2) with background, arguments and quotes
+            md = self._expand_deviation_matrix_with_explanations(md, data)
+            # 🆕 Inject quotes into Detailanalyse subsections as well
+            md = self._inject_detail_section_evidence(md, data)
+            # 🆕 Inject quotes directly inside Konfliktbeschreibung cells of tables
+            md = self._inject_conflict_table_cell_quotes(md, data)
         except Exception:
             pass
 
@@ -524,6 +530,256 @@ class ExplainerAgent(BaseAgent):
         except Exception:
             return md
 
+    def _expand_deviation_matrix_with_explanations(self, md: str, findings_data: List[Dict[str, Any]]) -> str:
+        """Detect a deviation matrix (generic) and append detailed, juristically argued
+        expansions for every row with background, argumentation and quotes from sources.
+
+        Heuristics:
+        - Detect a markdown table with legal comparison columns. Prefer headers containing
+          'Artikel' (EU) and typical national columns like 'BSIG', 'TKG', 'EnSiG' but fall
+          back to any table that has at least 5 columns with a topic-like second column.
+        - Parse subsequent rows until table ends.
+        - For each row, build a compact expanded block with:
+          Hintergrund (topic elaboration), Abweichungen (national columns), Belege (quotes+URLs),
+          und kurze Begründung (≥3 Sätze) aus Findings.
+        """
+        try:
+            lines = md.splitlines()
+            out: List[str] = []
+            i = 0
+            found_table = False
+            rows: List[Dict[str, str]] = []
+            header_idx = -1
+            while i < len(lines):
+                line = lines[i]
+                out.append(line)
+                header_hit = (
+                    line.strip().startswith("|") and (
+                        ("Artikel" in line and "Thema" in line) or
+                        ("NIS-2-Artikel" in line and "Thema" in line) or
+                        ("Thema" in line and ("BSIG" in line or "TKG" in line or "EnSiG" in line))
+                    )
+                )
+                if not found_table and header_hit:
+                    # Next line is separator, then data rows until a non-table line
+                    found_table = True
+                    header_idx = len(out) - 1
+                    # Copy the separator line if present
+                    if i + 1 < len(lines) and lines[i+1].lstrip().startswith("|"):
+                        out.append(lines[i+1])
+                        i += 1
+                    # Consume data rows into rows list while copying into out
+                    j = i + 1
+                    while j < len(lines) and lines[j].lstrip().startswith("|"):
+                        out.append(lines[j])
+                        # Parse columns
+                        parts = [p.strip() for p in lines[j].strip().strip('|').split('|')]
+                        if len(parts) >= 6:
+                            rows.append({
+                                "col0": parts[0],
+                                "thema": parts[1],
+                                "bsig": parts[2],
+                                "tkg": parts[3],
+                                "ensig": parts[4],
+                                "bewertung": parts[5],
+                            })
+                        j += 1
+                    i = j - 1
+                    # After the table, inject expanded explanations block
+                    if rows:
+                        out.append("")
+                        out.append("_Erweiterte Begründungen zur Abweichungsmatrix:_")
+                        for r in rows:
+                            # Try to find matching findings for this NIS2 article/topic for quotes and reasoning
+                            quotes: List[str] = []
+                            urls: List[str] = []
+                            reasoning_text = ""
+                            art_token = (r.get("col0", "") or "").split()[0].replace(".", "").lower()
+                            # Collect evidence windows that mention the article number or national laws
+                            for f in findings_data:
+                                if not isinstance(f, dict):
+                                    continue
+                                det = f.get('details') or {}
+                                # Prefer detailed analysis/explanation for reasoning
+                                if not reasoning_text:
+                                    cand = det.get('detailed_analysis') or det.get('constitutional_analysis') or det.get('eu_law_analysis') or f.get('explanation') or f.get('issue')
+                                    if cand:
+                                        reasoning_text = str(cand)
+                                nev = det.get('norm_evidence') or {}
+                                if isinstance(nev, dict):
+                                    for tok, ev in nev.items():
+                                        if not isinstance(ev, dict):
+                                            continue
+                                        tgt = (ev.get('target') or '').strip()
+                                        url = ev.get('url') or det.get('evidence_url') or ''
+                                        tok_l = str(tok).lower()
+                                        # Heuristic: include tokens mentioning CELEX Art. X or BSIG/TKG/EnSiG
+                                        if any(k in tok_l for k in ["32022l2555", "rl (eu)", "celex"]) and any(x in tok_l for x in ["art", "artikel", "art."]):
+                                            if tgt:
+                                                quotes.append(tgt)
+                                                urls.append(url)
+                                        if any(k in tok_l for k in ["bsig", "tkg", "ensig", "§"]):
+                                            if tgt:
+                                                quotes.append(tgt)
+                                                urls.append(url)
+                                # Fallback: finding-level snippet
+                                es = det.get('evidence_snippet') or {}
+                                if isinstance(es, dict) and es.get('target'):
+                                    quotes.append(str(es.get('target')).strip())
+                                    urls.append(det.get('evidence_url') or '')
+                            # Ensure at least one reasoning paragraph of ≥3 sentences
+                            if reasoning_text:
+                                import re
+                                sents = [s for s in re.split(r"(?<=[\.!?])\s+", reasoning_text.strip()) if s.strip()]
+                                if len(sents) < 3:
+                                    # pad with topic and deviation notes
+                                    pad = [r.get('thema', ''), r.get('bsig', ''), r.get('tkg', ''), r.get('ensig', '')]
+                                    for p in pad:
+                                        if p and p not in sents:
+                                            sents.append(p)
+                                        if len(sents) >= 3:
+                                            break
+                                reasoning_text = " ".join(sents[:4])
+                            # Compose the expanded block
+                            out.append(f"- **{r.get('col0','').strip()} — {r.get('thema','').strip()}**")
+                            out.append(f"  - **Hintergrund**: {r.get('thema','').strip()} — {('' + reasoning_text)[:800]}")
+                            out.append(f"  - **Nationale Umsetzung / Abweichung**: BSIG‑E: {r.get('bsig','')}; TKG‑neu: {r.get('tkg','')}; EnSiG: {r.get('ensig','')}.")
+                            # Attach up to 3 quotes with URLs
+                            if quotes:
+                                for k in range(min(3, len(quotes))):
+                                    q = quotes[k]
+                                    u = urls[k] if k < len(urls) else ''
+                                    out.append(f"  - **Quellenzitat**: \"*{q}*\"" + (f" ({u})" if u else ""))
+                        # Separator after expansions
+                        out.append("")
+                i += 1
+            # If no table found, return original
+            return "\n".join(out)
+        except Exception:
+            return md
+
+    def _inject_detail_section_evidence(self, md: str, findings_data: List[Dict[str, Any]]) -> str:
+        """Append compact Quellenzitate blocks under Detailanalyse subsections (#### 4.x ...).
+        Uses details.norm_evidence/evidence_snippet to extract short verbatim quotes with URLs.
+        """
+        try:
+            lines = md.splitlines()
+            out = []
+            i = 0
+            while i < len(lines):
+                out.append(lines[i])
+                line = lines[i]
+                if line.lstrip().startswith("#### 4."):
+                    # Build a small evidence block
+                    block = []
+                    quotes_added = 0
+                    for f in findings_data:
+                        if not isinstance(f, dict):
+                            continue
+                        det = f.get('details') or {}
+                        nev = det.get('norm_evidence') or {}
+                        url_fallback = det.get('evidence_url') or ''
+                        if isinstance(nev, dict) and nev:
+                            for tok, ev in nev.items():
+                                if not isinstance(ev, dict):
+                                    continue
+                                tgt = (ev.get('target') or '').strip()
+                                url = ev.get('url') or url_fallback
+                                if tgt:
+                                    block.append(f"- {tok}: \"*{tgt}*\"" + (f" ({url})" if url else ""))
+                                    quotes_added += 1
+                                    if quotes_added >= 6:
+                                        break
+                        if quotes_added >= 6:
+                            break
+                        # fallback to single evidence_snippet
+                        if quotes_added == 0:
+                            es = det.get('evidence_snippet') or {}
+                            if isinstance(es, dict) and es.get('target'):
+                                block.append(f"- \"*{str(es.get('target')).strip()}*\"" + (f" ({url_fallback})" if url_fallback else ""))
+                                quotes_added = 1
+                    if quotes_added:
+                        out.append("")
+                        out.append("_Quellenzitate (Originalstellen):_")
+                        out.extend(block)
+                        out.append("")
+                i += 1
+            return "\n".join(out)
+        except Exception:
+            return md
+
+    def _inject_conflict_table_cell_quotes(self, md: str, findings_data: List[Dict[str, Any]]) -> str:
+        """Detect tables that contain a 'Konfliktbeschreibung' column and append
+        an inline evidence quote (up to 3 sentences) inside each row's cell, formatted
+        as "*…*" using a <br/> line break within the cell.
+        """
+        try:
+            import re
+            lines = md.splitlines()
+            out = []
+            i = 0
+            # Build token→(quote,url) map from findings
+            tok2ev: Dict[str, tuple[str, str]] = {}
+            fallback: tuple[str, str] | None = None
+            for f in findings_data:
+                if not isinstance(f, dict):
+                    continue
+                det = f.get('details') or {}
+                nev = det.get('norm_evidence') or {}
+                if isinstance(nev, dict):
+                    for tok, ev in nev.items():
+                        if isinstance(ev, dict) and ev.get('target'):
+                            tok2ev[str(tok)] = (str(ev.get('target')).strip(), str(ev.get('url') or det.get('evidence_url') or ''))
+                es = det.get('evidence_snippet') or {}
+                if isinstance(es, dict) and es.get('target') and not fallback:
+                    fallback = (str(es.get('target')).strip(), str(det.get('evidence_url') or ''))
+
+            def _trim_to_3_sentences(text: str) -> str:
+                sents = [s for s in re.split(r"(?<=[\.!?])\s+", text.strip()) if s.strip()]
+                return " ".join(sents[:3]) if sents else text.strip()
+
+            while i < len(lines):
+                line = lines[i]
+                out.append(line)
+                if line.lstrip().startswith("|") and ("Konfliktbeschreibung" in line):
+                    # header found; locate column index of Konfliktbeschreibung
+                    header_parts = [p.strip() for p in line.strip().strip('|').split('|')]
+                    try:
+                        k_idx = next(idx for idx, name in enumerate(header_parts) if name.lower().startswith("konfliktbeschreibung"))
+                    except StopIteration:
+                        k_idx = -1
+                    # copy the separator if present
+                    j = i + 1
+                    if j < len(lines) and lines[j].lstrip().startswith("|"):
+                        out.append(lines[j]); j += 1
+                    # process data rows
+                    while j < len(lines) and lines[j].lstrip().startswith("|"):
+                        row = lines[j]
+                        parts = [p.strip() for p in row.strip().strip('|').split('|')]
+                        if k_idx >= 0 and k_idx < len(parts):
+                            # decide which token quote to use: prefer token occurring in row
+                            chosen: tuple[str, str] | None = None
+                            row_lower = row.lower()
+                            for tok, ev in tok2ev.items():
+                                if tok and tok.lower() in row_lower:
+                                    chosen = ev; break
+                            if not chosen:
+                                chosen = fallback or (None)
+                            if chosen and chosen[0]:
+                                quote = _trim_to_3_sentences(chosen[0])
+                                url = chosen[1]
+                                # append inline using <br/>
+                                parts[k_idx] = f"{parts[k_idx]} <br/> \"*{quote}*\"" + (f" ({url})" if url else "")
+                                # rebuild row
+                                row = "| " + " | ".join(parts) + " |"
+                        out.append(row)
+                        j += 1
+                    i = j - 1
+                i += 1
+            return "\n".join(out)
+        except Exception:
+            return md
+
     def _inject_conflict_explanations(self, md: str, findings_data: List[Dict[str, Any]]) -> str:
         """Ensure each conflict row gets a ≥3‑sentence explanation appended below the table.
         We synthesize from finding.issue and details.detailed_analysis/explanation when available."""
@@ -664,7 +920,7 @@ class ExplainerAgent(BaseAgent):
             issue_text = finding.get("issue", "").lower()
             # Auto-activate for NIS2, EU-Richtlinien, Kollisionen
             if any(keyword in issue_text for keyword in [
-                "nis2", "richtlinie (eu)", "eu-recht", "kollision", "abweichung",
+                "richtlinie (eu)", "eu-recht", "kollision", "abweichung",
                 "european", "directive", "regulation", "eu-verordnung"
             ]):
                 logger.log_agent_progress("EXPLAINER", "O3-Enhanced features ACTIVATED by keyword detection")

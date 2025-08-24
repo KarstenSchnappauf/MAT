@@ -217,10 +217,29 @@ class BaseAgent(ABC):
     model_name: str
     confidence_threshold: float = 0.7  # Default confidence threshold
     
+    # Global directive to enforce inline original quotes and canonicals across all agents
+    GLOBAL_ANALYSIS_DIRECTIVE: str = (
+        "REGEL: Analysiere streng nach Originalnormen; füge pro Referenz ein kurzes Originalzitat (<=3 Sätze) "
+        "in Kursiv und in \"\" ein; daneben kanonische URL (amtliche Fundstelle). Zitate sind auch in Tabellen-"
+        "Spalte Konfliktbeschreibung und in der Detailanalyse inline bereitzustellen."
+    )
+
     def __init__(self):
         self.scratchpad_lock = threading.Lock()
         self.agent_name = self.__class__.__name__
         self.performance_tracker = {}
+
+    def apply_global_prompt_rules(self) -> None:
+        """Append the global analysis directive to any known system prompt attributes exactly once."""
+        try:
+            suffix = "\n\n" + self.GLOBAL_ANALYSIS_DIRECTIVE
+            for attr in ("system_prompt", "system_prompt_standard"):
+                if hasattr(self, attr):
+                    val = getattr(self, attr)
+                    if isinstance(val, str) and self.GLOBAL_ANALYSIS_DIRECTIVE not in val:
+                        setattr(self, attr, val + suffix)
+        except Exception:
+            pass
 
     @abstractmethod
     def run(self, *args, **kwargs) -> Any:

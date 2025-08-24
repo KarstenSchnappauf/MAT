@@ -114,8 +114,12 @@ class AdvancedCollisionDetector(BaseAgent):
             "- Gib ausschließlich valides JSON gemäß OUTPUT_SCHEMA zurück. Keine zusätzliche Prosa.\n"
             "- Doppelter Evidenznachweis: (1) Pinpoint MUSS vorhanden sein; (2) Kurz‑Zitatfenster (±N Tokens) um den Anker mit Validierung.\n"
             "- Wenn Belege fehlen oder unsicher: antworte mit einem JSON, das 'details.abstain=true' und 'details.needs_additional_sources=true' enthält.\n"
+            "- 'detailed_analysis' MUSS mindestens 2 vollständige Sätze für jedes Finding enthalten (juristische Begründung mit ausdrücklichem Normbezug auf die genannten Pinpoints).\n"
+            "- Begründungen MÜSSEN sich sichtbar auf WÖRTLICHE Originalnorm‑Zitate aus dem Kontext stützen (keine freien Paraphrasen).\n"
             "CHECKLISTE (nicht ausgeben): [Pinpoint] [Zitatfenster] [Hard‑Truths‑Abgleich, falls erkennbar] [Hierarchy/Remedy bei Kollision]\n"
         )
+        # Apply global directive to system prompt
+        self.apply_global_prompt_rules()
         self.system_prompt_standard += (
             "\n\nAUSGABESTRUKTUR ERWEITERT (STRICT JSON):\n"
             "- 'citations_structured': [ {{ 'law_abbreviation?': str, 'instrument?': 'GG|BGB|RL|VO', 'unit': '§|Art.|ECLI|Rn.', 'number?': str, 'absatz?': str, 'satz?': str, 'recital?': str, 'ecli?': str, 'pinpoint_text': str, 'start_offset?': int, 'end_offset?': int, 'source_doc_id?': str }} ]\n"

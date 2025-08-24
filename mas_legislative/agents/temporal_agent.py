@@ -97,8 +97,15 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             "\n\nCONSTRAINTS:\n"
             "- Gib ausschließlich valides JSON zurück.\n"
             "- Doppelter Evidenznachweis (Pinpoint + Kurz‑Zitatfenster mit Validierung) Pflicht; bei Mangel abstain + needs_additional_sources=true.\n"
+            "- 'detailed_analysis' MUSS mindestens 2 vollständige Sätze enthalten (zeitliche Begründung mit Bezug auf Pinpoints/Fristen).\n"
+            "- Begründungen stützen sich auf wörtliche Originalnorm‑Zitate (Fristen/Daten) aus dem Kontext; lege die Zitatfenster in 'details' ab.\n"
             "CHECKLISTE (nicht ausgeben): [Pinpoint] [Zitatfenster] [lex posterior geprüft] [EU‑Frist vs. national]\n"
         )
+        # Apply global directive to system prompt
+        try:
+            self.apply_global_prompt_rules()
+        except Exception:
+            pass
         
         self.model_name = AGENT_MODEL
         if str(self.model_name).lower().startswith("o"):
