@@ -277,7 +277,29 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             "custom_prompt": scratchpad.custom_prompt
         })
         
-        return self._parse_temporal_response(raw, "standard")
+        finding = self._parse_temporal_response(raw, "standard")
+        # Annotate EU regime semantics if identifiable from citations/details
+        try:
+            det = finding.details if isinstance(finding.details, dict) else {}
+            blob = " ".join([
+                " ".join([str(x) for x in (finding.citations or [])]),
+                json.dumps(det, ensure_ascii=False) if isinstance(det, dict) else "",
+            ])
+            regime = None
+            if any(x in blob for x in ["2018/841", "LULUCF", "32018R0841"]):
+                regime = {"instrument": "VO (EU) 2018/841", "article_hint": "Art. 4", "regime_type": "periodic_no_debit_2021_2025_and_budget_2026_2030"}
+            elif any(x in blob for x in ["2018/842", "ESR", "32018R0842"]):
+                regime = {"instrument": "VO (EU) 2018/842", "article_hint": "Art. 4/9", "regime_type": "annual_linear_AEAs"}
+            elif any(x in blob for x in ["2018/1999", "Governance", "NECP", "NEKP", "32018R1999"]):
+                regime = {"instrument": "VO (EU) 2018/1999", "article_hint": "Art. 17/26", "regime_type": "necp_reporting"}
+            elif any(x in blob for x in ["2021/1119", "Climate Law", "Klimagesetz", "32021R1119"]):
+                regime = {"instrument": "VO (EU) 2021/1119", "article_hint": "Art. 4(4)", "regime_type": "indicative_eu_budget_2030_2050"}
+            if isinstance(finding.details, dict) and regime:
+                finding.details.setdefault("regime_semantics", regime)
+        except Exception:
+            pass
+
+        return finding
 
     
     def _parse_temporal_response(self, raw_response: str, mode: str) -> Finding:

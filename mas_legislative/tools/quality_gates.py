@@ -261,6 +261,55 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
         return f
 
     # Guard: prevent Art./§ drift between EU-Recht (Art.) und deutschen Gesetzen (\u00a7)
+    # EU Regime consistency check (generic, heuristic)
+    EU_REGIME = {
+        "32018R0841": {"label": "LULUCF", "regime": "periodic_no_debit_2021_2025_and_budget_2026_2030"},
+        "32018R0842": {"label": "ESR", "regime": "annual_linear_AEAs"},
+        "32018R1999": {"label": "Governance", "regime": "necp_reporting"},
+        "32021R1119": {"label": "EU_Climate_Law", "regime": "indicative_eu_budget_2030_2050"},
+    }
+
+    def _looks_like_mismatch(f: Finding) -> Optional[str]:
+        try:
+            txt = " ".join([
+                getattr(f, "issue", "") or "",
+                " ".join([str(x) for x in (getattr(f, "citations", []) or [])]),
+                json.dumps(getattr(f, "details", {}) or {}, ensure_ascii=False) if isinstance(getattr(f, "details", {}), dict) else "",
+            ]).lower()
+        except Exception:
+            txt = (getattr(f, "issue", "") or "").lower()
+        # Quick CELEX presence check
+        celex_hit = None
+        for k in EU_REGIME.keys():
+            if k.lower() in txt:
+                celex_hit = k; break
+        # Also infer by year/number keywords
+        if not celex_hit:
+            if "2018/841" in txt or "lulucf" in txt:
+                celex_hit = "32018R0841"
+            elif "2018/842" in txt or "effort sharing" in txt or "aea" in txt:
+                celex_hit = "32018R0842"
+            elif "2018/1999" in txt or "governance" in txt or "necp" in txt or "nekp" in txt:
+                celex_hit = "32018R1999"
+            elif "2021/1119" in txt or "climate law" in txt or "klimagesetz" in txt:
+                celex_hit = "32021R1119"
+        if not celex_hit:
+            return None
+        # Heuristic mismatches
+        if celex_hit == "32018R0841":
+            if "jährlich" in txt and ("netto-null" in txt or "netto null" in txt or "netto" in txt and "null" in txt):
+                return "LULUCF: No-Debit periodisch (2021–25); 2026–30 Budget + lineare Jahrespfade, keine starre jährliche Netto‑Null."
+        if celex_hit == "32018R0842":
+            if "nur kumulativ" in txt or "kumulative pfade" in txt and "jähr" not in txt:
+                return "ESR: jährliche nationale AEAs entlang linearer Trajektorien (nicht nur kumulativ)."
+        if celex_hit == "32021R1119":
+            if "hartes" in txt and "budget" in txt and ("mitgliedstaat" in txt or "national" in txt):
+                return "EU‑Klimagesetz Art. 4(4): indikatives EU‑weites Budget (2030–2050), kein hartes nationales Budget."
+        if celex_hit == "32018R1999":
+            if "begriff fehlt" in txt and ("necp" in txt or "nekp" in txt):
+                return "Governance‑VO: NECP/NEKP ist EU‑Rahmen; nationale Gesetze müssen den Begriff nicht führen."
+        return None
+
     def _norm_article_mapping_guard(f: Finding) -> Optional[Finding]:
         try:
             cits = [str(c) for c in (getattr(f, "citations", []) or [])]
@@ -482,6 +531,32 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
                     if isinstance(f.details, dict):
                         f.details.setdefault("policy_note", True)
                         f.details.setdefault("validation_warning", "reflective_abstain")
+        except Exception:
+            pass
+
+        # Regime consistency gate: downgrade/block typical misstatements about EU regimes
+        try:
+            mismatch_note = _looks_like_mismatch(f)
+            if mismatch_note:
+                if strict_eval:
+                    blocked.append({
+                        "issue": getattr(f, "issue", ""),
+                        "reason": "regime_mismatch",
+                        "severity": getattr(f, "severity", "info"),
+                        "note": mismatch_note,
+                    })
+                    continue
+                else:
+                    # downgrade and annotate policy note
+                    try:
+                        f.type = "note"
+                        f.severity = "info"
+                    except Exception:
+                        pass
+                    if isinstance(getattr(f, "details", {}), dict):
+                        f.details.setdefault("policy_note", True)
+                        f.details.setdefault("validation_warning", "regime_mismatch")
+                        f.details.setdefault("regime_correction", mismatch_note)
         except Exception:
             pass
 

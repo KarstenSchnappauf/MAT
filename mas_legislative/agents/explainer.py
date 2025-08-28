@@ -28,7 +28,8 @@ class ExplainerAgent(BaseAgent):
             "Wenn HdR-AUDIT aktiv ist (config.SCORING_MODE==HDR_AUDIT):\n"
             "- Erzeuge einen Abschnitt 'HdR-Audit' (Scope, Glossar/Definitionen, Verweisungstechnik, Übergangs-/Inkrafttreten, Klarheit).\n"
             "- Achte auf Vollzitat-Formatierung (Gesetz, Fundstelle, Datum, ggf. BGBl.).\n"
-            "- Berichte die Full-Citation-Ratio über alle validierten Findings."
+            "- Berichte die Full-Citation-Ratio über alle validierten Findings.\n"
+            "- Jede Konfliktbeschreibung/Begründung besteht aus mindestens drei vollständigen Sätzen."
         )
         
         # 🆕 EXPLICIT O3-Enhanced system prompt with dashboard awareness; no resolution strategies
@@ -78,7 +79,8 @@ class ExplainerAgent(BaseAgent):
             "✅ Wenn davor/danach kein eigener Satz existiert, verwende den gesamten Paragraphen/Abschnitt als Evidenz.\n"
             "✅ Unter dem Abschnitt 'Betroffene Normen' ist nach jedem Norm‑Bullet ein kursiv gesetztes Original‑Zitat in Anführungszeichen einzufügen (aus dem Evidenzfenster bzw. ganzen Paragraphen), mit anschließender kanonischer URL in Klammern.\n"
             "✅ Wenn Gold=BVerfG (Umgebung): Evaluationshinweis (GG‑only; EU‑Konflikte nicht gescored).\n"
-            "✅ Exakte Normhierarchie 'EU‑RL Art. X ↔ DE‑Gesetz § Y' Format, wenn einschlägig."
+            "✅ Exakte Normhierarchie 'EU‑RL Art. X ↔ DE‑Gesetz § Y' Format, wenn einschlägig.\n"
+            "✅ Jede Konfliktbeschreibung enthält mindestens drei vollständige Sätze."
         )
         
         self.model_name = AGENT_MODEL
@@ -100,7 +102,13 @@ class ExplainerAgent(BaseAgent):
         # Standard prompt (legacy support)
         self.prompt = ChatPromptTemplate.from_messages([
             ("system", self.system_prompt),
-            ("user", "FINDINGS_JSON:\n{findings}")
+            ("user", (
+                "FINDINGS_JSON:\n{findings}\n\n"
+                "Aufgabe: Erzeuge einen strukturierten Markdown‑Bericht.\n"
+                "Pflichten:\n"
+                "- Jede Konfliktbeschreibung/Begründung in Matrix/Abschnitten hat mindestens drei vollständige Sätze.\n"
+                "- Füge nach jeder benannten Norm ein wörtliches Zitat (ein Satz davor, Ziel‑Satz, ein Satz danach; sonst ganzer Absatz) und eine kanonische URL an.\n"
+            ))
         ])
         
         # Enhanced prompt with web context and dashboard detection (O3-Model)
@@ -110,12 +118,16 @@ class ExplainerAgent(BaseAgent):
                 "🔍 **EINGABE-ANALYSE:**\n"
                 "SYSTEMATISCHE_ANALYSE:\n{findings}\n\n"
                 "AKTUELLE_RECHTSENTWICKLUNGEN:\n{web_context}\n\n"
-                
+                "\n"
                 "🚨 **WICHTIG:** WENN 'COLLISION_DASHBOARD:' in der SYSTEMATISCHE_ANALYSE enthalten ist:\n"
                 "1. EXTRAHIERE das komplette Dashboard zwischen 'COLLISION_DASHBOARD:' und 'DETAILED_FINDINGS:'\n"
                 "2. VERWENDE das Dashboard als HAUPTSTRUKTUR für den Bericht\n"
-                "3. INTEGRIERE Executive Summary, Collision Matrix, Resolution Strategies vollständig\n\n"
-                
+                "3. INTEGRIERE Executive Summary, Collision Matrix vollständig (ohne 'Resolution Strategies')\n\n"
+                "\n"
+                "Output‑Pflichten:\n"
+                "- Jede Konfliktbeschreibung und jeder Konfliktabschnitt umfasst mindestens drei vollständige Sätze.\n"
+                "- Unter 'Betroffene Normen' bzw. Normtabellen sind wörtliche Originalzitate mit kanonischer URL anzufügen.\n"
+                "\n"
                 "Erstelle einen umfassenden O3-Enhanced Bericht mit vollständiger Dashboard-Integration "
                 "und aktuellen Rechtsentwicklungen."
             ))
@@ -223,28 +235,20 @@ class ExplainerAgent(BaseAgent):
             "enhancement_strategy": "web_context_integration"
         })
         
-        # Parse findings for web search
+        # Parse findings for web search (and reuse later for post-processing)
         web_context = ""
         web_search_metadata = {"available": False, "results_count": 0}
+        parsed_findings_data: List[Dict[str, Any]] = []
+        try:
+            parsed_findings_data = self._safe_parse_findings_payload(findings_json)
+        except Exception:
+            parsed_findings_data = []
         
         # Ablation via environment or upstream state (handled in graph by not adding web context):
         if enable_web_search:
             try:
-                # Handle both JSON strings and formatted strings with dashboard
-                if findings_json.strip().startswith("COLLISION_DASHBOARD:"):
-                    # Extract JSON from formatted string
-                    json_start = findings_json.find("DETAILED_FINDINGS:")
-                    if json_start != -1:
-                        json_part = findings_json[json_start + len("DETAILED_FINDINGS:"):].strip()
-                        findings_data = json.loads(json_part) if json_part else []
-                    else:
-                        findings_data = []
-                elif findings_json.strip():
-                    # Standard JSON string
-                    findings_data = json.loads(findings_json)
-                else:
-                    # Empty or None input
-                    findings_data = []
+                # Unified parsing (supports COLLISION_DASHBOARD wrapper)
+                findings_data = parsed_findings_data
                 
                 # 🆕 Enhanced citation verification and processing
                 findings_data = self._verify_and_enhance_citations(findings_data)
@@ -334,7 +338,7 @@ class ExplainerAgent(BaseAgent):
             norm_md = re.sub(r"\n##[^\n]*(Umsetzungsfahrplan|Roadmap)[\s\S]*?(?=\n##\s|\Z)", "\n", norm_md, flags=re.IGNORECASE)
             # Inject evidence under Betroffene Normen (bullets) and as table block, then enforce explanations
             try:
-                findings_data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
+                findings_data = parsed_findings_data if parsed_findings_data is not None else self._safe_parse_findings_payload(findings_json)
             except Exception:
                 findings_data = []
             norm_md = self._inject_norm_bullet_quotes(norm_md, findings_data)
@@ -346,7 +350,7 @@ class ExplainerAgent(BaseAgent):
 
         # Align evidence placement with tables (add a compact Quellenzitate block right after tables)
         try:
-            data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
+            data = parsed_findings_data if parsed_findings_data is not None else self._safe_parse_findings_payload(findings_json)
             md = self._inject_table_evidence_block(md, data)
             # 🆕 Expand deviation matrices (e.g., NIS2) with background, arguments and quotes
             md = self._expand_deviation_matrix_with_explanations(md, data)
@@ -359,7 +363,7 @@ class ExplainerAgent(BaseAgent):
 
         # Append triad section if present
         try:
-            data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
+            data = parsed_findings_data if parsed_findings_data is not None else self._safe_parse_findings_payload(findings_json)
             triad_md = self._render_triad_section(data)
             if triad_md:
                 md = md + triad_md
@@ -368,7 +372,7 @@ class ExplainerAgent(BaseAgent):
 
         # Append Audit-Argumentation referencing overlap and trace-ids
         try:
-            data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
+            data = parsed_findings_data if parsed_findings_data is not None else self._safe_parse_findings_payload(findings_json)
             md = self._append_audit_argumentation_section(data, md)
         except Exception:
             pass
@@ -404,6 +408,31 @@ class ExplainerAgent(BaseAgent):
         except Exception:
             pass
         return self._strip_md_fences(md)
+
+    def _safe_parse_findings_payload(self, payload: str | List[Dict[str, Any]] | None) -> List[Dict[str, Any]]:
+        """Parse findings payload which may be a JSON string or a dashboard-wrapped string.
+        Returns a list of dicts; on any failure returns [].
+        """
+        try:
+            if isinstance(payload, list):
+                return [x for x in payload if isinstance(x, dict)]
+            if not isinstance(payload, str) or not payload.strip():
+                return []
+            text = payload.strip()
+            if text.startswith("COLLISION_DASHBOARD:"):
+                anchor = "DETAILED_FINDINGS:"
+                pos = text.find(anchor)
+                if pos != -1:
+                    json_part = text[pos + len(anchor):].strip()
+                    try:
+                        return [x for x in (json.loads(json_part) or []) if isinstance(x, dict)]
+                    except Exception:
+                        return []
+                return []
+            # Normal JSON array
+            return [x for x in (json.loads(text) or []) if isinstance(x, dict)]
+        except Exception:
+            return []
 
     def _append_audit_argumentation_section(self, findings_data: List[Dict[str, Any]], md: str) -> str:
         try:
@@ -447,7 +476,13 @@ class ExplainerAgent(BaseAgent):
             while i < len(lines):
                 out.append(lines[i])
                 # Detect start of a markdown table
-                if lines[i].lstrip().startswith("|") and ("Betroffene Normen" in lines[i] or "Betroffene Normen" in (lines[i+1] if i+1 < len(lines) else "")):
+                header_line = lines[i]
+                next_line = lines[i+1] if i+1 < len(lines) else ""
+                is_table = lines[i].lstrip().startswith("|")
+                header_text = header_line + " " + next_line
+                ksg_eu_like = any(key in header_text for key in ["KSG", "KSG-Norm", "KSG‑Norm", "EU-Norm", "EU‑Norm", "EU Norm"]) and "|" in header_line
+                betroffene_like = ("Betroffene Normen" in header_line) or ("Betroffene Normen" in next_line)
+                if is_table and (betroffene_like or ksg_eu_like):
                     # consume the table
                     j = i + 1
                     while j < len(lines) and lines[j].lstrip().startswith("|"):
@@ -473,6 +508,20 @@ class ExplainerAgent(BaseAgent):
                                         count += 1
                                         if count >= 8:
                                             break
+                        else:
+                            # Fallback to evidence_snippet or quote_span if available
+                            es = det.get('evidence_snippet') or {}
+                            if isinstance(es, dict) and es.get('target'):
+                                tgt = str(es.get('target')).strip()
+                                if tgt:
+                                    block.append(f"- \"*{tgt}*\"" + (f" ({url})" if url else ""))
+                                    count += 1
+                            elif isinstance(det.get('quote_span'), dict):
+                                qs = det.get('quote_span') or {}
+                                t = str(qs.get('text') or '').strip()
+                                if t:
+                                    block.append(f"- \"*{t}*\"" + (f" ({url})" if url else ""))
+                                    count += 1
                         if count >= 8:
                             break
                     if count:

@@ -4,6 +4,33 @@ from dotenv import load_dotenv
 # Ensure environment variables (including LangSmith tracing) are loaded before any other imports
 load_dotenv(os.getenv("ENV_FILE", ".env"))
 
+# Proactively disable LangSmith tracing if endpoint is unreachable to avoid noisy multipart errors
+def _maybe_disable_langsmith_tracing():
+    try:
+        tracing = str(os.getenv("LANGCHAIN_TRACING_V2", "")).lower() == "true"
+        if not tracing:
+            return
+        endpoint = os.getenv("LANGCHAIN_ENDPOINT", "https://api.smith.langchain.com").rstrip("/")
+        api_key = os.getenv("LANGCHAIN_API_KEY", "")
+        # Lightweight HTTP check with a very small timeout; avoids blocking runs when LangSmith is unreachable
+        try:
+            import requests  # requests is part of requirements
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            # Use a harmless endpoint; any HTTP response (even 401) means host is reachable
+            requests.get(f"{endpoint}/api/sessions", headers=headers, timeout=2)
+        except Exception as http_err:
+            os.environ["LANGCHAIN_TRACING_V2"] = "false"
+            print(f"[LangSmith] Tracing disabled (offline): {http_err}")
+    except Exception as err:
+        # Fail-safe: never block startup due to observability
+        try:
+            os.environ["LANGCHAIN_TRACING_V2"] = "false"
+        except Exception:
+            pass
+        print(f"[LangSmith] Tracing disabled due to initialization error: {err}")
+
+_maybe_disable_langsmith_tracing()
+
 # Remove problematic paths and add current directory to Python path
 sys.path = [p for p in sys.path if 'deer-flow' not in p]
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -20,6 +47,7 @@ def main():
     parser.add_argument("--prompt", type=str, default="", help="Custom analysis instructions for the AI system")
     parser.add_argument("--pdf", action="store_true", help="Also export a nicely formatted PDF next to the Markdown report")
     parser.add_argument("--audit", choices=["none", "light", "full"], default=os.getenv("MAS_AUDIT_LOG_LEVEL", "light"), help="Audit log level for JSONL run logs (overrides MAS_AUDIT_LOG_LEVEL)")
+    parser.add_argument("--mode", choices=["standard", "detailed"], default=os.getenv("MAS_RETRIEVAL_MODE", "standard"), help="Retrieval/Research mode: standard (faster) or detailed (max quality)")
     # Evaluation flags
     parser.add_argument("--eval", action="store_true", help="Run LCGS evaluation after analysis")
 
@@ -57,6 +85,9 @@ def main():
         # Expose audit level as env for graph-level logging
         if args.audit:
             os.environ["MAS_AUDIT_LOG_LEVEL"] = args.audit
+        # Expose retrieval mode centrally for all components
+        if args.mode:
+            os.environ["MAS_RETRIEVAL_MODE"] = args.mode
         # Ensure strict evidence gate is active before workflow when running evaluation
         if args.eval:
             os.environ["EVAL_STRICT"] = "1"

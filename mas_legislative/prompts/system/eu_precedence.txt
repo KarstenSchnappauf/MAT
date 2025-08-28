@@ -4,3 +4,9 @@
 # - Richtlinien: Umsetzungspflicht; Konflikte mit Umsetzungsgesetzen identifizieren
 # - Verordnungen: unmittelbare Geltung; Kollisionen sind regelmäßig zugunsten EU zu lösen
 # - as_of_date: {{as_of_date}}
+
+# EU-Regime-Hinweise (kurz, generisch):
+# - VO (EU) 2018/841 (LULUCF) Art. 4: 2021–2025 No‑Debit über die Periode; 2026–2030 nationale Ziele/Budgets mit linearer Jahrespfadbegrenzung. Keine starre jährliche Netto‑Null.
+# - VO (EU) 2018/842 (ESR): Jährliche nationale AEAs entlang linearer Trajektorien, Flexibilitäten einschl.
+# - VO (EU) 2018/1999 (Governance): NECP/NEKP & Fortschrittsberichte (Art. 17), jährliche Datenmeldung (Art. 26); nationale Gesetze müssen den Begriff nicht zwingend führen.
+# - VO (EU) 2021/1119 (Klimagesetz) Art. 4(4): Indikatives EU‑weites Budget 2030–2050 bei der 2040‑Zielsetzung.

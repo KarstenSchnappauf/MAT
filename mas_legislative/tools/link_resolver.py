@@ -135,7 +135,31 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
             results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
             continue
 
-        # 4) Paragraph mappings for selected federal laws
+        # 4) EU Regulations (deterministic CELEX mappings for common climate law instruments)
+        #    Detect by year/number to remain law-agnostic and reusable
+        #    2018/841 (LULUCF), 2018/842 (ESR), 2018/1999 (Governance), 2021/1119 (EU Climate Law)
+        if re.search(r"2018/841", t) or re.search(r"LULUCF", t, flags=re.IGNORECASE):
+            primary = "https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:32018R0841"
+            secondary = "https://eur-lex.europa.eu/eli/reg/2018/841/oj"
+            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+            continue
+        if re.search(r"2018/842", t) or re.search(r"ESR", t, flags=re.IGNORECASE):
+            primary = "https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:32018R0842"
+            secondary = "https://eur-lex.europa.eu/eli/reg/2018/842/oj"
+            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+            continue
+        if re.search(r"2018/1999", t) or re.search(r"Governance", t, flags=re.IGNORECASE):
+            primary = "https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:32018R1999"
+            secondary = "https://eur-lex.europa.eu/eli/reg/2018/1999/oj"
+            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+            continue
+        if re.search(r"2021/1119", t) or re.search(r"Klimagesetz|Climate\s*Law", t, flags=re.IGNORECASE):
+            primary = "https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:32021R1119"
+            secondary = "https://eur-lex.europa.eu/eli/reg/2021/1119/oj"
+            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+            continue
+
+        # 5) Paragraph mappings for selected federal laws
         m = re.match(r"^§\s*(\d+)[a-zA-Z\-]*", t)
         if m:
             par_n = m.group(1)
@@ -165,7 +189,7 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
                 results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
                 continue
 
-        # 5) Specific instruments by name
+        # 6) Specific instruments by name
         if re.search(r"Richtlinie\s*\(EU\)\s*2022/2555", t, flags=re.IGNORECASE):
             primary = "https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:32022L2555"
             secondary = "https://eur-lex.europa.eu/eli/dir/2022/2555/oj"

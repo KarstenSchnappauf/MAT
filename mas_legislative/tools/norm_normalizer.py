@@ -64,7 +64,11 @@ def normalize_citations_list(citations: List[str]) -> List[str]:
                     continue
                 out.append(_normalize_synonyms(f"§ {p}"))
             continue
-        out.append(_normalize_synonyms(c))
+        s = _normalize_synonyms(c)
+        # Normalize common EU climate law tokens
+        s = s.replace("NEKP", "NECP").replace("nekp", "NECP")
+        s = s.replace("AEAs", "AEAs").replace("AEA", "AEAs")
+        out.append(s)
     # de-duplicate preserving order
     seen = set()
     dedup: List[str] = []

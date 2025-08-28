@@ -24,6 +24,57 @@
   - `tools/link_resolver.py` resolves DE statutes (gesetze‑im‑internet) und EU (EUR‑Lex/CELEX) deterministisch; Reporter nutzt diese URLs bei jedem Zitat.
 
 - Audit trail (JSONL) expansion and stability
+### New Feature — Retrieval Modes (Standard/Detailed)
+
+Two selectable research modes balance speed and quality. The reranker is always active in both modes.
+
+- Standard mode (default): faster with minimal quality impact
+  - top_k per collection: 12
+  - hybrid prefetch multiplier: 1
+  - reranker: on (TopN=16)
+  - dense cosine rescore: off
+  - rerank passes: 1
+  - retries: 0
+  - deep web: off
+  - PDF hybrid top_k: 6
+
+- Detailed mode: maximum quality and coverage
+  - top_k per collection: 20
+  - hybrid prefetch multiplier: 2
+  - reranker: on (TopN=40)
+  - dense cosine rescore: on
+  - rerank passes: 1
+  - retries: 2
+  - deep web: on
+  - PDF hybrid top_k: 10
+
+Usage:
+
+```bash
+python -m mas_legislative.main document.pdf --mode standard  # faster
+python -m mas_legislative.main document.pdf --mode detailed  # deeper search
+```
+
+Configuration:
+
+```python
+# config.py
+DEFAULT_RETRIEVAL_MODE = os.getenv("MAS_RETRIEVAL_MODE", "standard")
+RETRIEVAL_PROFILES = {
+  "standard": {"top_k_per_collection": 12, "hybrid_prefetch_multiplier": 1, "enable_reranker": True, "reranker_topn": 16, "enable_dense_cosine_rescore": False, "rerank_passes": 1, "max_retries": 0, "enable_deep_web": False, "pdf_top_k": 6},
+  "detailed": {"top_k_per_collection": 20, "hybrid_prefetch_multiplier": 2, "enable_reranker": True, "reranker_topn": 40, "enable_dense_cosine_rescore": True, "rerank_passes": 1, "max_retries": 2, "enable_deep_web": True, "pdf_top_k": 10}
+}
+```
+
+Technical details:
+- Mode is set via CLI `--mode` or env `MAS_RETRIEVAL_MODE`; retrieval functions and FAISS PDF search read the active profile at runtime.
+- Hybrid prefetch limits and reranker TopN are applied in Qdrant hybrid search. Dense cosine rescoring is toggled by profile. Robust smart search (`max_retries`, `enable_deep_web`) is profile‑controlled.
+- Logs include the effective parameters per run for transparency.
+
+Rationale:
+- Standard mode reduces roundtrips and encoder passes while keeping the cross‑encoder reranker active to preserve top‑rank precision.
+- Detailed mode maximizes recall (prefetch×2, retries) and precision (reranker TopN↑, cosine rescore) for the highest report quality.
+
   - Final snapshot writes `validated_findings` and `blocked_findings` (sanitized) into a single `RunRecord` so the audit logs verifizieren, was im Report sichtbar ist: `details.norm_evidence`, `details.evidence_snippet`, `details.evidence_url`, `canonical_sources`.
   - Judge guidance is materialized into each finding's `details.judge_guidance` (z. B. `require_pinpoint`, `require_explanation`, `seed_queries`).
   - Datumsfelder werden vor der Serialisierung in ISO‑Strings transformiert (datetime/date → `.isoformat()`), um "not JSON serializable" Fehler zu vermeiden.

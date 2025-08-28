@@ -2163,6 +2163,25 @@ def build_faiss_graph():
                 "blocked_findings": blocked_findings,
             }
 
+            # Ensure readable, evidence-rich rendering even when dashboard path is used
+            try:
+                from mas_legislative.agents.explainer import ExplainerAgent as _Expl
+                _xe = _Expl()
+                parsed_findings = _xe._safe_parse_findings_payload(findings_json)
+                # 1) Inject inline quotes into conflict description table cells
+                updates["report_md"] = _xe._inject_conflict_table_cell_quotes(updates["report_md"], parsed_findings)
+                # 2) Append compact 3-sentence explanations per conflict
+                updates["report_md"] = _xe._inject_conflict_explanations(updates["report_md"], parsed_findings)
+                # 3) Inject quotes under Betroffene Normen bullets
+                updates["report_md"] = _xe._inject_norm_bullet_quotes(updates["report_md"], parsed_findings)
+                # 4) Inject Quellenzitate blocks for norm tables and detail sections
+                updates["report_md"] = _xe._inject_table_evidence_block(updates["report_md"], parsed_findings)
+                updates["report_md"] = _xe._inject_detail_section_evidence(updates["report_md"], parsed_findings)
+                # 5) Append gap reasoning when present
+                updates["report_md"] = _xe._append_gap_reasoning_section(parsed_findings, updates["report_md"])
+            except Exception:
+                pass
+
             # Append per-finding Evidence sections (quote window + canonical link)
             try:
                 def _append_evidence_sections(md: str, vf: List[Dict[str, Any]]) -> str:
@@ -2182,6 +2201,13 @@ def build_faiss_graph():
                         ev = det.get('evidence_snippet') or {}
                         if not isinstance(ev, dict):
                             ev = {}
+                        # Fallbacks: use quote_span.text when evidence_snippet missing
+                        if not (ev.get('before') or ev.get('target') or ev.get('after')):
+                            qs = det.get('quote_span') if isinstance(det, dict) else None
+                            if isinstance(qs, dict):
+                                txt = (qs.get('text') or '').strip()
+                                if txt:
+                                    ev = {'before': '', 'target': txt, 'after': ''}
                         before = _trim(str(ev.get('before') or ""))
                         target = _trim(str(ev.get('target') or ""))
                         after = _trim(str(ev.get('after') or ""))

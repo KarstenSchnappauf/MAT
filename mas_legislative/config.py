@@ -58,6 +58,45 @@ ENABLE_RERANKER = int(os.getenv("ENABLE_RERANKER", "1"))
 RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-large")
 RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "50"))
 
+# Retrieval mode profiles (standard vs detailed)
+# Can be switched via env MAS_RETRIEVAL_MODE or CLI --mode
+DEFAULT_RETRIEVAL_MODE = os.getenv("MAS_RETRIEVAL_MODE", "standard").lower()
+
+# Profiles are intentionally compact and centrally consumed by retrieval layer and FAISS PDF search
+RETRIEVAL_PROFILES = {
+    "standard": {
+        "top_k_per_collection": 12,
+        "hybrid_prefetch_multiplier": 1,
+        "enable_reranker": True,           # always on (per user requirement)
+        "reranker_topn": 16,
+        "enable_dense_cosine_rescore": False,
+        "rerank_passes": 1,
+        "max_retries": 0,
+        "enable_deep_web": False,
+        "pdf_top_k": 6,
+    },
+    "detailed": {
+        "top_k_per_collection": 20,
+        "hybrid_prefetch_multiplier": 2,
+        "enable_reranker": True,           # always on (per user requirement)
+        "reranker_topn": 40,
+        "enable_dense_cosine_rescore": True,
+        "rerank_passes": 1,
+        "max_retries": 2,
+        "enable_deep_web": True,
+        "pdf_top_k": 10,
+    },
+}
+
+def get_retrieval_profile() -> dict:
+    """Return the active retrieval profile.
+
+    Reads MAS_RETRIEVAL_MODE dynamically so CLI/env overrides apply at runtime
+    even if this module was imported earlier.
+    """
+    mode = os.getenv("MAS_RETRIEVAL_MODE", DEFAULT_RETRIEVAL_MODE).lower()
+    return RETRIEVAL_PROFILES.get(mode, RETRIEVAL_PROFILES["standard"])  # fallback to standard
+
 # Metadata filters for retrieval (Qdrant payload-based)
 # - LAW_HINT_FILTER: if a law abbreviation is detected in the query (e.g., KSG), enforce parent_law.law_abbreviation == hint for DE collection
 # - CELEX_FILTER: if a CELEX code is detected in the query, enforce match (EU collection)

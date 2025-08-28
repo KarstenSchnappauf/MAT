@@ -13,6 +13,7 @@ import shutil
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mas_legislative.config import EMBEDDING_MODEL, OPENAI_API_KEY
+from mas_legislative.config import get_retrieval_profile
 from mas_legislative.utils.logger import logger
 from mas_legislative.utils.text_sanitizer import sanitize_pdf_text
 
@@ -731,6 +732,13 @@ def search_pdf_sparse(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
 
 def search_pdf_hybrid(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
     """Combine FAISS dense search with sparse lexical search and merge results."""
+    # Use profile default for PDF hybrid top_k when caller passes default
+    try:
+        prof = get_retrieval_profile()
+        if not top_k or top_k == 5:
+            top_k = int(prof.get("pdf_top_k", top_k))
+    except Exception:
+        pass
     dense = search_pdf_faiss(query, top_k)
     sparse = search_pdf_sparse(query, top_k)
     # Normalize scores per source and merge by chunk_id preference

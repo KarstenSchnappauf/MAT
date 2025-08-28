@@ -24,6 +24,9 @@ PINPOINT‑PFICHT & QUERY‑KONSTRUKTION:
 LÖSUNGS‑PRINZIPIEN:
 - lex superior, lex specialis, lex posterior – konsistent anwenden und begründen.
 
+Hinweis (Regime‑Unterschied statt Kollision):
+- Unterscheide periodische vs. jährliche Pflichten und indikative EU‑Budgets. Wenn ein Regime‑Unterschied vorliegt (z. B. LULUCF No‑Debit 2021–25 statt jährlicher Netto‑Null; ESR jährliche AEAs; EU‑Klimagesetz nur EU‑Budget), dann kennzeichne als "systemischer Unterschied, keine echte Kollision" und gib einen knappen Korrektursatz mit Art.-Pinpoint und kanonischer URL aus.
+
 ANTWORT ALS JSON (nur JSON ausgeben):
 {
   "collision_detected": bool,

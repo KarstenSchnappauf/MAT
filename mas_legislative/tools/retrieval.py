@@ -8,6 +8,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mas_legislative.config import *
+from mas_legislative.config import get_retrieval_profile
 from mas_legislative.utils.logger import logger
 from mas_legislative.utils.text_sanitizer import sanitize_query
 from mas_legislative.agents.base import RetrievalItem, EvidenceSpan
@@ -58,13 +59,18 @@ def _get_reranker():
 def _apply_reranker(query: str, results: List[Dict]) -> List[Dict]:
     if not ENABLE_RERANKER:
         return results
+    try:
+        profile = get_retrieval_profile()
+        topn_override = int(profile.get("reranker_topn", RERANKER_TOPN))
+    except Exception:
+        topn_override = RERANKER_TOPN
     rerank_model = _get_reranker()
     if rerank_model is None:
         return results
     if not results:
         return results
     # Prepare pairs for Top-N
-    topn = min(len(results), max(10, RERANKER_TOPN))
+    topn = min(len(results), max(10, topn_override))
     pairs = [(query, r.get("content", "")) for r in results[:topn]]
     try:
         scores = None
@@ -320,6 +326,12 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
     if collection_weights is None:
         collection_weights = {col: 1.0 for col in collections}
     
+    try:
+        prof = get_retrieval_profile()
+        if not top_k:
+            top_k = int(prof.get("top_k_per_collection", TOP_K))
+    except Exception:
+        prof = {"rerank_passes": 1}
     clean_q = sanitize_query(query)
     logger.log_agent_start("RETRIEVAL", "dual_collection_search", {
         "query": clean_q[:200],
@@ -436,12 +448,13 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
 
     # Sort by weighted score, then optional cross-encoder reranking
     all_results.sort(key=lambda x: x['weighted_score'], reverse=True)
-    # Apply reranker on the globally sorted list
-    all_results = _apply_reranker(clean_q, all_results)
+    try:
+        rerank_passes = int(prof.get("rerank_passes", 1))
+    except Exception:
+        rerank_passes = 1
+    for _ in range(max(1, rerank_passes)):
+        all_results = _apply_reranker(clean_q, all_results)
     final_results = all_results[:top_k]
-    
-    # Apply cross-encoder reranker before final selection
-    all_results = _apply_reranker(clean_q, all_results)
 
     # Log comprehensive results
     logger.log_agent_output("RETRIEVAL", "dual_collection_search", {
@@ -585,16 +598,22 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
             )
             
             # Use prefetch for hybrid search
+            # Use profile-controlled prefetch multiplier
+            try:
+                prof = get_retrieval_profile()
+                prefetch_mult = int(prof.get("hybrid_prefetch_multiplier", 2))
+            except Exception:
+                prefetch_mult = 2
             prefetch = [
                 Prefetch(
                     query=qdrant_sparse,
                     using="lexical",
-                    limit=top_k * 2,
+                    limit=top_k * max(1, prefetch_mult),
                 ),
                 Prefetch(
                     query=dense_vec,
                     using="",
-                    limit=top_k * 2,
+                    limit=top_k * max(1, prefetch_mult),
                 ),
             ]
             
@@ -793,8 +812,15 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
         }
     )
 
-    # Dense cosine reranking for top-N
+    # Dense cosine reranking for top-N (profile-gated)
     try:
+        try:
+            prof = get_retrieval_profile()
+            enable_dense_rescore = bool(prof.get("enable_dense_cosine_rescore", True))
+        except Exception:
+            enable_dense_rescore = True
+        if not enable_dense_rescore:
+            raise Exception("dense_cosine_rescore_disabled")
         topN = min(len(hits), max(20, top_k))
         ids = [str(h.id) for h in hits[:topN] if hasattr(h, 'id')]
         if ids:
@@ -912,9 +938,13 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
     if (
         EU_LAW_COLLECTION in (collections or [])
         and QDRANT_COLLECTION in (collections or [])
-        and any(k in ql for k in ["eu", "european", "richtlinie", "verordnung", "grundrecht", "verfassung", "aeuv", "grch"])
+        and (
+            any(k in ql for k in ["eu", "european", "richtlinie", "verordnung", "grundrecht", "verfassung", "aeuv", "grch"]) or
+            any(k in ql for k in ["2018/841", "2018/842", "2018/1999", "2021/1119", "lulucf", "effort sharing", "esr", "governance"])
+        )
     ):
-        weights = {c: (0.7 if c == EU_LAW_COLLECTION else 0.3) for c in collections}
+        weights = {c: (0.8 if c == EU_LAW_COLLECTION else 0.2) for c in collections}
+        top_k = max(top_k, 24)
 
     # Respect global EU disable
     try:
@@ -1088,6 +1118,16 @@ def robust_smart_collection_search(
 
     Returns dict with keys: results, confidence_metrics, attempts, used_web, web_results, query_used.
     """
+    # Load profile defaults
+    try:
+        prof = get_retrieval_profile()
+        if not top_k:
+            top_k = int(prof.get("top_k_per_collection", TOP_K))
+        max_retries = int(prof.get("max_retries", max_retries))
+        enable_deep_web = bool(prof.get("enable_deep_web", enable_deep_web))
+    except Exception:
+        pass
+
     logger.log_agent_start("RETRIEVAL", "robust_smart_collection_search", {
         "collections": collections,
         "top_k": top_k,
