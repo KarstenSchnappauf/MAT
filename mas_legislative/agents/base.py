@@ -1,11 +1,12 @@
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, List, Tuple, Union
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_validator, field_validator
 from enum import Enum
 import json
 from datetime import datetime
 import threading
 import hashlib
+import re
 
 # ==========================================================
 # Shared, strict enums for collision typing and principles
@@ -171,7 +172,7 @@ class Finding(BaseModel):
     # Reference technique tagging (HdR 5)
     reference_technique: Dict[str, Any] = {}
     # Change list for impacted external laws (HdR 6)
-    change_list: List[Dict[str, Any]] = []
+    change_list: List[str] = []
     # Fundamental rights map and Art. 19 compliance (HdR 7)
     grundrechts_ingriff_map: Dict[str, Any] = {}
     art19_compliance: Optional[bool] = None
@@ -180,9 +181,77 @@ class Finding(BaseModel):
     # Transition rules (HdR 9)
     transition_rules: Dict[str, Any] = {}
     # External norm references inventory (HdR 10)
-    external_refs: List[Dict[str, Any]] = []
+    external_refs: List[str] = []
     # Full citation coverage proxy (per finding/report aggregation) (HdR 4)
     full_citation_ratio: Optional[float] = None
+
+    @field_validator('citations', mode='before')
+    @classmethod
+    def normalize_citations(cls, v):
+        """
+        Normalisiert Zitationen von verschiedenen Formaten zu einer einheitlichen String-Liste.
+        
+        Unterstützt:
+        - List[str]: Direkte String-Zitationen
+        - List[Dict]: Dicts mit 'quote', 'pinpoint_text', 'text' Feldern
+        - Mixed: Kombination aus Strings und Dicts
+        - None/Empty: Leere Liste
+        """
+        if not v:
+            return []
+        
+        if not isinstance(v, list):
+            # Fallback: Einzelwert zu Liste konvertieren
+            v = [v]
+        
+        normalized = []
+        for citation in v:
+            if isinstance(citation, str):
+                # String direkt übernehmen
+                if citation.strip():
+                    normalized.append(citation.strip())
+            elif isinstance(citation, dict):
+                # Dict zu String konvertieren
+                citation_text = None
+                
+                # Priorität der Felder für Zitationstext
+                if 'quote' in citation and citation['quote']:
+                    citation_text = citation['quote']
+                elif 'pinpoint_text' in citation and citation['pinpoint_text']:
+                    citation_text = citation['pinpoint_text']
+                elif 'text' in citation and citation['text']:
+                    citation_text = citation['text']
+                elif 'citation' in citation and citation['citation']:
+                    citation_text = citation['citation']
+                elif 'norm_ref' in citation and citation['norm_ref']:
+                    citation_text = citation['norm_ref']
+                
+                if citation_text and str(citation_text).strip():
+                    normalized.append(str(citation_text).strip())
+                else:
+                    # Fallback: JSON-String des gesamten Dicts
+                    try:
+                        fallback_text = json.dumps(citation, ensure_ascii=False, separators=(',', ':'))
+                        if len(fallback_text) < 200:  # Nur kurze JSONs als Fallback
+                            normalized.append(fallback_text)
+                    except Exception:
+                        # Letzter Fallback: String-Repräsentation
+                        normalized.append(str(citation))
+            else:
+                # Andere Typen zu String konvertieren
+                citation_str = str(citation)
+                if citation_str.strip():
+                    normalized.append(citation_str.strip())
+        
+        # Duplikate entfernen und leere Einträge filtern
+        seen = set()
+        unique_normalized = []
+        for citation in normalized:
+            if citation and citation not in seen:
+                seen.add(citation)
+                unique_normalized.append(citation)
+        
+        return unique_normalized
 
 
 class AuditLogLevel(str, Enum):
@@ -225,6 +294,24 @@ class BaseAgent(ABC):
     )
 
     def __init__(self):
+        from mas_legislative.config import AGENT_MODEL, O3_REASONING_TEMPERATURE, O3_SELF_CRITIQUE
+        from mas_legislative.utils.logger import logger
+        
+        # Initialize O3 model for self-critique if enabled
+        self.o3_model = None
+        if int(O3_SELF_CRITIQUE) == 1:
+            try:
+                from langchain_openai import ChatOpenAI
+                from mas_legislative.config import OPENAI_API_KEY
+                self.o3_model = ChatOpenAI(
+                    model=AGENT_MODEL,
+                    temperature=O3_REASONING_TEMPERATURE,
+                    openai_api_key=OPENAI_API_KEY
+                )
+                logger.log_agent_progress(self.__class__.__name__.upper(), "o3_model_loaded", "O3 model initialized for self-critique")
+            except Exception as e:
+                logger.log_error(self.__class__.__name__.upper(), e, {"action": "o3_model_init_failed"})
+                self.o3_model = None
         self.scratchpad_lock = threading.Lock()
         self.agent_name = self.__class__.__name__
         self.performance_tracker = {}
@@ -338,6 +425,273 @@ class BaseAgent(ABC):
         except Exception:
             pass
         return finding
+
+    def run_enhanced_reflection_cycle(self, chunk: str, context: str, initial_finding: Finding, 
+                                    max_iterations: int = None, custom_prompt: str = "") -> Finding:
+        """
+        Enhanced multi-iteration reflection cycle using O3 reasoning for self-improvement.
+        
+        Args:
+            chunk: Text chunk to analyze
+            context: Retrieved context
+            initial_finding: Initial finding to improve
+            max_iterations: Maximum reflection iterations (default from config)
+            custom_prompt: Custom reflection prompt
+            
+        Returns:
+            Improved finding after reflection cycles
+        """
+        from mas_legislative.config import (
+            ENHANCED_REFLECTION, MAX_REFLECTION_ITERATIONS, 
+            REFLECTION_CONFIDENCE_IMPROVEMENT_THRESHOLD,
+            REFLECTION_CITATION_IMPROVEMENT_THRESHOLD
+        )
+        
+        if not int(ENHANCED_REFLECTION) == 1 or not self.o3_model:
+            return initial_finding
+            
+        max_iterations = max_iterations or int(MAX_REFLECTION_ITERATIONS)
+        current_finding = initial_finding
+        improvements_made = []
+        
+        logger.log_agent_start(self.__class__.__name__.upper(), "enhanced_reflection_start", {
+            "max_iterations": max_iterations,
+            "initial_confidence": current_finding.confidence,
+            "initial_citations_count": len(current_finding.citations or [])
+        })
+        
+        for iteration in range(max_iterations):
+            try:
+                # Generate self-critique using O3
+                critique = self._generate_o3_self_critique(current_finding, chunk, context, custom_prompt)
+                # Optional: log juristic reasoning traces if the concrete agent implements a trace logger
+                try:
+                    if hasattr(self, "_log_o3_reasoning_trace") and callable(getattr(self, "_log_o3_reasoning_trace")):
+                        self._log_o3_reasoning_trace("enhanced_reflection", critique, {
+                            "iteration": iteration + 1,
+                            "agent": self.__class__.__name__,
+                            "issue": getattr(current_finding, "issue", ""),
+                            "confidence": getattr(current_finding, "confidence", 0.0),
+                        })
+                except Exception:
+                    pass
+                
+                # Apply critique to improve finding
+                improved_finding = self._apply_o3_critique(current_finding, critique, chunk, context)
+                
+                # Evaluate improvement
+                improvement_score = self._evaluate_reflection_improvement(
+                    current_finding, improved_finding,
+                    REFLECTION_CONFIDENCE_IMPROVEMENT_THRESHOLD,
+                    REFLECTION_CITATION_IMPROVEMENT_THRESHOLD
+                )
+                
+                if improvement_score > 0:
+                    improvements_made.append({
+                        "iteration": iteration + 1,
+                        "improvement_score": improvement_score,
+                        "confidence_change": improved_finding.confidence - current_finding.confidence,
+                        "citations_change": len(improved_finding.citations or []) - len(current_finding.citations or [])
+                    })
+                    
+                    current_finding = improved_finding
+                    logger.log_agent_progress(self.__class__.__name__.upper(), "reflection_improvement", {
+                        "iteration": iteration + 1,
+                        "improvement_score": improvement_score,
+                        "new_confidence": current_finding.confidence,
+                        "new_citations_count": len(current_finding.citations or [])
+                    })
+                else:
+                    logger.log_agent_progress(self.__class__.__name__.upper(), "reflection_no_improvement", {
+                        "iteration": iteration + 1,
+                        "reason": "improvement_below_threshold"
+                    })
+                    break
+                    
+            except Exception as e:
+                logger.log_error(self.__class__.__name__.upper(), e, {
+                    "action": "reflection_iteration_failed",
+                    "iteration": iteration + 1
+                })
+                break
+        
+        # Log final reflection results
+        logger.log_agent_output(self.__class__.__name__.upper(), "enhanced_reflection_complete", {
+            "total_iterations": len(improvements_made),
+            "final_confidence": current_finding.confidence,
+            "final_citations_count": len(current_finding.citations or []),
+            "improvements_made": improvements_made,
+            "confidence_improvement": current_finding.confidence - initial_finding.confidence,
+            "citations_improvement": len(current_finding.citations or []) - len(initial_finding.citations or [])
+        })
+        
+        return current_finding
+    
+    def _generate_o3_self_critique(self, finding: Finding, chunk: str, context: str, custom_prompt: str = "") -> str:
+        """
+        Generate self-critique using O3 model for juristic reasoning improvement.
+        
+        Args:
+            finding: Current finding to critique
+            chunk: Text chunk being analyzed
+            context: Retrieved context
+            custom_prompt: Custom reflection prompt
+            
+        Returns:
+            O3-generated self-critique
+        """
+        if not self.o3_model:
+            return ""
+            
+        # Create juristic self-critique prompt
+        critique_prompt = f"""Du bist ein erfahrener Jurist, der die eigene Arbeit kritisch reflektiert.
+
+**AKTUELLE ANALYSE:**
+{chunk[:500]}...
+
+**AKTUELLES FINDING:**
+- Issue: {finding.issue}
+- Confidence: {finding.confidence}
+- Citations: {finding.citations or []}
+- Severity: {finding.severity}
+- Details: {str(finding.details)[:300]}...
+
+**RETRIEVED CONTEXT:**
+{context[:1000]}...
+
+**AUFGABE:**
+Analysiere kritisch die Qualität der eigenen juristischen Arbeit und identifiziere Verbesserungsmöglichkeiten:
+
+1. **Citation-Qualität**: Sind alle Zitate präzise mit Pinpoints (Art./§ + Abs./Satz, ECLI+Rn.)?
+2. **Rechtliche Begründung**: Ist die Argumentation logisch schlüssig und vollständig?
+3. **Quellenabdeckung**: Nutzen wir alle relevanten Quellen aus dem Retrieval-Kontext?
+4. **Confidence-Bewertung**: Ist das Confidence-Level angemessen begründet?
+5. **Rechtliche Konsistenz**: Stimmen Remedy, Hierarchy und Doctrine überein?
+
+**FORMAT:**
+Gib eine strukturierte Kritik zurück, die konkrete Verbesserungsvorschläge macht.
+Fokussiere auf juristische Präzision und Vollständigkeit.
+
+{custom_prompt}"""
+        
+        try:
+            from langchain_core.messages import HumanMessage, SystemMessage
+            
+            messages = [
+                SystemMessage(content="Du bist ein kritischer Jurist, der die eigene Arbeit verbessern will."),
+                HumanMessage(content=critique_prompt)
+            ]
+            
+            response = self.o3_model.invoke(messages)
+            return response.content
+        except Exception as e:
+            logger.log_error(self.__class__.__name__.upper(), e, {"action": "o3_self_critique_failed"})
+            return ""
+    
+    def _apply_o3_critique(self, finding: Finding, critique: str, chunk: str, context: str) -> Finding:
+        """
+        Apply O3 critique to improve the finding.
+        
+        Args:
+            finding: Current finding
+            critique: O3-generated critique
+            chunk: Text chunk
+            context: Retrieved context
+            
+        Returns:
+            Improved finding
+        """
+        if not critique or not self.o3_model:
+            return finding
+            
+        try:
+            # Create improvement prompt
+            improvement_prompt = f"""Du bist ein Jurist, der ein Finding basierend auf Selbstkritik verbessert.
+
+**AKTUELLES FINDING:**
+{json.dumps(finding.dict(), ensure_ascii=False, indent=2)}
+
+**SELBSTKRITIK:**
+{critique}
+
+**TEXT CHUNK:**
+{chunk[:500]}...
+
+**RETRIEVED CONTEXT:**
+{context[:1000]}...
+
+**AUFGABE:**
+Verbessere das Finding basierend auf der Selbstkritik. Behalte die Struktur bei, aber:
+1. Verbessere Zitationen mit präzisen Pinpoints
+2. Stärke die rechtliche Begründung
+3. Nutze den Retrieval-Kontext besser
+4. Passe Confidence-Level an
+5. Stelle rechtliche Konsistenz sicher
+
+**FORMAT:**
+Gib NUR das verbesserte JSON-Finding zurück, keine Erklärungen."""
+
+            from langchain_core.messages import HumanMessage, SystemMessage
+            
+            messages = [
+                SystemMessage(content="Du bist ein Jurist, der Findings verbessert. Gib NUR JSON zurück."),
+                HumanMessage(content=improvement_prompt)
+            ]
+            
+            response = self.o3_model.invoke(messages)
+            
+            # Parse improved finding
+            try:
+                improved_data = json.loads(response.content.strip())
+                improved_finding = Finding(**improved_data)
+                return improved_finding
+            except Exception as parse_error:
+                logger.log_error(self.__class__.__name__.upper(), parse_error, {
+                    "action": "parse_improved_finding_failed",
+                    "raw_response": response.content[:200]
+                })
+                return finding
+                
+        except Exception as e:
+            logger.log_error(self.__class__.__name__.upper(), e, {"action": "apply_o3_critique_failed"})
+            return finding
+    
+    def _evaluate_reflection_improvement(self, old_finding: Finding, new_finding: Finding,
+                                      confidence_threshold: float, citation_threshold: int) -> float:
+        """
+        Evaluate the improvement made by reflection.
+        
+        Args:
+            old_finding: Original finding
+            new_finding: Improved finding
+            confidence_threshold: Minimum confidence improvement
+            citation_threshold: Minimum citation improvement
+            
+        Returns:
+            Improvement score (0.0 to 1.0)
+        """
+        improvement_score = 0.0
+        
+        # Confidence improvement
+        confidence_improvement = new_finding.confidence - old_finding.confidence
+        if confidence_improvement >= confidence_threshold:
+            improvement_score += 0.5
+        
+        # Citation improvement
+        old_citations = len(old_finding.citations or [])
+        new_citations = len(new_finding.citations or [])
+        citation_improvement = new_citations - old_citations
+        if citation_improvement >= citation_threshold:
+            improvement_score += 0.3
+        
+        # Quality improvement (issue length, details richness)
+        if len(new_finding.issue) > len(old_finding.issue):
+            improvement_score += 0.1
+        
+        if len(str(new_finding.details)) > len(str(old_finding.details)):
+            improvement_score += 0.1
+        
+        return min(1.0, improvement_score)
 
 # ==========================================================
 # Central RunRecord for append-only JSONL audit trails

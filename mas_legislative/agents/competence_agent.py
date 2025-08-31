@@ -117,9 +117,34 @@ class CompetenceAgent(BaseAgent):
             # LangGraph Reflection (1 Iteration) when weak evidence
             try:
                 needs_reflection = (finding.confidence or 0.0) < 0.65 or not (finding.citations or [])
-                from mas_legislative.config import ENABLE_REFLECTION
-                if needs_reflection and int(ENABLE_REFLECTION) == 1:
-                    logger.log_agent_start("COMPETENCE_AGENT", "reflection_start", {
+                from mas_legislative.config import ENABLE_REFLECTION, ENHANCED_REFLECTION
+                if needs_reflection and int(ENHANCED_REFLECTION) == 1:
+                    logger.log_agent_start("COMPETENCE_AGENT", "enhanced_reflection_start", {
+                        "reason": "weak_evidence",
+                        "confidence": finding.confidence,
+                        "citations_count": len(finding.citations or [])
+                    })
+                    
+                    # Use enhanced multi-iteration reflection
+                    improved_finding = self.run_enhanced_reflection_cycle(
+                        chunk=chunk,
+                        context=(ctx or context or ""),
+                        initial_finding=finding,
+                        custom_prompt="Fokussiere auf Kompetenzfragen und Art. 80 GG. Stelle sicher, dass alle Delegationsprobleme mit präzisen Zitaten belegt sind."
+                    )
+                    
+                    if improved_finding.confidence > finding.confidence or len(improved_finding.citations or []) > len(finding.citations or []):
+                        logger.log_agent_progress("COMPETENCE_AGENT", "enhanced_reflection_improved", {
+                            "confidence_improvement": improved_finding.confidence - finding.confidence,
+                            "citations_improvement": len(improved_finding.citations or []) - len(finding.citations or [])
+                        })
+                        finding = improved_finding
+                    else:
+                        logger.log_agent_progress("COMPETENCE_AGENT", "enhanced_reflection_no_improvement")
+                        
+                elif needs_reflection and int(ENABLE_REFLECTION) == 1:
+                    # Fallback to old single-iteration reflection
+                    logger.log_agent_start("COMPETENCE_AGENT", "legacy_reflection_start", {
                         "reason": "weak_evidence",
                         "confidence": finding.confidence,
                         "citations_count": len(finding.citations or [])
@@ -137,34 +162,23 @@ class CompetenceAgent(BaseAgent):
                                 confidence=rdata.get("confidence", finding.confidence),
                                 norm_refs=rdata.get("norm_refs", finding.norm_refs),
                                 severity=rdata.get("severity", finding.severity),
-                                details={
-                                    **(finding.details if isinstance(finding.details, dict) else {}),
-                                    "competence_check": rdata.get("competence_check", {}),
-                                    "reflection_applied": True,
-                                },
+                                details={**(finding.details or {}), "reflection_applied": True},
                                 citations=rdata.get("citations", finding.citations),
                                 remedy=rdata.get("remedy", finding.remedy),
                                 hierarchy=rdata.get("hierarchy", finding.hierarchy),
-                                doctrine=["kompetenzordnung"],
-                                type="collision" if rdata.get("citations") else "note",
                             )
                             try:
-                                revised = BaseAgent.ensure_top_level_citations(self, revised)
+                                from mas_legislative.agents.base import BaseAgent as _BA
+                                revised = _BA.ensure_top_level_citations(self, revised)
                             except Exception:
                                 pass
                             def _score(f: Finding) -> float:
-                                pin = len(f.citations or [])
-                                return (f.confidence or 0.0) + 0.05 * pin
+                                return (f.confidence or 0.0) + 0.05 * len(f.citations or [])
                             if _score(revised) > _score(finding):
-                                logger.log_agent_progress("COMPETENCE_AGENT", "reflection_improved", {
-                                    "old_conf": finding.confidence,
-                                    "new_conf": revised.confidence,
-                                    "old_pins": len(finding.citations or []),
-                                    "new_pins": len(revised.citations or [])
-                                })
+                                logger.log_agent_progress("COMPETENCE_AGENT", "legacy_reflection_improved")
                                 finding = revised
                             else:
-                                logger.log_agent_progress("COMPETENCE_AGENT", "reflection_no_improvement")
+                                logger.log_agent_progress("COMPETENCE_AGENT", "legacy_reflection_no_improvement")
                         except Exception:
                             pass
             except Exception:

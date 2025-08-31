@@ -451,8 +451,38 @@ def build_faiss_graph():
                 except Exception as e:
                     logger.log_error(agent_key.upper(), e, {"action": "faiss_context_build"})
 
+                # Defaults from planner/state
                 collections = state.get("collections", ["bundesgesetze"]) or ["bundesgesetze"]
                 collection_weights = state.get("collection_weights", {}) or {}
+
+                # Online CrossAgentLearner guidance: before selected agents, adjust collections/weights
+                try:
+                    from mas_legislative.agents.cross_agent_learner import CrossAgentLearner as _CAL
+                    from mas_legislative.tools.retrieval import _classify_query_type as _clf
+                    qtype = _clf((chunk_text or "")[:400])
+                    cal = _CAL()
+                    guidance = cal.share_strategies(agent_key, {
+                        "query_type": qtype,
+                        "collections": collections,
+                        "retrieval_strategy": os.getenv("MAS_RETRIEVAL_MODE", "standard")
+                    }) or {}
+                    if isinstance(guidance, dict) and int(guidance.get("strategies_shared", 0)) > 0:
+                        # Simple mapping: for EU/constitutional queries ensure both collections and boost EU
+                        if qtype in ("constitutional_eu", "legal_citation"):
+                            if "eu_law" not in collections:
+                                collections = list(dict.fromkeys(collections + ["eu_law"]))
+                            if "bundesgesetze" not in collections:
+                                collections = list(dict.fromkeys(["bundesgesetze"] + collections))
+                            base = {c: 1.0 for c in collections}
+                            base["eu_law"] = max(1.4, float(base.get("eu_law", 1.0)))
+                            collection_weights = base
+                        logger.log_agent_progress(agent_key.upper(), "cal_online_guidance_applied", {
+                            "query_type": qtype,
+                            "collections": collections,
+                            "weights": collection_weights
+                        })
+                except Exception as _cal_err:
+                    logger.log_error(agent_key.upper(), _cal_err, {"action": "cal_online_guidance"})
                 if agent_key == "ConstitutionEUVerifier" and hasattr(agent, "run_with_collections"):
                     logger.log_agent_progress(agent_key.upper(), "Using collections from planner", {"collections": collections})
                     try:

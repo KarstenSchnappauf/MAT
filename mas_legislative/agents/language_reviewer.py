@@ -162,9 +162,34 @@ class AdvancedLanguageReviewer(BaseAgent):
         # Optional one-iteration reflection when weak evidence
         try:
             needs_reflection = (float(getattr(finding, "confidence", 0.0) or 0.0) < 0.65) or not (getattr(finding, "citations", None) or [])
-            from mas_legislative.config import ENABLE_REFLECTION
-            if needs_reflection and int(ENABLE_REFLECTION) == 1:
-                logger.log_agent_start("ADVANCED_LANGUAGE_REVIEWER", "reflection_start", {
+            from mas_legislative.config import ENABLE_REFLECTION, ENHANCED_REFLECTION
+            if needs_reflection and int(ENHANCED_REFLECTION) == 1:
+                logger.log_agent_start("ADVANCED_LANGUAGE_REVIEWER", "enhanced_reflection_start", {
+                    "reason": "weak_evidence",
+                    "confidence": getattr(finding, "confidence", 0.0),
+                    "citations_count": len(getattr(finding, "citations", []) or [])
+                })
+                
+                # Use enhanced multi-iteration reflection
+                improved_finding = self.run_enhanced_reflection_cycle(
+                    chunk=chunk,
+                    context=context,
+                    initial_finding=finding,
+                    custom_prompt="Fokussiere auf Sprachqualität und Terminologie. Stelle sicher, dass alle sprachlichen Probleme mit präzisen Zitaten belegt sind."
+                )
+                
+                if improved_finding.confidence > finding.confidence or len(improved_finding.citations or []) > len(finding.citations or []):
+                    logger.log_agent_progress("ADVANCED_LANGUAGE_REVIEWER", "enhanced_reflection_improved", {
+                        "confidence_improvement": improved_finding.confidence - finding.confidence,
+                        "citations_improvement": len(improved_finding.citations or []) - len(finding.citations or [])
+                    })
+                    finding = improved_finding
+                else:
+                    logger.log_agent_progress("ADVANCED_LANGUAGE_REVIEWER", "enhanced_reflection_no_improvement")
+                    
+            elif needs_reflection and int(ENABLE_REFLECTION) == 1:
+                # Fallback to old single-iteration reflection
+                logger.log_agent_start("ADVANCED_LANGUAGE_REVIEWER", "legacy_reflection_start", {
                     "reason": "weak_evidence",
                     "confidence": getattr(finding, "confidence", 0.0),
                     "citations_count": len(getattr(finding, "citations", []) or [])
@@ -184,10 +209,10 @@ class AdvancedLanguageReviewer(BaseAgent):
                             except Exception:
                                 return float(getattr(f, "confidence", 0.0) or 0.0)
                         if _score(revised) > _score(finding):
-                            logger.log_agent_progress("ADVANCED_LANGUAGE_REVIEWER", "reflection_improved")
+                            logger.log_agent_progress("ADVANCED_LANGUAGE_REVIEWER", "legacy_reflection_improved")
                             finding = revised
                         else:
-                            logger.log_agent_progress("ADVANCED_LANGUAGE_REVIEWER", "reflection_no_improvement")
+                            logger.log_agent_progress("ADVANCED_LANGUAGE_REVIEWER", "legacy_reflection_no_improvement")
         except Exception:
             pass
         

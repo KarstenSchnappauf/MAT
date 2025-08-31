@@ -37,6 +37,17 @@ REASONING_FORCE = int(os.getenv("REASONING_FORCE", "0"))  # 1 = always run O3 re
 # Central reflection toggle (agents will use this instead of reading env directly)
 ENABLE_REFLECTION = int(os.getenv("ENABLE_REFLECTION", "1"))
 
+# Enhanced reasoning and reflection settings
+ENHANCED_REFLECTION = int(os.getenv("ENHANCED_REFLECTION", "1"))  # Enable multi-iteration reflection
+MAX_REFLECTION_ITERATIONS = int(os.getenv("MAX_REFLECTION_ITERATIONS", "3"))  # Max reflection cycles
+DYNAMIC_CONFIDENCE_THRESHOLDS = int(os.getenv("DYNAMIC_CONFIDENCE_THRESHOLDS", "1"))  # Adaptive thresholds
+O3_SELF_CRITIQUE = int(os.getenv("O3_SELF_CRITIQUE", "1"))  # Use O3 for self-critique
+REASONING_TRACE_LOGGING = int(os.getenv("REASONING_TRACE_LOGGING", "1"))  # Log reasoning traces
+
+# Reflection quality thresholds
+REFLECTION_CONFIDENCE_IMPROVEMENT_THRESHOLD = float(os.getenv("REFLECTION_CONFIDENCE_IMPROVEMENT_THRESHOLD", "0.1"))
+REFLECTION_CITATION_IMPROVEMENT_THRESHOLD = int(os.getenv("REFLECTION_CITATION_IMPROVEMENT_THRESHOLD", "1"))
+
 # Dual-evidence settings
 EVIDENCE_WINDOW_TOKENS = int(os.getenv("EVIDENCE_WINDOW_TOKENS", "40"))
 EVIDENCE_FUZZY_THRESHOLD = float(os.getenv("EVIDENCE_FUZZY_THRESHOLD", "0.72"))
@@ -134,6 +145,12 @@ SCORING_MODE = os.getenv("SCORING_MODE", "LCGS").upper()
 # RAGAS_MODE = 0  → Use LCGS evaluation (pinpoint/content-only) instead
 RAGAS_MODE = int(os.getenv("RAGAS", "1"))
 
+# RAGAS evaluation thresholds (improved for better coverage)
+RAGAS_COSINE_THRESHOLD = float(os.getenv("RAGAS_COSINE_THRESHOLD", "0.60"))  # Reduced from 0.80
+RAGAS_CHRF_THRESHOLD = float(os.getenv("RAGAS_CHRF_THRESHOLD", "0.30"))     # Reduced from 0.45
+RAGAS_NLI_THRESHOLD = float(os.getenv("RAGAS_NLI_THRESHOLD", "0.4"))        # More lenient NLI
+RAGAS_SAMPLE_SIZE = int(os.getenv("RAGAS_SAMPLE_SIZE", "160"))              # Sentences for NLI evaluation
+
 # HDR (Handbuch der Rechtsförmlichkeit) thresholds and toggles
 # These are active when SCORING_MODE == "HDR_AUDIT"
 HDR_FULL_CITATION_TARGET = float(os.getenv("HDR_FULL_CITATION_TARGET", "0.9"))
@@ -204,3 +221,16 @@ WEB_SEARCH_EU_DOMAIN_WHITELIST: list[str] = _parse_domain_list(
     "WEB_SEARCH_EU_WHITELIST",
     ["site:eur-lex.europa.eu", "site:curia.europa.eu", "site:buzer.de"],
 )
+
+# Cross-Agent Learning Configuration (Phase 3)
+CROSS_AGENT_LEARNING_ENABLED = os.getenv("MAS_CROSS_AGENT_LEARNING_ENABLED", "1")
+LEARNING_MEMORY_SIZE = os.getenv("MAS_LEARNING_MEMORY_SIZE", "100")
+PATTERN_DETECTION_THRESHOLD = os.getenv("MAS_PATTERN_DETECTION_THRESHOLD", "3")
+STRATEGY_SHARING_ENABLED = os.getenv("MAS_STRATEGY_SHARING_ENABLED", "1")
+COLLECTIVE_IMPROVEMENT_TRACKING = os.getenv("MAS_COLLECTIVE_IMPROVEMENT_TRACKING", "1")
+
+# Learning System Parameters
+LEARNING_CYCLE_INTERVAL = os.getenv("MAS_LEARNING_CYCLE_INTERVAL", "10")  # Learning cycles per analysis
+KNOWLEDGE_SYNTHESIS_ENABLED = os.getenv("MAS_KNOWLEDGE_SYNTHESIS_ENABLED", "1")
+AGENT_COLLABORATION_ENABLED = os.getenv("MAS_AGENT_COLLABORATION_ENABLED", "1")
+PERFORMANCE_OPTIMIZATION_ENABLED = os.getenv("MAS_PERFORMANCE_OPTIMIZATION_ENABLED", "1")

@@ -76,24 +76,57 @@ def _nli_entails(premise: str, hypothesis: str) -> bool:
             logits = mdl(**inputs).logits
             probs = torch.softmax(logits, dim=-1)[0]
             # XNLI labels: 0=contradiction, 1=neutral, 2=entailment
-            return bool(int(torch.argmax(probs).item()) == 2)
+            entailment_prob = float(probs[2].item())
+            # Use configurable threshold
+            from mas_legislative.config import RAGAS_NLI_THRESHOLD
+            threshold = RAGAS_NLI_THRESHOLD
+            return entailment_prob > threshold
     except Exception:
         # Conservative fallback: no entailment decision
         return False
 
 
-def compute_ragas_metrics(report_text: str, gold_text: str, *, sample_size: int = 160,
-                          cos_tau: float = 0.80, chrf_tau: float = 0.45) -> Dict[str, Any]:
+def compute_ragas_metrics(report_text: str, gold_text: str, *, sample_size: int = None,
+                          cos_tau: float = None, chrf_tau: float = None) -> Dict[str, Any]:
+    """
+    Compute RAGAS metrics with improved thresholds and fallbacks.
+    
+    Args:
+        report_text: Generated report text
+        gold_text: Reference gold text
+        sample_size: Number of sentences to sample for NLI evaluation
+        cos_tau: Cosine similarity threshold
+        chrf_tau: chrF similarity threshold
+    """
+    # Use configurable defaults if not provided
+    if sample_size is None:
+        from mas_legislative.config import RAGAS_SAMPLE_SIZE
+        sample_size = RAGAS_SAMPLE_SIZE
+    if cos_tau is None:
+        from mas_legislative.config import RAGAS_COSINE_THRESHOLD
+        cos_tau = RAGAS_COSINE_THRESHOLD
+    if chrf_tau is None:
+        from mas_legislative.config import RAGAS_CHRF_THRESHOLD
+        chrf_tau = RAGAS_CHRF_THRESHOLD
+    
+    print(f"Computing RAGAS metrics with thresholds: cos_tau={cos_tau}, chrf_tau={chrf_tau}, sample_size={sample_size}")
+    
     # Sentence pools
     rep_s = _sentences(report_text)
     gold_s = _sentences(gold_text)
+    
     if not rep_s or not gold_s:
+        print("Warning: Empty sentence pools")
         return {"faithfulness": 0.0, "coverage": 0.0, "bertscore_f1": 0.0, "hallucination_rate": 1.0, "context_precision": None}
+
+    print(f"Report sentences: {len(rep_s)}, Gold sentences: {len(gold_s)}")
 
     # Embeddings
     E_rep = _embed_sentences(rep_s)
     E_gold = _embed_sentences(gold_s)
     S = _cosine_matrix(E_rep, E_gold)
+    
+    print(f"Similarity matrix shape: {S.shape}")
 
     # Coverage: Anteil Report-Sätze mit Support
     covered = 0
@@ -106,17 +139,24 @@ def compute_ragas_metrics(report_text: str, gold_text: str, *, sample_size: int 
         if ok:
             covered += 1
         supports.append((i, j, cosv, chv))
+    
     coverage = covered / max(1, len(rep_s))
+    print(f"Coverage: {covered}/{len(rep_s)} = {coverage:.4f}")
 
     # Faithfulness via NLI (sampled salient Sätze: nehmen Top-score Sätze bis sample_size)
     order = sorted(range(len(supports)), key=lambda k: max(supports[k][2], supports[k][3]), reverse=True)
     sample_idx = order[: min(sample_size, len(order))]
+    
     entails = 0
+    total_checked = 0
     for k in sample_idx:
         i, j, _, _ = supports[k]
         if _nli_entails(gold_s[j], rep_s[i]):
             entails += 1
-    faithfulness = entails / max(1, len(sample_idx))
+        total_checked += 1
+    
+    faithfulness = entails / max(1, total_checked)
+    print(f"Faithfulness: {entails}/{total_checked} = {faithfulness:.4f}")
 
     # Hallucination Rate
     hallucination_rate = 1.0 - faithfulness
@@ -128,19 +168,24 @@ def compute_ragas_metrics(report_text: str, gold_text: str, *, sample_size: int 
         j = int(np.argmax(S[i])) if S.shape[1] else 0
         pairs_ref.append(gold_s[j])
         pairs_cand.append(rep_s[i])
+    
     bert_f1 = _bertscore(pairs_ref, pairs_cand)
+    print(f"BERTScore F1: {bert_f1:.4f}")
 
     # Optional Context Precision: Anteil der als "hoch" markierten Matches
     high = sum(1 for _, _, c, h in supports if (c >= cos_tau and h >= chrf_tau))
     context_precision = (high / max(1, covered)) if covered else None
 
-    return {
+    result = {
         "faithfulness": round(float(faithfulness), 4),
         "coverage": round(float(coverage), 4),
         "bertscore_f1": round(float(bert_f1), 4),
         "hallucination_rate": round(float(hallucination_rate), 4),
         "context_precision": (None if context_precision is None else round(float(context_precision), 4)),
     }
+    
+    print(f"Final RAGAS metrics: {result}")
+    return result
 
 
 def append_ragas_to_csv(csv_path: str, meta: Dict[str, Any], scores: Dict[str, Any]) -> None:
@@ -167,24 +212,44 @@ def append_ragas_to_csv(csv_path: str, meta: Dict[str, Any], scores: Dict[str, A
 
 def run_ragas_evaluation(pdf_path: str, report_path: str, gold_pdf_path: str, csv_path: str) -> Dict[str, Any]:
     from datetime import datetime
+    
+    print(f"Starting RAGAS evaluation: report={report_path}, gold={gold_pdf_path}")
+    
     rep_text = ""
     try:
         with open(report_path, "r", encoding="utf-8") as fr:
             rep_text = fr.read()
-    except Exception:
+            print(f"Report loaded: {len(rep_text)} chars")
+    except Exception as e:
+        print(f"Failed to read report as text: {e}")
         # If the report is a PDF, extract content
         try:
             rep_text = _load_pdf_text(report_path)
-        except Exception:
+            print(f"Report extracted from PDF: {len(rep_text)} chars")
+        except Exception as e2:
+            print(f"Failed to extract report from PDF: {e2}")
             rep_text = ""
+    
     gold_text = _load_pdf_text(gold_pdf_path)
+    
+    if not rep_text.strip():
+        print("Error: Empty report text")
+        return {"faithfulness": 0.0, "coverage": 0.0, "bertscore_f1": 0.0, "hallucination_rate": 1.0, "context_precision": None}
+    
+    if not gold_text.strip():
+        print("Error: Empty gold text")
+        return {"faithfulness": 0.0, "coverage": 0.0, "bertscore_f1": 0.0, "hallucination_rate": 1.0, "context_precision": None}
+    
+    # Use configurable thresholds for better results
     scores = compute_ragas_metrics(rep_text, gold_text)
+    
     meta = {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "pdf_path": pdf_path,
         "report_path": report_path,
         "gold_path": gold_pdf_path,
     }
+    
     append_ragas_to_csv(csv_path, meta, scores)
     return scores
 

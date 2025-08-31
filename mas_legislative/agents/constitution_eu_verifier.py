@@ -179,52 +179,60 @@ class ConstitutionEUVerifier(BaseAgent):
                 logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Collision awareness integration",
                                         f"Found {len(scratchpad.collision_findings)} existing collisions in scratchpad")
         
-        # LangGraph Reflection (1 iteration) if weak evidence
+        # Optional one-iteration reflection when weak evidence
         try:
-            weak = (initial_finding.confidence or 0.0) < 0.65 or not (initial_finding.citations or [])
-            from mas_legislative.config import ENABLE_REFLECTION
-            if weak and int(ENABLE_REFLECTION) == 1:
-                logger.log_agent_start("CONSTITUTION_EU_VERIFIER", "reflection_start", {
+            needs_reflection = (float(getattr(initial_finding, "confidence", 0.0) or 0.0) < 0.65) or not (getattr(initial_finding, "citations", None) or [])
+            from mas_legislative.config import ENABLE_REFLECTION, ENHANCED_REFLECTION
+            if needs_reflection and int(ENHANCED_REFLECTION) == 1:
+                logger.log_agent_start("CONSTITUTION_EU_VERIFIER", "enhanced_reflection_start", {
                     "reason": "weak_evidence",
-                    "confidence": initial_finding.confidence,
-                    "citations_count": len(initial_finding.citations or [])
+                    "confidence": getattr(initial_finding, "confidence", 0.0),
+                    "citations_count": len(getattr(initial_finding, "citations", []) or [])
+                })
+                
+                # Use enhanced multi-iteration reflection
+                improved_finding = self.run_enhanced_reflection_cycle(
+                    chunk=chunk,
+                    context=context,
+                    initial_finding=initial_finding,
+                    custom_prompt="Fokussiere auf Verfassungsrecht und EU-Recht. Stelle sicher, dass alle Verfassungsverstöße mit präzisen Zitaten belegt sind."
+                )
+                
+                if improved_finding.confidence > initial_finding.confidence or len(improved_finding.citations or []) > len(initial_finding.citations or []):
+                    logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "enhanced_reflection_improved", {
+                        "confidence_improvement": improved_finding.confidence - initial_finding.confidence,
+                        "citations_improvement": len(improved_finding.citations or []) - len(initial_finding.citations or [])
+                    })
+                    initial_finding = improved_finding
+                else:
+                    logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "enhanced_reflection_no_improvement")
+                    
+            elif needs_reflection and int(ENABLE_REFLECTION) == 1:
+                # Fallback to old single-iteration reflection
+                logger.log_agent_start("CONSTITUTION_EU_VERIFIER", "legacy_reflection_start", {
+                    "reason": "weak_evidence",
+                    "confidence": getattr(initial_finding, "confidence", 0.0),
+                    "citations_count": len(getattr(initial_finding, "citations", []) or [])
                 })
                 revised_raw = self._run_reflection_cycle(chunk=chunk, context=context)
                 if revised_raw:
                     try:
-                        rdata = json.loads(revised_raw)
-                        rdata.setdefault("hierarchy", initial_finding.hierarchy or "gg_supremacy")
-                        if not rdata.get("remedy"):
-                            rdata["remedy"] = initial_finding.remedy or "amend"
-                        revised = Finding(
-                            issue=rdata.get("issue", initial_finding.issue),
-                            confidence=rdata.get("confidence", initial_finding.confidence),
-                            norm_refs=rdata.get("norm_refs", initial_finding.norm_refs),
-                            severity=rdata.get("severity", initial_finding.severity),
-                            details={**(initial_finding.details or {}), "reflection_applied": True},
-                            citations=rdata.get("citations", initial_finding.citations),
-                            remedy=rdata.get("remedy", initial_finding.remedy),
-                            hierarchy=rdata.get("hierarchy", initial_finding.hierarchy),
-                        )
-                        try:
-                            from mas_legislative.agents.base import BaseAgent as _BA
-                            revised = _BA.ensure_top_level_citations(self, revised)
-                        except Exception:
-                            pass
+                        rdata = json.loads(revised_raw.strip())
+                    except Exception:
+                        rdata = None
+                    if isinstance(rdata, dict):
+                        revised = self._parse_constitutional_response(revised_raw, "reflection")
                         def _score(f: Finding) -> float:
-                            return (f.confidence or 0.0) + 0.05 * len(f.citations or [])
+                            try:
+                                pin = len(getattr(f, "citations", []) or [])
+                                return float(getattr(f, "confidence", 0.0) or 0.0) + 0.05 * pin
+                            except Exception:
+                                return float(getattr(f, "confidence", 0.0) or 0.0)
                         if _score(revised) > _score(initial_finding):
-                            logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "reflection_improved", {
-                                "old_conf": initial_finding.confidence,
-                                "new_conf": revised.confidence,
-                                "old_pins": len(initial_finding.citations or []),
-                                "new_pins": len(revised.citations or [])
-                            })
+                            logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "legacy_reflection_improved")
                             initial_finding = revised
                         else:
-                            logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "reflection_no_improvement")
-                    except Exception:
-                        pass
+                            logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "legacy_reflection_no_improvement")
         except Exception:
             pass
 
@@ -1006,3 +1014,130 @@ class ConstitutionEUVerifier(BaseAgent):
             return self.run(chunk, context)
         
         return self._perform_initial_analysis_with_custom_prompt(chunk, context, custom_prompt)
+
+    def assess_confidence(self, finding: Finding, context: Dict[str, Any] = None) -> ConfidenceMetrics:
+        """
+        Bewertet die Confidence eines Findings basierend auf EU-Verfassungsrecht-Kriterien.
+        
+        Args:
+            finding: Das zu bewertende Finding
+            context: Kontext-Informationen (Retrieval, etc.)
+            
+        Returns:
+            ConfidenceMetrics mit detaillierter Bewertung
+        """
+        if context is None:
+            context = {}
+        
+        # 1) EU-Rechtsspezifische Bewertung (40%)
+        eu_law_confidence = self._assess_eu_law_confidence(finding, context)
+        
+        # 2) Verfassungsrechtliche Konsistenz (30%)
+        constitutional_consistency = self._assess_constitutional_consistency(finding)
+        
+        # 3) Quellenqualität (20%)
+        source_quality = self._assess_source_quality(finding, context)
+        
+        # 4) Technische Qualität (10%)
+        technical_quality = self._assess_technical_quality(finding)
+        
+        # Gewichtete Aggregation
+        overall_confidence = (
+            eu_law_confidence * 0.4 +
+            constitutional_consistency * 0.3 +
+            source_quality * 0.2 +
+            technical_quality * 0.1
+        )
+        
+        return ConfidenceMetrics(
+            overall_confidence=float(max(0.0, min(1.0, overall_confidence))),
+            factors={
+                "eu_law_confidence": eu_law_confidence,
+                "constitutional_consistency": constitutional_consistency,
+                "source_quality": source_quality,
+                "technical_quality": technical_quality
+            },
+            assessment_method="constitution_eu_verifier",
+            timestamp=datetime.now().isoformat()
+        )
+    
+    def _assess_eu_law_confidence(self, finding: Finding, context: Dict[str, Any]) -> float:
+        """Bewertet EU-rechtsspezifische Aspekte"""
+        score = 0.5  # Basis-Score
+        
+        # EU-Zitationen prüfen
+        citations = finding.citations or []
+        eu_citations = [c for c in citations if any(x in c.upper() for x in ['CELEX:', 'ECLI:', 'ART.', 'VO (EU)', 'RL (EU)', 'AEUV', 'EUV'])]
+        
+        if eu_citations:
+            score += 0.3
+        if finding.hierarchy in ['eu_primacy', 'eu_supremacy']:
+            score += 0.2
+            
+        return min(1.0, score)
+    
+    def _assess_constitutional_consistency(self, finding: Finding) -> float:
+        """Bewertet verfassungsrechtliche Konsistenz"""
+        score = 0.6  # Basis-Score
+        
+        # Grundgesetz-Referenzen prüfen
+        citations = finding.citations or []
+        gg_citations = [c for c in citations if any(x in c.upper() for x in ['GG', 'GRUNDGESETZ', 'ART. 20', 'ART. 23', 'ART. 79'])]
+        
+        if gg_citations:
+            score += 0.2
+        if finding.hierarchy in ['gg_supremacy', 'constitutional']:
+            score += 0.2
+            
+        return min(1.0, score)
+    
+    def _assess_source_quality(self, finding: Finding, context: Dict[str, Any]) -> float:
+        """Bewertet Quellenqualität"""
+        score = 0.5  # Basis-Score
+        
+        # Retrieval-Qualität aus Context
+        retrieved_docs = context.get("retrieved_documents", [])
+        if retrieved_docs:
+            score += 0.2
+            # Collection-Diversität bewerten
+            collections = set(doc.get("source_collection", "") for doc in retrieved_docs)
+            if len(collections) > 1:
+                score += 0.1
+            if any("eu_law" in col for col in collections):
+                score += 0.1
+            if any("bundesgesetze" in col for col in collections):
+                score += 0.1
+        
+        # Web-Research-Ergebnisse
+        web_results = finding.web_research_results or []
+        if web_results:
+            score += 0.1
+            
+        return min(1.0, score)
+    
+    def _assess_technical_quality(self, finding: Finding) -> float:
+        """Bewertet technische Qualität"""
+        score = 0.7  # Basis-Score
+        
+        # Citation-Qualität
+        citations = finding.citations or []
+        if citations:
+            score += 0.1
+            # Pinpoint-Qualität prüfen
+            pinpoint_patterns = [
+                r'ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+',
+                r'\b(Rn\.|Randnummer|para\.?)\s*\d{1,4}\b',
+                r'(^|\b)(Art\.|§)\s*\d+[a-zA-Z]*.*(Abs\.|Satz|S\.)\s*\d+'
+            ]
+            has_pinpoint = any(re.search(pattern, c) for c in citations for pattern in pinpoint_patterns)
+            if has_pinpoint:
+                score += 0.1
+        
+        # Details-Qualität
+        if finding.details and isinstance(finding.details, dict):
+            if finding.details.get("collision_analysis"):
+                score += 0.1
+            if finding.details.get("o3_detailed_reasoning"):
+                score += 0.1
+                
+        return min(1.0, score)

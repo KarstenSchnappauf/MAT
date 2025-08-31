@@ -231,12 +231,37 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
         # Run collision analysis
         finding = self._run_standard_mode(chunk, context, scratchpad)
 
-        # Optional single-step reflection (LangGraph) when weak evidence
+        # Optional one-iteration reflection when weak evidence
         try:
             needs_reflection = (float(getattr(finding, "confidence", 0.0) or 0.0) < 0.65) or not (getattr(finding, "citations", None) or [])
-            from mas_legislative.config import ENABLE_REFLECTION
-            if needs_reflection and int(ENABLE_REFLECTION) == 1:
-                logger.log_agent_start("ADVANCED_COLLISION_DETECTOR", "reflection_start", {
+            from mas_legislative.config import ENABLE_REFLECTION, ENHANCED_REFLECTION
+            if needs_reflection and int(ENHANCED_REFLECTION) == 1:
+                logger.log_agent_start("ADVANCED_COLLISION_DETECTOR", "enhanced_reflection_start", {
+                    "reason": "weak_evidence",
+                    "confidence": getattr(finding, "confidence", 0.0),
+                    "citations_count": len(getattr(finding, "citations", []) or [])
+                })
+                
+                # Use enhanced multi-iteration reflection
+                improved_finding = self.run_enhanced_reflection_cycle(
+                    chunk=chunk,
+                    context=context,
+                    initial_finding=finding,
+                    custom_prompt="Fokussiere auf Rechtskollisionen und Normhierarchie. Stelle sicher, dass alle Kollisionen mit präzisen Zitaten belegt sind."
+                )
+                
+                if improved_finding.confidence > finding.confidence or len(improved_finding.citations or []) > len(finding.citations or []):
+                    logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "enhanced_reflection_improved", {
+                        "confidence_improvement": improved_finding.confidence - finding.confidence,
+                        "citations_improvement": len(improved_finding.citations or []) - len(finding.citations or [])
+                    })
+                    finding = improved_finding
+                else:
+                    logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "enhanced_reflection_no_improvement")
+                    
+            elif needs_reflection and int(ENABLE_REFLECTION) == 1:
+                # Fallback to old single-iteration reflection
+                logger.log_agent_start("ADVANCED_COLLISION_DETECTOR", "legacy_reflection_start", {
                     "reason": "weak_evidence",
                     "confidence": getattr(finding, "confidence", 0.0),
                     "citations_count": len(getattr(finding, "citations", []) or [])
@@ -244,34 +269,11 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 revised_raw = self._run_reflection_cycle(chunk=chunk, context=context)
                 if revised_raw:
                     try:
-                        rdata = json.loads(self._clean_json_response(revised_raw))
+                        rdata = json.loads(revised_raw.strip())
                     except Exception:
                         rdata = None
                     if isinstance(rdata, dict):
-                        # Build a revised finding conservatively
-                        if rdata.get("collision_detected", False):
-                            revised = self._create_enhanced_finding(rdata, [], "")
-                        else:
-                            revised = self._create_basic_finding(rdata)
-
-                        # carry over details.anchors if present in original
-                        try:
-                            if isinstance(finding.details, dict):
-                                existing_anchors = finding.details.get("anchors", []) or []
-                                if isinstance(revised.details, dict):
-                                    rev_anchors = revised.details.get("anchors", []) or []
-                                    merged = []
-                                    seen = set()
-                                    for a in list(existing_anchors) + list(rev_anchors):
-                                        s = str(a)
-                                        if s and s not in seen:
-                                            seen.add(s)
-                                            merged.append(s)
-                                    revised.details["anchors"] = merged
-                        except Exception:
-                            pass
-
-                        # Adopt if improved by score (confidence + 0.05 * pinpoints)
+                        revised = self._parse_collision_json(revised_raw)
                         def _score(f: Finding) -> float:
                             try:
                                 pin = len(getattr(f, "citations", []) or [])
@@ -279,17 +281,11 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                             except Exception:
                                 return float(getattr(f, "confidence", 0.0) or 0.0)
                         if _score(revised) > _score(finding):
-                            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "reflection_improved", {
-                                "old_conf": getattr(finding, "confidence", 0.0),
-                                "new_conf": getattr(revised, "confidence", 0.0),
-                                "old_pins": len(getattr(finding, "citations", []) or []),
-                                "new_pins": len(getattr(revised, "citations", []) or [])
-                            })
+                            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "legacy_reflection_improved")
                             finding = revised
                         else:
-                            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "reflection_no_improvement")
+                            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "legacy_reflection_no_improvement")
         except Exception:
-            # Reflection is best-effort; ignore failures
             pass
 
         # Update scratchpad with collision findings
@@ -356,7 +352,6 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 confidence_threshold=self.confidence_threshold,
                 max_retries=1,
                 enable_deep_web=False,
-                collection_weights=planned_wts if isinstance(planned_wts, dict) else None,
             )
             retrieved = rs.get("results", []) or []
             if not retrieved:
@@ -420,9 +415,30 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 "confidence_metrics": rs.get("confidence_metrics", {}),
                 "needs_additional_search": rs.get("needs_additional_search", False),
             })
-        except Exception as _:
+        except Exception as e:
             # Retrieval is best-effort; do not fail the agent
-            retrieval_diag = {"error": "retrieval_failed"}
+            logger.log_error("ADVANCED_COLLISION_DETECTOR", e, {
+                "action": "retrieval_failed",
+                "error_type": type(e).__name__,
+                "error_details": str(e),
+                "chunk_preview": chunk[:100] if chunk else "N/A"
+            })
+            
+            # Detaillierte Fehlerdiagnose
+            retrieval_diag = {
+                "error": "retrieval_failed",
+                "error_type": type(e).__name__,
+                "error_details": str(e),
+                "fallback_action": "skip_retrieval_analysis",
+                "collections_used": [QDRANT_COLLECTION, EU_LAW_COLLECTION],
+                "results_count": 0,
+                "confidence_metrics": {"overall_confidence": 0.0},
+                "needs_additional_search": True
+            }
+            
+            # Fallback: Basis-Analyse ohne Retrieval
+            retrieved = []
+            effective_context = context or ""
 
         # 1. Initial collision detection
         chain = self.prompt_standard | self.llm | (lambda x: x.content)

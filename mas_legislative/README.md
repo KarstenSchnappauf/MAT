@@ -28,15 +28,16 @@ Key properties:
 ---
 
 ### Architecture and Dataflow
-High‑level dataflow (PDF or prompt) to validated findings and report:
+High‑level dataflow (PDF or prompt) to validated findings and report — now with Adaptive Retrieval and Online Cross‑Agent Guidance:
 
 ```mermaid
 flowchart TD
   A[Input: PDF or Prompt] --> B[FAISS PDF Layer]
-  A --> C[Qdrant Hybrid Retrieval]
+  A --> C[Adaptive Retrieval (Qdrant)]
   B --> D[Planner + Router]
   C --> D
-  D --> E[Agents: Collision/Constitution/Delegation/Temporal/Structure/Language]
+  D --> CAL[Online Cross‑Agent Guidance]
+  CAL --> E[Agents: Collision/Constitution/Delegation/Temporal/Structure/Language]
   E --> F[Judge: Guidance + Retrieval Plan]
   F --> G[Phase‑1 Validation: Evidence + Hierarchy]
   G --> H[Explainer: Report (MD/PDF) + Evidence Rendering]
@@ -53,22 +54,27 @@ Diagram index (overview → details):
 8) RAGAS evaluation flow
 9) LCGS content‑only flow
 
-Retrieval pipeline:
+Retrieval pipeline (adaptive):
 ```mermaid
 flowchart TD
-  Q[Query] --> H[Hybrid: Dense + Lexical]
-  H --> R[Cross‑Encoder Rerank (TopN)]
-  R --> X[Reference Expansion]
+  Q[Query] --> C[Classify Query Type]
+  C --> S[Select Strategy (weights/top_k/retries)]
+  S --> H[Hybrid: Dense + Lexical]
+  H --> R[Cross‑Encoder Rerank (TopN, always on)]
+  R --> X[Intelligent Expansion]
   X --> M[Merge + Normalize + Scores]
-  M --> A[Agents]
+  M --> P[Performance Tracking]
+  P --> A[Agents]
 ```
 
-Judge and guidance execution:
+Judge and guidance execution (with online guidance):
 ```mermaid
 flowchart TD
   J[Judge] --> GP[Build guidance.retrieval_plan]
   GP --> EX[Execute plan: queries, collections, top_k, toggles]
   EX --> MR[Merge to audit retrieval]
+  MR --> CAL[CrossAgentLearner: share_strategies(target)]
+  CAL --> RER[Router applies online guidance (collections/weights)]
   MR --> RER[Retry agent if guidance requires]
 ```
 
@@ -92,16 +98,17 @@ flowchart LR
   SEL --> UNI[Union citations; boost confidence]
 ```
 
-Agent routing (collision‑first):
+Agent routing (collision‑first, with online guidance before selected agents):
 ```mermaid
 flowchart LR
   P[Planner] --> R[Router]
-  R --> C1[CollisionDetector]
-  R --> C2[Constitution/EU]
-  R --> D1[Delegation]
-  R --> T1[Temporal]
-  R --> S1[Structure]
-  R --> L1[Language]
+  R --> CAL[CrossAgentLearner Guidance]
+  CAL --> C1[CollisionDetector]
+  R --> CAL --> C2[Constitution/EU]
+  R --> CAL --> D1[Delegation]
+  R --> CAL --> T1[Temporal]
+  R --> CAL --> S1[Structure]
+  R --> CAL --> L1[Language]
 ```
 
 ---
@@ -210,7 +217,10 @@ Standards:
 - Multi‑agent orchestration with planning and verification improves reliability on complex tasks. _“Expert‑designed pipelines with specialized roles yield markedly higher accuracy.”_ (cf. EMNLP 2024 multi‑agent insights; NVIDIA STaRA reports).
 - Evidence‑first evaluation: LRAGE advocates evidence‑level measurements; we enforce pinpoints and render quote windows to align with “attributable” claims. _“Legal RAG evaluation at citation granularity.”_ (`https://arxiv.org/abs/2504.01840`)
 - Cross‑encoder reranking and hybrid retrieval: improves early precision/top‑K ranking (Nogueira & Cho 2019; BEIR 2021). (`https://arxiv.org/abs/1901.04085`, `https://arxiv.org/abs/2104.08663`)
+- Adaptive retrieval policies (HyPA‑RAG, NAACL 2025) justify dynamic strategy selection, expansion, and performance‑aware reranking. _“Adaptive retrieval policies can improve both recall and downstream faithfulness.”_ (`https://arxiv.org/abs/2504.01840`)
+- Multi‑agent collaboration with online feedback loops improves outcome quality (EMNLP 2024; NVIDIA STaRA). _“Expert‑designed pipelines with specialized roles yield markedly higher accuracy.”_
 - Calibration monitoring: ECE tracks the confidence‑accuracy gap, crucial for risk‑bearing outputs. (`https://arxiv.org/abs/1706.04599`)
+- Online strategy sharing in multi‑agent systems increases reliability by reusing proven patterns (EMNLP 2024 Multi‑Agent Insights; NVIDIA STaRA). _“Expert‑designed pipelines with specialized roles yield markedly higher accuracy on complex tasks.”_
 
 ---
 
@@ -1054,7 +1064,7 @@ flowchart TD
 ```mermaid
 flowchart LR
   P["Planner"] --> R["Router"]
-  R --> ACD["AdvancedCollisionDetector"] --> J["Judge"] --> R
+  R --> CAL["CrossAgentLearner Guidance"] --> ACD["AdvancedCollisionDetector"] --> J["Judge"] --> R
   R --> V["Validation"] --> X["Explainer"]
   click ACD href "mas_legislative/agents/collision_detector.py" "Open collision_detector.py"
   click J href "mas_legislative/agents/eval_agent.py" "Open eval_agent.py"

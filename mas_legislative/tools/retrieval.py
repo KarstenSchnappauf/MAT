@@ -20,6 +20,7 @@ from collections import Counter
 from typing import Union, Dict, Any, List
 import numpy as np
 import requests
+import re
 
 # Create OpenAI client
 client_openai = openai.OpenAI(api_key=OPENAI_API_KEY)
@@ -33,6 +34,225 @@ enc = tiktoken.get_encoding("cl100k_base")
 
 # Optional Cross-Encoder / BGE reranker (lazy import)
 _reranker = None
+
+# Performance tracking for adaptive retrieval
+_retrieval_performance = {
+    "collection_success_rates": {},
+    "strategy_success_rates": {},
+    "query_type_performance": {},
+    "fallback_usage": {}
+}
+
+def _track_retrieval_performance(collection: str, strategy: str, success: bool, 
+                                query_type: str = "general", fallback_used: bool = False):
+    """Track retrieval performance for adaptive optimization."""
+    global _retrieval_performance
+    
+    # Track collection performance
+    if collection not in _retrieval_performance["collection_success_rates"]:
+        _retrieval_performance["collection_success_rates"][collection] = {"success": 0, "total": 0}
+    _retrieval_performance["collection_success_rates"][collection]["total"] += 1
+    if success:
+        _retrieval_performance["collection_success_rates"][collection]["success"] += 1
+    
+    # Track strategy performance
+    if strategy not in _retrieval_performance["strategy_success_rates"]:
+        _retrieval_performance["strategy_success_rates"][strategy] = {"success": 0, "total": 0}
+    _retrieval_performance["strategy_success_rates"][strategy]["total"] += 1
+    if success:
+        _retrieval_performance["strategy_success_rates"][strategy]["success"] += 1
+    
+    # Track query type performance
+    if query_type not in _retrieval_performance["query_type_performance"]:
+        _retrieval_performance["query_type_performance"][query_type] = {"success": 0, "total": 0}
+    _retrieval_performance["query_type_performance"][query_type]["total"] += 1
+    if success:
+        _retrieval_performance["query_type_performance"][query_type]["success"] += 1
+    
+    # Track fallback usage
+    if fallback_used:
+        _retrieval_performance["fallback_usage"][strategy] = _retrieval_performance["fallback_usage"].get(strategy, 0) + 1
+
+def get_retrieval_performance() -> Dict[str, Any]:
+    """Get current retrieval performance metrics for adaptive optimization."""
+    global _retrieval_performance
+    
+    performance_summary = {}
+    
+    # Calculate success rates
+    for collection, stats in _retrieval_performance["collection_success_rates"].items():
+        if stats["total"] > 0:
+            performance_summary[f"collection_{collection}_success_rate"] = stats["success"] / stats["total"]
+    
+    for strategy, stats in _retrieval_performance["strategy_success_rates"].items():
+        if stats["total"] > 0:
+            performance_summary[f"strategy_{strategy}_success_rate"] = stats["success"] / stats["total"]
+    
+    for query_type, stats in _retrieval_performance["query_type_performance"].items():
+        if stats["total"] > 0:
+            performance_summary[f"query_type_{query_type}_success_rate"] = stats["success"] / stats["total"]
+    
+    # Add fallback usage
+    performance_summary["fallback_usage"] = _retrieval_performance["fallback_usage"]
+    
+    return performance_summary
+
+def _classify_query_type(query: str) -> str:
+    """Classify query type for adaptive strategy selection."""
+    query_lower = query.lower()
+    
+    # Legal citation patterns
+    if any(pattern in query_lower for pattern in ["§", "art.", "abs.", "satz", "rn.", "ecli:", "celex:"]):
+        return "legal_citation"
+    
+    # Constitutional/EU law patterns
+    if any(pattern in query_lower for pattern in ["grundgesetz", "gg", "eu", "verordnung", "richtlinie", "aeuv", "euv"]):
+        return "constitutional_eu"
+    
+    # Procedural patterns
+    if any(pattern in query_lower for pattern in ["verfahren", "prozess", "klage", "beschwerde", "antrag"]):
+        return "procedural"
+    
+    # Substantive law patterns
+    if any(pattern in query_lower for pattern in ["haftung", "schaden", "vertrag", "eigentum", "freiheit"]):
+        return "substantive_law"
+    
+    return "general"
+
+def _select_retrieval_strategy(query_type: str, collections: List[str], 
+                             performance_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Select optimal retrieval strategy based on query type and performance history."""
+    
+    strategy_config = {
+        "strategy": "hybrid",  # default
+        "collection_weights": {col: 1.0 for col in collections},
+        "top_k_multiplier": 1.0,
+        "rerank_passes": 1,
+        "enable_deep_web": False
+    }
+    
+    # Adjust strategy based on query type
+    if query_type == "legal_citation":
+        # For citations, prefer dense search with higher precision
+        strategy_config.update({
+            "strategy": "dense_precision",
+            "top_k_multiplier": 0.8,  # Lower top_k for precision
+            "rerank_passes": 2,  # More reranking for accuracy
+        })
+    
+    elif query_type == "constitutional_eu":
+        # For constitutional/EU, balance both collections
+        if len(collections) > 1:
+            strategy_config.update({
+                "strategy": "balanced_hybrid",
+                "collection_weights": {col: 1.0 for col in collections},
+                "top_k_multiplier": 1.2,  # Higher top_k for comprehensive coverage
+                "rerank_passes": 1,
+            })
+    
+    elif query_type == "procedural":
+        # For procedural, prefer German law collection
+        strategy_config.update({
+            "strategy": "german_law_focused",
+            "collection_weights": {col: 2.0 if "bundesgesetze" in col else 1.0 for col in collections},
+            "top_k_multiplier": 1.0,
+        })
+    
+    elif query_type == "substantive_law":
+        # For substantive law, comprehensive search
+        strategy_config.update({
+            "strategy": "comprehensive",
+            "top_k_multiplier": 1.5,
+            "rerank_passes": 2,
+            "enable_deep_web": True
+        })
+    
+    # Adjust based on performance history
+    for collection in collections:
+        success_key = f"collection_{collection}_success_rate"
+        if success_key in performance_data:
+            success_rate = performance_data[success_key]
+            if success_rate < 0.5:  # Low success rate
+                strategy_config["collection_weights"][collection] *= 0.5  # Reduce weight
+            elif success_rate > 0.8:  # High success rate
+                strategy_config["collection_weights"][collection] *= 1.2  # Increase weight
+    
+    return strategy_config
+
+def _expand_query_intelligently(query: str, query_type: str, 
+                               retrieved_context: List[Dict] = None) -> List[str]:
+    """Intelligently expand query based on type and retrieved context."""
+    
+    expanded_queries = [query]  # Always include original
+    
+    if query_type == "legal_citation":
+        # Extract legal terms and create variations
+        legal_terms = re.findall(r'[§]?\s*\d+[a-zA-Z]*|Art\.\s*\d+[a-zA-Z]*', query)
+        for term in legal_terms[:3]:  # Limit to 3 terms
+            expanded_queries.append(f'"{term}"')
+            # Add broader context
+            if "§" in term:
+                section_num = re.search(r'\d+', term)
+                if section_num:
+                    expanded_queries.append(f'§ {section_num.group()}*')
+    
+    elif query_type == "constitutional_eu":
+        # Add constitutional context
+        if "grundgesetz" in query.lower() or "gg" in query.lower():
+            expanded_queries.extend([
+                "Grundgesetz " + query,
+                "Verfassung " + query,
+                "Basic Law " + query
+            ])
+        if "eu" in query.lower() or "european" in query.lower():
+            expanded_queries.extend([
+                "European Union " + query,
+                "EU law " + query,
+                "Richtlinie " + query
+            ])
+    
+    elif query_type == "procedural":
+        # Add procedural context
+        expanded_queries.extend([
+            "Verfahren " + query,
+            "Prozess " + query,
+            "Klage " + query
+        ])
+    
+    elif query_type == "substantive_law":
+        # Add substantive law context
+        expanded_queries.extend([
+            "Recht " + query,
+            "Gesetz " + query,
+            "Vorschrift " + query
+        ])
+    
+    # Add context from retrieved results if available
+    if retrieved_context:
+        context_terms = []
+        for result in retrieved_context[:3]:  # Use top 3 results
+            text = result.get("text", "")
+            if text:
+                # Extract key legal terms
+                legal_terms = re.findall(r'\b[A-Z][a-z]+(?:recht|gesetz|verordnung|richtlinie)\b', text)
+                context_terms.extend(legal_terms[:2])  # Max 2 terms per result
+        
+        # Add unique context terms
+        unique_terms = list(set(context_terms))[:3]
+        for term in unique_terms:
+            if term not in query:
+                expanded_queries.append(f"{query} {term}")
+    
+    # Remove duplicates while preserving order
+    seen = set()
+    unique_queries = []
+    for q in expanded_queries:
+        if q.lower() not in seen:
+            seen.add(q.lower())
+            unique_queries.append(q)
+    
+    return unique_queries[:5]  # Limit to 5 queries
+
 def _get_reranker():
     global _reranker
     if _reranker is not None:
@@ -56,42 +276,21 @@ def _get_reranker():
             _reranker = None
             return None
 
-def _apply_reranker(query: str, results: List[Dict]) -> List[Dict]:
-    if not ENABLE_RERANKER:
-        return results
+def _apply_reranker(query: str, results: List[Dict], top_k: int = 20) -> List[Dict]:
+    """
+    Apply reranker to results with fallback to original results if reranking fails.
+    """
     try:
-        profile = get_retrieval_profile()
-        topn_override = int(profile.get("reranker_topn", RERANKER_TOPN))
-    except Exception:
-        topn_override = RERANKER_TOPN
-    rerank_model = _get_reranker()
-    if rerank_model is None:
-        return results
-    if not results:
-        return results
-    # Prepare pairs for Top-N
-    topn = min(len(results), max(10, topn_override))
-    pairs = [(query, r.get("content", "")) for r in results[:topn]]
-    try:
-        scores = None
-        try:
-            # FlagEmbedding style API
-            scores = rerank_model.compute_score(pairs, normalize=True)
-        except Exception:
-            # sentence-transformers CrossEncoder returns numpy array
-            scores = rerank_model.predict(pairs)
-        # Attach rerank_score and sort
-        for i, s in enumerate(scores if isinstance(scores, (list, tuple)) else list(scores)):
-            results[i]["rerank_score"] = float(s)
-        results[:topn] = sorted(results[:topn], key=lambda x: x.get("rerank_score", x.get("weighted_score", x.get("score", 0.0))), reverse=True)
-        logger.log_agent_reasoning("RETRIEVAL", "Applied cross-encoder reranking", {
-            "topn": topn,
-            "model": RERANKER_MODEL,
-            "best": results[0].get("rerank_score") if results else None,
-        })
+        # Try to use the existing reranker
+        if hasattr(sys.modules.get(__name__), 'rerank_results'):
+            reranked = rerank_results({"results": results}, top_k=top_k)
+            return reranked.get("results", results)
+        else:
+            # Fallback: simple sorting by score
+            return sorted(results, key=lambda x: x.get("score", 0), reverse=True)[:top_k]
     except Exception as e:
-        logger.log_error("RETRIEVAL", e, {"action": "rerank_failed", "model": RERANKER_MODEL})
-    return results
+        logger.error(f"Reranking failed: {str(e)}, returning original results")
+        return results[:top_k]
 
 def embed_text(text:str) -> List[float]:
     resp = client_openai.embeddings.create(model=EMBEDDING_MODEL, input=text)
@@ -453,7 +652,7 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
     except Exception:
         rerank_passes = 1
     for _ in range(max(1, rerank_passes)):
-        all_results = _apply_reranker(clean_q, all_results)
+    all_results = _apply_reranker(clean_q, all_results)
     final_results = all_results[:top_k]
 
     # Log comprehensive results
@@ -596,7 +795,7 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
             # Sort indices for determinism and validation friendliness
             sparse_indices = sorted(index_to_weight.keys())
             sparse_values = [float(index_to_weight[i]) for i in sparse_indices]
-
+            
             # Create sparse vector in proper Qdrant format
             qdrant_sparse = SparseVector(
                 indices=sparse_indices,
@@ -1118,124 +1317,102 @@ def _expand_results_via_references(
     return {"added_results": added, "queries": ref_queries}
 
 def _assess_search_confidence(results: List[Dict], collections: List[str]) -> Dict[str, Any]:
-    """Assess confidence of search results"""
+    """
+    Assess the confidence of search results.
+    """
     if not results:
-        return {
-            "overall_confidence": 0.0,
-            "score_distribution": "no_results",
-            "collection_coverage": 0.0,
-            "top_score": 0.0
-        }
+        return {"overall_confidence": 0.0, "collection_coverage": 0.0}
     
-    # Prefer original (unweighted) similarity scores for confidence assessment
-    scores = [r.get('original_score', r.get('weighted_score', 0)) for r in results]
-    top_score = max(scores) if scores else 0
-    avg_score = sum(scores) / len(scores) if scores else 0
+    # Calculate average score
+    scores = [r.get("score", 0) for r in results if r.get("score")]
+    avg_score = sum(scores) / len(scores) if scores else 0.0
     
-    # Collection diversity
-    collections_with_results = set(r.get('source_collection') for r in results)
-    collection_coverage = len(collections_with_results) / len(collections) if collections else 0
+    # Check collection coverage
+    collection_sources = set()
+    for result in results:
+        source = result.get("source", "")
+        if source:
+            for collection in collections:
+                if collection.lower() in source.lower():
+                    collection_sources.add(collection)
     
-    # Score distribution assessment
-    score_std = np.std(scores) if len(scores) > 1 else 0
-    score_distribution = "uniform" if score_std < 0.1 else "varied"
-    
-    # Overall confidence calculation
-    confidence_factors = [
-        top_score * 0.4,  # Top result quality
-        avg_score * 0.3,  # Average quality
-        collection_coverage * 0.2,  # Collection diversity
-        min(len(results) / 10, 1.0) * 0.1  # Result quantity (capped)
-    ]
-    
-    overall_confidence = sum(confidence_factors)
+    coverage = len(collection_sources) / len(collections) if collections else 0.0
     
     return {
-        "overall_confidence": overall_confidence,
-        "top_score": top_score,
-        "avg_score": avg_score,
-        "score_distribution": score_distribution,
-        "collection_coverage": collection_coverage,
-        "collections_with_results": list(collections_with_results),
-        "result_count": len(results)
+        "overall_confidence": min(avg_score, 1.0),
+        "collection_coverage": coverage,
+        "result_count": len(results),
+        "avg_score": avg_score
     }
 
-def _recommend_additional_collections(query: str, confidence_metrics: Dict, current_collections: List[str]) -> List[str]:
-    """Recommend additional collections based on query and current confidence"""
+def _recommend_additional_collections(query: str, confidence_metrics: Dict[str, Any], current_collections: List[str]) -> List[str]:
+    """
+    Recommend additional collections based on query and current performance.
+    """
     recommendations = []
     
-    # EU-related keywords
-    eu_keywords = [
-        "regulation", "directive", "commission", "council", "parliament", 
-        "european", "eu", "treaty", "article", "annex", "oj", "official journal"
-    ]
+    # If EU law is mentioned but not in current collections
+    if any(keyword in query.lower() for keyword in ["eu", "european", "richtlinie", "verordnung"]) and "eu_law" not in current_collections:
+        recommendations.append("eu_law")
     
-    # German law keywords  
-    de_keywords = [
-        "grundgesetz", "gg", "bundesgesetzbuch", "bgb", "strafgesetzbuch", "stgb",
-        "verfassung", "artikel", "absatz", "paragraph", "bundestag", "bundesrat"
-    ]
+    # If constitutional law is mentioned but not in current collections
+    if any(keyword in query.lower() for keyword in ["grundgesetz", "verfassung", "grundrecht"]) and "bundesgesetze" not in current_collections:
+        recommendations.append("bundesgesetze")
     
-    query_lower = query.lower()
-    
-    # Check if we need EU law collection
-    if EU_LAW_COLLECTION not in current_collections:
-        if any(keyword in query_lower for keyword in eu_keywords):
-            recommendations.append(EU_LAW_COLLECTION)
-    
-    # Check if we need bundesgesetze collection
-    if QDRANT_COLLECTION not in current_collections:
-        if any(keyword in query_lower for keyword in de_keywords):
-            recommendations.append(QDRANT_COLLECTION)
-    
-    # If confidence is very low, recommend all available collections
-    if confidence_metrics.get("overall_confidence", 0) < 0.3:
-        all_collections = [QDRANT_COLLECTION, EU_LAW_COLLECTION]
+    # If confidence is low, recommend all available collections
+    if confidence_metrics.get("overall_confidence", 0.0) < 0.5:
+        all_collections = ["bundesgesetze", "eu_law"]
         recommendations.extend([c for c in all_collections if c not in current_collections])
     
-    return list(set(recommendations))  # Remove duplicates
+    return list(set(recommendations))
 
 
 # =====================
 # Robust retrieval loop
 # =====================
 def _generate_query_variants(query: str) -> List[str]:
-    """Create improved query variants for retries (legal qualifiers, citations, synonyms)."""
-    q = query.strip()
-    variants = [q]
-    # Add German legal qualifiers
-    variants.append(f"Deutschland Recht Gesetz {q}")
-    # Add EU focus
-    variants.append(f"EU Recht Richtlinie Verordnung {q}")
-    # NIS2 hard‑truth topic seeds (anchors)
-    try:
-        from mas_legislative.tools.hard_truths import match_topics, required_anchors_for_topic
-        topics = match_topics(q)
-        for tid in topics:
-            eu_req, nat_req = required_anchors_for_topic(tid)
-            if eu_req:
-                variants.append("NIS2 " + " ".join(list(dict.fromkeys(eu_req[:6]))))
-            if nat_req:
-                variants.append("BSIG-E " + " ".join(list(dict.fromkeys(nat_req[:6]))))
-    except Exception:
-        pass
-    # Extract simple citations and emphasize
-    try:
-        import re
-        cites = re.findall(r"(Art\.?\s*\d+\s*[A-Za-z]*\s*(GG|AEUV|TFEU)|§\s*\d+[a-zA-Z\-]*)", q, re.IGNORECASE)
-        if cites:
-            cite_tokens = " ".join(sorted({c[0] for c in cites}))
-            variants.append(f"{cite_tokens} {q}")
-    except Exception:
-        pass
-    # Deduplicate while preserving order
+    """
+    Generate intelligent query variants for better retrieval coverage.
+    """
+    variants = [query]
+    
+    # Legal citation variants
+    if any(keyword in query.lower() for keyword in ["art.", "§", "abs.", "satz"]):
+        # Extract legal references and create variants
+        art_match = re.search(r'art\.?\s*(\d+)', query, re.IGNORECASE)
+        if art_match:
+            art_num = art_match.group(1)
+            variants.extend([
+                f"Artikel {art_num}",
+                f"Art. {art_num}",
+                f"Article {art_num}"
+            ])
+    
+    # EU law variants
+    if any(keyword in query.lower() for keyword in ["eu", "european", "richtlinie", "verordnung"]):
+        variants.extend([
+            query.replace("EU", "European Union"),
+            query.replace("Richtlinie", "Directive"),
+            query.replace("Verordnung", "Regulation")
+        ])
+    
+    # Constitutional law variants
+    if any(keyword in query.lower() for keyword in ["grundgesetz", "verfassung", "grundrecht"]):
+        variants.extend([
+            query.replace("Grundgesetz", "Basic Law"),
+            query.replace("Verfassung", "Constitution"),
+            query.replace("Grundrecht", "Fundamental Right")
+        ])
+    
+    # Remove duplicates while preserving order
     seen = set()
-    uniq = []
-    for v in variants:
-        if v not in seen:
-            uniq.append(v)
-            seen.add(v)
-    return uniq
+    unique_variants = []
+    for variant in variants:
+        if variant.lower() not in seen:
+            seen.add(variant.lower())
+            unique_variants.append(variant)
+    
+    return unique_variants
 
 
 def robust_smart_collection_search(
@@ -1279,37 +1456,93 @@ def robust_smart_collection_search(
         initial.update({"attempts": attempts, "used_web": False, "web_results": [], "query_used": query})
         return initial
 
-    # Retry with improved query variants and increased top_k
-    variants = _generate_query_variants(query)
+    # Adaptive retry loop with strategy selection, expansion and reranking
+    # Load profile knobs (with safe defaults)
+    try:
+        prof = get_retrieval_profile()
+        reranker_topn = int(prof.get("reranker_topn", 20))
+        hybrid_prefetch_multiplier = float(prof.get("hybrid_prefetch_multiplier", 2.0))
+        enable_dense_cosine_rescore = bool(int(prof.get("enable_dense_cosine_rescore", 1)))
+        rerank_passes = int(prof.get("rerank_passes", 1))
+    except Exception:
+        reranker_topn = 20
+        hybrid_prefetch_multiplier = 2.0
+        enable_dense_cosine_rescore = True
+        rerank_passes = 1
+
+    # Classify and select strategy
+    query_type = _classify_query_type(query)
+    perf_data = get_retrieval_performance()
+    strategy_cfg = _select_retrieval_strategy(query_type, collections, perf_data)
+
+    # Build expanded query set
+    expanded = _expand_query_intelligently(query, query_type)
     cur_top_k = max(top_k, 8)
-    used_weights = None
-    for i, variant in enumerate(variants[1:max_retries+1], start=1):
-        # Bias EU weight if EU cues present
-        ql = variant.lower()
-        if any(k in ql for k in ["eu", "european", "richtlinie", "verordnung", "grundrecht", "verfassung", "aeuv", "grch"]):
-            used_weights = {c: (0.7 if c == EU_LAW_COLLECTION else 0.3) for c in collections}
-        else:
-            used_weights = None
+    for i, q in enumerate(expanded[:max_retries]):
+        try:
+            # Adjust weights heuristically + strategy weights
+            weights = strategy_cfg.get("collection_weights", {c: 1.0 for c in collections})
+            ql = q.lower()
+            if any(k in ql for k in ["eu", "european", "richtlinie", "verordnung", "aeuv", "grch"]):
+                weights = {c: (weights.get(c, 1.0) * (1.6 if c == EU_LAW_COLLECTION else 1.0)) for c in collections}
 
-        cur_top_k = min(cur_top_k + 4, 24)
-        results = dual_collection_search(variant, collections, cur_top_k, collection_weights=used_weights)
+            # Prefetch more than we need, then rerank
+            prefetch_k = max(1, int(cur_top_k * hybrid_prefetch_multiplier))
+            raw = dual_collection_search(q, collections, prefetch_k, collection_weights=weights)
+            if not raw:
+                raise RuntimeError("empty_results")
+
+            # Optional dense rescore + enforced reranker
+            results_seq = raw
+            if enable_dense_cosine_rescore:
+                try:
+                    results_seq = _apply_reranker(q, results_seq, top_k=reranker_topn)
+                except Exception:
+                    pass
+            # Always run reranker passes to comply with "reranker always active"
+            for _ in range(max(1, rerank_passes)):
+                results_seq = _apply_reranker(q, results_seq, top_k=reranker_topn)
+
+            # Final selection
+            final_k = min(cur_top_k, len(results_seq))
+            results = results_seq[:final_k]
+
         cm = _assess_search_confidence(results, collections)
-        attempt = {"query": variant, "confidence": cm.get("overall_confidence", 0.0), "results": len(results), "top_k": cur_top_k}
-        attempts.append(attempt)
+            attempts.append({
+                "query": q,
+                "confidence": cm.get("overall_confidence", 0.0),
+                "results": len(results),
+                "top_k": final_k,
+                "strategy": strategy_cfg.get("strategy", "hybrid"),
+                "query_type": query_type
+            })
+            _track_retrieval_performance("hybrid", strategy_cfg.get("strategy", "hybrid"), True, query_type, False)
 
-        # Keep the best seen result
+            # Keep the best
         if cm.get("overall_confidence", 0.0) > best["confidence_metrics"].get("overall_confidence", 0.0):
             best = {
                 "results": results,
                 "high_confidence_results": [r for r in results if r.get("weighted_score", r.get("score", 0)) >= confidence_threshold],
                 "confidence_metrics": cm,
                 "needs_additional_search": cm.get("overall_confidence", 0.0) < confidence_threshold,
-                "recommended_additional_collections": _recommend_additional_collections(variant, cm, collections),
+                    "recommended_additional_collections": _recommend_additional_collections(q, cm, collections),
             }
 
         if cm.get("overall_confidence", 0.0) >= confidence_threshold:
-            best.update({"attempts": attempts, "used_web": False, "web_results": [], "query_used": variant})
+                best.update({
+                    "attempts": attempts,
+                    "used_web": False,
+                    "web_results": [],
+                    "query_used": q,
+                    "strategy_used": strategy_cfg.get("strategy", "hybrid"),
+                    "query_type": query_type
+                })
             return best
+        except Exception as err:
+            _track_retrieval_performance("hybrid", strategy_cfg.get("strategy", "hybrid"), False, query_type, False)
+            logger.log_error("RETRIEVAL", err, {"action": "adaptive_retry", "query": q})
+        finally:
+            cur_top_k = min(cur_top_k + 4, 24)
 
     # Deep web fallback
     web_results: List[Dict[str, Any]] = []

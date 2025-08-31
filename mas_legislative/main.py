@@ -149,6 +149,34 @@ def main():
             except Exception as pdf_err:
                 logger.log_error("SYSTEM", pdf_err, {"action": "md_to_pdf"})
 
+        # Cross-Agent Learning: analyze and log system patterns (Phase 3)
+        try:
+            from mas_legislative.agents.cross_agent_learner import CrossAgentLearner
+            cal = CrossAgentLearner()
+            agent_findings = {}
+            # Collect findings by agent if available in state
+            try:
+                # Expect optional dict mapping agent->findings in final_state
+                agent_findings = final_state.get("agent_findings", {}) or {}
+            except Exception:
+                agent_findings = {}
+            # Fallback: aggregate all findings under a generic key
+            if not agent_findings:
+                agent_findings = {"ALL_AGENTS": final_state.get("validated_findings") or final_state.get("findings", [])}
+
+            # Run synthesis and pattern detection
+            synthesis = cal.synthesize_knowledge(agent_findings, {
+                "query": os.path.basename(args.pdf_path) if args.pdf_path else (args.prompt[:80] if args.prompt else ""),
+                "collections": ["bundesgesetze", "eu_law"],
+                "retrieval_strategy": os.getenv("MAS_RETRIEVAL_MODE", "standard")
+            })
+            patterns = cal.detect_system_patterns()
+
+            logger.log_agent_output("CROSS_AGENT_LEARNER", "synthesis", synthesis)
+            logger.log_agent_output("CROSS_AGENT_LEARNER", "patterns", patterns)
+        except Exception as cal_err:
+            logger.log_error("CROSS_AGENT_LEARNER", cal_err, {"action": "post_workflow_learning"})
+
         # Log successful completion
         total_findings = len(final_state.get("findings", []))
         logger.log_workflow_complete(total_findings, args.output)
