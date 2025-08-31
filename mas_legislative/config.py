@@ -117,6 +117,14 @@ AS_OF_DATE = os.getenv("AS_OF_DATE", "")
 ENFORCE_LAW_QUALIFIED_QUERIES = int(os.getenv("ENFORCE_LAW_QUALIFIED_QUERIES", "1"))
 TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION = int(os.getenv("TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION", "1"))
 
+# Reference expansion (optional cascade over inter-law references)
+# When enabled, the retrieval layer will inspect top results for referenced norms/laws and
+# issue a small number of follow-up queries to pull in highly relevant linked material.
+# Designed as a conservative enhancement with deduplication and score thresholds.
+ENABLE_REFERENCE_EXPANSION = int(os.getenv("ENABLE_REFERENCE_EXPANSION", "1"))
+REFERENCE_EXPANSION_MAX_FOLLOWUPS = int(os.getenv("REFERENCE_EXPANSION_MAX_FOLLOWUPS", "6"))
+REFERENCE_EXPANSION_MIN_NORM_SCORE = float(os.getenv("REFERENCE_EXPANSION_MIN_NORM_SCORE", "0.6"))
+
 # Scoring / Evaluation modes
 # Supported: "LCGS" (default), "HDR_AUDIT" (Handbuch der Rechtsförmlichkeit Audit)
 SCORING_MODE = os.getenv("SCORING_MODE", "LCGS").upper()

@@ -972,6 +972,43 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
         r for r in all_results 
         if float(r.get('normalized_score', r.get('weighted_score', 0.0)) or 0.0) >= confidence_threshold
     ]
+
+    # Optional: Expand via inter-law references (cascade, conservative)
+    ref_expansion_meta = {}
+    try:
+        if ENABLE_REFERENCE_EXPANSION and high_confidence_results:
+            # Take top few seeds to extract references
+            seeds = sorted(all_results, key=lambda x: float(x.get('normalized_score', x.get('weighted_score', 0.0)) or 0.0), reverse=True)[:3]
+            ref_queries = _extract_reference_queries_from_results(seeds)
+            if ref_queries:
+                added = _expand_results_via_references(
+                    base_results=all_results,
+                    ref_queries=ref_queries,
+                    collections=collections,
+                    base_top_k=top_k,
+                )
+                if added and added.get('added_results'):
+                    # Merge, dedupe by (id, source_collection)
+                    seen = {(str(r.get('id')), r.get('source_collection')) for r in all_results}
+                    for r in added['added_results']:
+                        key = (str(r.get('id')), r.get('source_collection'))
+                        if key not in seen:
+                            all_results.append(r)
+                            seen.add(key)
+                    # Recompute high-confidence view after merge
+                    high_confidence_results = [
+                        r for r in all_results 
+                        if float(r.get('normalized_score', r.get('weighted_score', 0.0)) or 0.0) >= confidence_threshold
+                    ]
+                ref_expansion_meta = {
+                    "ref_expansion": True,
+                    "ref_query_count": len(ref_queries),
+                    "added_results": len(added.get('added_results', [])) if isinstance(added, dict) else 0,
+                    "ref_queries": ref_queries[:6],
+                }
+    except Exception as _e:
+        # Best-effort only; ignore failures silently
+        ref_expansion_meta = {"ref_expansion": False, "error": "ref_expansion_failed"}
     
     search_assessment = {
         "results": all_results,
@@ -987,9 +1024,98 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
         "overall_confidence": confidence_metrics.get("overall_confidence", 0),
         "needs_additional_search": search_assessment["needs_additional_search"],
         "recommended_collections": search_assessment["recommended_additional_collections"]
-    }, confidence_metrics)
+    }, {**confidence_metrics, **ref_expansion_meta})
     
     return search_assessment
+
+
+# ==============================
+# Reference expansion (cascade)
+# ==============================
+def _extract_reference_queries_from_results(results: List[Dict]) -> List[str]:
+    """Extract follow-up reference queries from top results.
+
+    Prefers payload metadata (e.g., metadata.references). Falls back to regex over content
+    to capture typical legal pinpoints (Art./§ + law hint).
+    """
+    out: List[str] = []
+    try:
+        import re
+        for r in results or []:
+            meta = r.get('metadata', {}) or {}
+            parent = r.get('parent_law', {}) or {}
+            law_hint = (parent.get('law_abbreviation') or meta.get('law_abbreviation') or '').strip()
+            # 1) Structured references when available
+            refs = meta.get('references')
+            if isinstance(refs, (list, tuple)):
+                for ref in refs:
+                    if isinstance(ref, str) and ref.strip():
+                        s = ref.strip()
+                        if law_hint and re.match(r"^(§|Art\.)", s) and law_hint not in s:
+                            s = f"{s} {law_hint}"
+                        out.append(s)
+            # 2) Heuristic extraction from content
+            content = r.get('content') or ''
+            # Statutory: § 13 [Abs. 1] [S. 2] [KSG]
+            for m in re.finditer(r"§\s*\d+[a-zA-Z]*\s*(?:Abs\.?\s*\d+)?\s*(?:S\.?\s*\d+)?", content):
+                s = m.group(0)
+                if law_hint and law_hint not in s:
+                    s = f"{s} {law_hint}"
+                out.append(s)
+            # Articles: Art. 23 [Abs. 1] [AEUV|GG|VO (EU)|RL (EU)]
+            for m in re.finditer(r"Art\.?\s*\d+[a-zA-Z]*\s*(?:Abs\.?\s*\d+)?\s*(?:AEUV|GG|TFEU|VO\s*\(EU\)|RL\s*\(EU\))?", content):
+                s = m.group(0)
+                out.append(s)
+    except Exception:
+        pass
+    # Deduplicate while preserving order and cap total
+    seen = set()
+    uniq: List[str] = []
+    for q in out:
+        if q and q not in seen:
+            uniq.append(q)
+            seen.add(q)
+        if len(uniq) >= REFERENCE_EXPANSION_MAX_FOLLOWUPS:
+            break
+    return uniq
+
+
+def _expand_results_via_references(
+    *,
+    base_results: List[Dict],
+    ref_queries: List[str],
+    collections: List[str],
+    base_top_k: int,
+) -> Dict[str, Any]:
+    """Perform conservative follow-up searches based on reference queries and return added results.
+
+    Deduplicates against base_results (by id+collection), keeps only items over a normalized score
+    threshold to avoid noise. Limits total additions by REFERENCE_EXPANSION_MAX_FOLLOWUPS.
+    """
+    added: List[Dict] = []
+    try:
+        # Build a set of seen ids to avoid duplicates
+        seen = {(str(r.get('id')), r.get('source_collection')) for r in base_results}
+        # Use a smaller per-query k to avoid explosion
+        per_k = max(4, min(8, base_top_k))
+        for q in ref_queries[:REFERENCE_EXPANSION_MAX_FOLLOWUPS]:
+            follow = dual_collection_search(q, collections, per_k)
+            for r in follow:
+                key = (str(r.get('id')), r.get('source_collection'))
+                if key in seen:
+                    continue
+                # Keep only reasonably strong matches
+                norm = float(r.get('normalized_score', r.get('weighted_score', r.get('score', 0.0))) or 0.0)
+                if norm >= REFERENCE_EXPANSION_MIN_NORM_SCORE:
+                    added.append(r)
+                    seen.add(key)
+                if len(added) >= REFERENCE_EXPANSION_MAX_FOLLOWUPS:
+                    break
+            if len(added) >= REFERENCE_EXPANSION_MAX_FOLLOWUPS:
+                break
+    except Exception:
+        added = []
+    return {"added_results": added, "queries": ref_queries}
 
 def _assess_search_confidence(results: List[Dict], collections: List[str]) -> Dict[str, Any]:
     """Assess confidence of search results"""
