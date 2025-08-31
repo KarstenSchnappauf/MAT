@@ -611,103 +611,58 @@ Explainer generates the report; web context is added on demand (`should_use_web_
 
 ## 🧠 **Confidence Assessment & Quality Assurance**
 
-### **Multi-Dimensional Confidence Framework**
+### Aktueller Systemzustand (Stand: Production, RAGAS‑Standard)
+- Multi‑Agent‑Pipeline mit Validierungsgates (Evidence/Hiearchies), FAISS‑gestützter PDF‑Suche und Qdrant‑Retrieval (DE/EU).
+- Evaluation: Standardmäßig RAGAS‑Mode (config `RAGAS=1`), LCGS weiterhin verfügbar (setze `RAGAS=0`).
+- Motivation für Wechsel: Geeignete Gold‑Dokumente für LCGS (mit gerichtstauglichen Pinpoints wie ECLI/Rn. bzw. Art./§+Abs./Satz) sind in realen Workflows oft schwer verfügbar (insb. bei Policy‑/Berichts‑Gold). RAGAS misst inhaltliche Deckung und Belegtreue ohne zwingende Pinpoints und ist daher robust für Report↔Gold‑Vergleiche.
 
-The system employs a confidence assessment framework that evaluates the reliability of legal analysis across multiple dimensions. It is motivated by calibration work showing that model confidence may not reflect true correctness (Guo, Pleiss, Sun, & Weinberger, 2017, "On Calibration of Modern Neural Networks") and multi‑agent findings indicating that cross‑agent agreement can improve reliability (Yuan et al., 2024, "Can Large Language Models Enhance Legal Reasoning with Insights from Multi‑Agent Collaboration?"):
+### RAGAS‑Evaluationsmodus (Default)
+Wir adaptieren das RAGAS‑Paradigma (retrieval‑grounded assessment) auf Report↔Gold:
+- **Faithfulness (Entailment‑Treue)**: Anteil Report‑Aussagen, die durch Gold‑Sätze logisch gestützt werden (NLI, z. B. XLM‑RoBERTa XNLI). Hohe Faithfulness reduziert Halluzinationen und ist zentraler Qualitätsindikator.
+- **Context Recall (Coverage)**: Anteil Report‑Sätze mit hinreichender Gold‑Unterstützung (Nearest‑Neighbor per Cosine und chrF‑Schwelle). Misst Abdeckung des Referenzinhalts.
+- **Semantic Similarity (BERTScore‑F1)**: Semantische Nähe (kontextuelle Embeddings), robust gegen Paraphrasen.
+- **Hallucination Rate**: 1 − Faithfulness.
+- **Context Precision (optional)**: Anteil „starker“ Matches (gleichzeitig hohe Cosine+chrF), als Präzisions‑Proxy.
 
-#### **1. Source Quality Assessment (Weight: 25%)**
-- **Authority Level**: Constitutional Court (BVerfG) > Federal Courts (BGH, BVerwG) > Regional Courts
-- **Recency Factor**: Recent jurisprudence weighted higher for current legal landscape
-- **Source Verification**: Web sources undergo accessibility and credibility validation
-- **Collection Coverage**: Comprehensive search across both `bundesgesetze` and `eu_law` collections
+Implementationsskizze (vereinfacht):
+- Satzsegmentierung Report/Gold → multilingual Sentence‑Embeddings (z. B. `paraphrase-multilingual-mpnet-base-v2`) → Cosine‑Top‑Match pro Report‑Satz; zusätzlich chrF.
+- Coverage: (Cosine ≥ τcos ODER chrF ≥ τchrf) pro Satz.
+- Faithfulness: NLI‑Entailment zwischen repräsentativen Report‑Sätzen und ihren Top‑Gold‑Sätzen.
+- BERTScore‑F1: paarweise (argmax‑Zuordnung) über den gesamten Report.
 
-Implementation (no code):
-- The retrieval layer computes an overall retrieval‑confidence from result quality (top and average similarity), number of results, and collection diversity. This gives the system a quantitative signal of source quality and coverage across `bundesgesetze` and `eu_law`.
-- Web sources are automatically verified for reachability and categorized (e.g., BVerfG/BGH/EU‑Institution/Legal DB). Verified sources are preferred and clearly labeled in the report. Authority level and recency are reflected in reporting and source summaries; they are currently not hard‑weighted into the numeric finding‑confidence.
-- Low coverage or weak retrieval‑confidence triggers adaptive retries with query variants, higher `top_k`, and EU‑biased weighting when EU cues are present.
+Schwellen (Startwerte, erfahrungsbasiert):
+- τcos = 0.80; τchrf = 0.45.
+- „Gut“: Faithfulness ≥ 0.80, Coverage ≥ 0.70, BERTScore‑F1 ≥ 0.75.
+- „Warn“: Werte knapp unter den Schwellen.
+- „Schwach“: Faithfulness < 0.60 oder Coverage < 0.50.
 
-#### **2. Legal Reasoning Consistency (Weight: 30%)**
-- **Logical Coherence**: Step-by-step reasoning follows established legal methodology
-- **Precedent Alignment**: Analysis consistent with established jurisprudence and doctrine
-- **Constitutional Hierarchy**: Proper respect for norm hierarchy (GG > Federal Law > Regulations)
-- **O3-Enhanced Validation**: Advanced reasoning model validates logical conclusions (cf. reasoning‑aware planning and contract enforcement; Hevner et al., 2004, "Design Science in Information Systems Research")
+CSV/CLI‑Integration:
+- Standard‑Run: `--eval --eval-pdf GOLD.pdf` schreibt `eval_mode=RAGAS` mit Feldern `faithfulness, coverage, bertscore_f1, hallucination_rate, context_precision` in `reports/eval_results.csv`.
+- LCGS alternativ: `RAGAS=0` (Pinpoint/Content‑Only, Fallbacks bleiben verfügbar).
 
-Implementation (no code):
-- Agents produce structured findings (issue, citations, doctrine, hierarchy, remedy). Validation gates normalize and enforce key fields so that doctrinal and hierarchy signals are consistently present before reporting.
-- When findings are weak, an O3‑enhanced pass is invoked to complete missing elements (remedy/hierarchy/citations) and to strengthen the reasoning narrative.
-- Finding‑confidence includes proxies that reward specificity (e.g., precise norm references and detailed issue descriptions). Full step‑by‑step reasoning is captured in details and surfaced in reports, while numeric confidence remains a compact signal.
+### Wissenschaftliche Fundierung (Auswahl)
+- RAGAS‑Prinzipien: retrieval‑grounded Bewertung mit Faithfulness/Coverage korreliert stark mit menschlicher Beurteilung bei RAG‑Aufgaben (Es et al., 2024, EACL).
+- BERTScore: semantische Metrik mit hoher Korrelation zu Human‑Judgments; robust gegen Paraphrasen (Zhang et al., 2020).
+- chrF/ROUGE: n‑Gram/zeichen‑basiert, sprach‑ und formatrobust; chrF bewährt in MT‑Evaluation (Popović, 2015; Lin, 2004).
+- NLI/XNLI: Entailment‑Erkennung über Sprachen hinweg (Conneau et al., 2018) – geeignet, um Faithfulness ohne manuelle Annotation zu approximieren.
+- Sentence‑BERT: satzweise semantische Suche/Matching (Reimers & Gurevych, 2019) – Grundlage für Coverage.
 
-#### **3. Cross-Agent Consensus (Weight: 20%)**
-- **Multi-Agent Agreement**: Independent agents reaching similar conclusions increases confidence
-- **Scratchpad Coherence**: Consistent inter-agent communication through shared scratchpad
-- **Collision Consistency**: Collision findings corroborated across specialized agents
-- **Contradiction Detection**: Automatic identification and resolution of conflicting findings
+Referenzen (mit Kanonicals):
+- Es, A., et al. (2024). RAGAs: Automated Evaluation of Retrieval Augmented Generation. EACL. `https://arxiv.org/abs/2403.13649`
+- Zhang, T., et al. (2020). BERTScore. `https://arxiv.org/abs/1904.09675`
+- Popović, M. (2015). chrF. `https://aclanthology.org/W15-3049`
+- Lin, C.-Y. (2004). ROUGE. `https://aclanthology.org/W04-1013`
+- Conneau, A., et al. (2018). XNLI. `https://arxiv.org/abs/1809.05053`
+- Reimers, N., & Gurevych, I. (2019). Sentence‑BERT. `https://arxiv.org/abs/1908.10084`
 
-Implementation (no code):
-- A shared scratchpad propagates intermediate collision findings and insights so downstream agents operate with awareness of prior results (e.g., delegation/temporal/language agents read collision context).
-- When findings are merged, higher‑confidence results prevail and omissions/citations are conservatively unified. This reduces contradictions in the final set.
-- An explicit "consensus score" is not yet computed; agreement currently manifests via reuse of shared context and consistent gating before reporting. A dedicated consensus metric is planned.
+### Warum RAGAS (und wann LCGS)?
+- **Praktikabilität**: In vielen realen Vergleichen (Report ↔ Policy/Referenz) fehlen gerichtliche Pinpoints → LCGS (pinpoint‑first) wird „unterversorgt“ und fällt zu streng aus.
+- **Robustheit**: RAGAS misst inhaltliche Deckung und Belegtreue ohne zwingende ECLI/§/Art.‑Pinpoints.
+- **Komplementarität**: LCGS bleibt sinnvoll, wenn Gold ein Urteil/Gesetz mit klaren Pinpoints ist. Daher: RAGAS=Default, LCGS optional (RAGAS=0) für gerichtliche Golds.
 
-#### **4. Technical Performance Metrics (Weight: 15%)**
-- **Retrieval Quality**: Semantic similarity scores and document relevance assessment
-- **Processing Completeness**: Successful completion of all planned analysis steps
-- **Error Rate**: Absence of system errors or fallback conditions
-- **Response Time**: Analysis completion within expected timeframes
-
-Implementation (no code):
-- Each agent tracks timing and attaches lightweight diagnostics (e.g., retrieval attempts, confidence of searches, applied fallbacks). These metrics feed the dashboard and audit logs.
-- Robust fallbacks (adaptive retrieval, EU‑bias, web context) keep error rates low and make processing completeness visible. Technical metrics are not yet folded into the numeric finding‑confidence but are used for transparency and triage.
-
-#### **5. Content Complexity Assessment (Weight: 10%)**
-- **Legal Domain Complexity**: EU law, constitutional law considered more complex
-- **Norm Interaction Density**: Higher number of interacting legal provisions increases complexity
-- **Temporal Dimension**: Transitional periods and implementation deadlines add complexity
-- **Custom Prompt Specificity**: More specific user instructions generally improve focus and confidence
-
-Implementation (no code):
-- The planner estimates complexity from the task/document/prompt and defaults to deep‑research for complex topics (EU/constitutional/collision). Deep mode increases search breadth (`top_k`), biases collection selection, and sequences agents accordingly.
-- Complexity affects research depth and sequencing; the numeric finding‑confidence itself remains a compact four‑signal score for stability.
-
-### **Dynamic Confidence Thresholds & Automated Actions**
-
-#### **🟢 High Confidence (≥0.8)**
-- Standard comprehensive reporting with full conclusions
-- Professional-grade analysis suitable for legal review
-- Complete citation standards and source verification
-
-Implementation (no code):
-- Findings are reported as‑is with dashboard surfacing and authoritative link resolution. No additional retrieval/web escalation is required.
-
-#### **🟡 Medium Confidence (0.5-0.79)**
-- Analysis with confidence warnings and limitations
-- Recommendation for additional expert review
-- Suggestions for supplementary research or sources
-
-Implementation (no code):
-- The reporter considers web‑enhancement for current context (authoritative domains). Confidence reasoning and recommendations are attached to guide follow‑up research.
-
-#### **🔴 Low Confidence (<0.5)**
-- **Automatic Deep Research Mode** activation (activate retrieval fusions consistent with HyPA‑RAG style adaptivity; Kalra et al., 2025, "HyPA‑RAG: A Hybrid Parameter‑Adaptive RAG System")
-- **Enhanced Web Search** for additional legal context (authoritative source policy)
-- **Expert Review Requirements** clearly flagged
-- **Additional Collection Search** recommendations
-- **Specific Research Gaps** identified for manual investigation
-
-Implementation (no code):
-- A feedback loop retries retrieval with query variants, higher `top_k`, and EU‑biased weighting when indicated; optional web‑context is added. If a constitutional/EU finding remains weak, an O3‑enforced pass supplies missing remedy/hierarchy/citations. Very low scores are filtered during validation to protect report quality.
-
-### **Transparency & Quality Assurance**
-
-Every analysis includes:
-- **Per-Finding Confidence Scores**: Individual confidence for each legal finding
-- **Confidence Factor Breakdown**: Detailed explanation of confidence calculation
-- **Quality Limitations**: Specific factors that may limit analysis reliability
-- **Improvement Recommendations**: Concrete steps to enhance analysis quality
-- **Source Traceability**: Complete audit trail of all sources and reasoning steps
-
-Implementation (no code):
-- Each finding carries a per‑finding confidence with a short, human‑readable explanation and actionable recommendations. The dashboard shows confidence values; reports append authoritative source links for cited pinpoints.
-- Audit JSONL captures retrieval context, agents involved, and key fields for traceability. Evaluation provides a lightweight calibration proxy (ECE and reliability bins) to monitor how well confidence aligns with supported pinpoints over time.
+### Transparenz & QA (unverändert wichtig)
+- Pro‑Finding Confidence + kurze Begründung, Quellen‑Trace (Audit JSONL), evidenznahe Zitate im Report.
+- Kalibrierungs‑Monitoring (z. B. ECE/Reliability optional) bleibt möglich; RAGAS‑Scores liefern zusätzlich Faithfulness/Coverage‑Signale.
 
 ## 🏗️ **Technical Architecture & Implementation**
 

@@ -49,7 +49,7 @@ def main():
     parser.add_argument("--audit", choices=["none", "light", "full"], default=os.getenv("MAS_AUDIT_LOG_LEVEL", "light"), help="Audit log level for JSONL run logs (overrides MAS_AUDIT_LOG_LEVEL)")
     parser.add_argument("--mode", choices=["standard", "detailed"], default=os.getenv("MAS_RETRIEVAL_MODE", "standard"), help="Retrieval/Research mode: standard (faster) or detailed (max quality)")
     # Evaluation flags
-    parser.add_argument("--eval", action="store_true", help="Run LCGS evaluation after analysis")
+    parser.add_argument("--eval", action="store_true", help="Run evaluation after analysis (RAGAS by default; LCGS if RAGAS=0)")
 
     parser.add_argument("--eval-pdf", type=str, default="", help="Path to a reference PDF to evaluate against (runs a second analysis and compares findings)")
     parser.add_argument("--eval-csv", type=str, default="/Users/karsten/MAT/reports/eval_results.csv", help="CSV path to append LCGS results")
@@ -153,67 +153,73 @@ def main():
         total_findings = len(final_state.get("findings", []))
         logger.log_workflow_complete(total_findings, args.output)
 
-        # Optional LCGS evaluation (content-only gold; no second MAS run)
+        # Optional evaluation: RAGAS (default) or LCGS when RAGAS=0
         if args.eval:
             try:
-                from agents.eval_agent import EvalAgent
-                eval_agent = EvalAgent()
-
                 if not args.eval_pdf:
                     raise ValueError("--eval requires --eval-pdf")
+                from config import RAGAS_MODE
+                if int(RAGAS_MODE) == 1:
+                    logger.log_agent_start("EVAL", "ragas", {"reference_pdf": args.eval_pdf})
+                    from mas_legislative.tools.eval_ragas import run_ragas_evaluation
+                    scores = run_ragas_evaluation(
+                        pdf_path=args.pdf_path or "",
+                        report_path=args.output,
+                        gold_pdf_path=args.eval_pdf,
+                        csv_path=args.eval_csv,
+                    )
+                    logger.log_agent_output("EVAL", "ragas", scores)
+                else:
+                    from agents.eval_agent import EvalAgent
+                    eval_agent = EvalAgent()
+                    logger.log_agent_start("EVAL", "lcgs", {"reference_pdf": args.eval_pdf})
 
-                logger.log_agent_start("EVAL", "content_only_gold", {
-                    "reference_pdf": args.eval_pdf
-                })
+                    def _not_error(f):
+                        if hasattr(f, 'severity'):
+                            return f.severity != 'error'
+                        if isinstance(f, dict):
+                            return f.get('severity') != 'error'
+                        return True
 
-                def _not_error(f):
-                    if hasattr(f, 'severity'):
-                        return f.severity != 'error'
-                    if isinstance(f, dict):
-                        return f.get('severity') != 'error'
-                    return True
+                    preds_findings = final_state.get("validated_findings") or final_state.get("findings", [])
+                    preds_findings = [f for f in preds_findings if _not_error(f)]
 
-                preds_findings = final_state.get("validated_findings") or final_state.get("findings", [])
-                preds_findings = [f for f in preds_findings if _not_error(f)]
+                    os.environ["EVAL_GOLD_PDF_PATH"] = args.eval_pdf
+                    os.environ.setdefault("EVAL_STRICT", "1")
 
-                # Provide gold path and strict mode to downstream (reporter/gates)
-                os.environ["EVAL_GOLD_PDF_PATH"] = args.eval_pdf
-                os.environ.setdefault("EVAL_STRICT", "1")
+                    lcgs_result = eval_agent.run_content_only(
+                        preds_findings=preds_findings,
+                        csv_path=args.eval_csv,
+                        pdf_path=args.pdf_path or "",
+                        report_path=args.output,
+                        gold_pdf_path=args.eval_pdf,
+                    )
 
-                lcgs_result = eval_agent.run_content_only(
-                    preds_findings=preds_findings,
-                    csv_path=args.eval_csv,
-                    pdf_path=args.pdf_path or "",
-                    report_path=args.output,
-                    gold_pdf_path=args.eval_pdf,
-                )
+                    def _fmt_scales(val):
+                        try:
+                            v = float(val or 0)
+                        except Exception:
+                            v = 0.0
+                        if v > 1.0:
+                            return f"{v:.2f}% ({v/100:.4f})"
+                        return f"{v*100:.2f}% ({v:.4f})"
 
-                # Unified display: always show percent and 0–1 side-by-side
-                def _fmt_scales(val):
-                    try:
-                        v = float(val or 0)
-                    except Exception:
-                        v = 0.0
-                    if v > 1.0:
-                        return f"{v:.2f}% ({v/100:.4f})"
-                    return f"{v*100:.2f}% ({v:.4f})"
-
-                l = lcgs_result.get("LCGS")
-                lr = lcgs_result.get("LCGS_raw")
-                logger.log_agent_output(
-                    "EVAL",
-                    "lcgs",
-                    {
-                        "LCGS_percent": (float(l) if isinstance(l, (int, float)) and float(l) > 1 else float(l or 0) * 100),
-                        "LCGS_0_1": (float(l)/100 if isinstance(l, (int, float)) and float(l) > 1 else float(l or 0)),
-                        "LCGS_raw_percent": (float(lr) if isinstance(lr, (int, float)) and float(lr) > 1 else float(lr or 0) * 100),
-                        "LCGS_raw_0_1": (float(lr)/100 if isinstance(lr, (int, float)) and float(lr) > 1 else float(lr or 0)),
-                    },
-                )
-                print(f"LCGS: {_fmt_scales(l)} (raw: {_fmt_scales(lr)})")
+                    l = lcgs_result.get("LCGS")
+                    lr = lcgs_result.get("LCGS_raw")
+                    logger.log_agent_output(
+                        "EVAL",
+                        "lcgs",
+                        {
+                            "LCGS_percent": (float(l) if isinstance(l, (int, float)) and float(l) > 1 else float(l or 0) * 100),
+                            "LCGS_0_1": (float(l)/100 if isinstance(l, (int, float)) and float(l) > 1 else float(l or 0)),
+                            "LCGS_raw_percent": (float(lr) if isinstance(lr, (int, float)) and float(lr) > 1 else float(lr or 0) * 100),
+                            "LCGS_raw_0_1": (float(lr)/100 if isinstance(lr, (int, float)) and float(lr) > 1 else float(lr or 0)),
+                        },
+                    )
+                    print(f"LCGS: {_fmt_scales(l)} (raw: {_fmt_scales(lr)})")
             except Exception as eval_err:
                 logger.log_error("EVAL", eval_err, {
-                    "action": "lcgs_evaluation",
+                    "action": "evaluation",
                     "eval_pdf": args.eval_pdf,
                     "csv_path": args.eval_csv
                 })

@@ -178,15 +178,21 @@ def build_faiss_graph():
                     "nur deutsche bundesgesetze",
                     "nur deutsches bundesrecht",
                     "nur deutsches recht",
+                    "nur bundesgesetz",
                     "ohne eu",
                     "keine eu"
                 ])
-                or ("bundesgesetze" in cp_lower and not any(x in cp_lower for x in [" eu", "richtlinie", "verordnung", "aeuv", "tfeu"]))
+                or (("bundesgesetze" in cp_lower or "bundesgesetz" in cp_lower or "bundesrecht" in cp_lower) and not any(x in cp_lower for x in [" eu", "richtlinie", "verordnung", "aeuv", "tfeu"]))
             )
         except Exception:
             de_only = False
         if de_only:
             base_task = "Analyse Gesetzesentwurf auf Kollisionen und Lücken im deutschen Bundesrecht"
+            # Enforce DE-only globally at retrieval layer, too
+            try:
+                os.environ["DISABLE_EU_COLLECTION"] = "1"
+            except Exception:
+                pass
         if pdf_path:
             base_task += " mit direkter PDF-Suche"
 
@@ -278,15 +284,20 @@ def build_faiss_graph():
                     "nur deutsche bundesgesetze",
                     "nur deutsches bundesrecht",
                     "nur deutsches recht",
+                    "nur bundesgesetz",
                     "ohne eu",
                     "keine eu"
                 ])
-                or ("bundesgesetze" in cp_lower and not any(x in cp_lower for x in [" eu", "richtlinie", "verordnung", "aeuv", "tfeu"]))
+                or (("bundesgesetze" in cp_lower or "bundesgesetz" in cp_lower or "bundesrecht" in cp_lower) and not any(x in cp_lower for x in [" eu", "richtlinie", "verordnung", "aeuv", "tfeu"]))
             )
         except Exception:
             de_only = False
         if de_only:
             base_task = "Analyse Gesetzesentwurf auf Kollisionen und Lücken im deutschen Bundesrecht"
+            try:
+                os.environ["DISABLE_EU_COLLECTION"] = "1"
+            except Exception:
+                pass
         if text:
             base_task += " mit direkter PDF-Suche (gesamte PDF in FAISS geladen)"
         enhanced_task = f"{base_task}\n\nSpezifische Benutzeranweisungen: {custom_prompt}" if custom_prompt else base_task

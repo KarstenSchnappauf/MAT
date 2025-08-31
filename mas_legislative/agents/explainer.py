@@ -1040,8 +1040,10 @@ class ExplainerAgent(BaseAgent):
             f"Dieser Bericht integriert {metadata.get('results_count', 0)} aktuelle Rechtsinformationen ",
             f"aus {metadata.get('successful_queries', 0)} Websuchen. ",
             f"{metadata.get('summary', '')}\n",
-            "\n*Die systematische Analyse basiert auf den Sammlungen 'bundesgesetze' und 'eu_law'. ",
-            "Aktuelle Kontextinformationen wurden durch Websuche ergänzt.*"
+            # Reflect actual collections used when available
+            "\n*Die systematische Analyse basiert auf den Sammlungen ",
+            (", ".join(metadata.get('collections_used', ["bundesgesetze"])) if isinstance(metadata.get('collections_used'), list) else "'bundesgesetze'"),
+            ". Aktuelle Kontextinformationen wurden durch Websuche ergänzt.*"
         ]
         
         return "".join(metadata_section)

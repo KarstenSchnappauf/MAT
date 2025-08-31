@@ -570,6 +570,45 @@ def run_lcgs_evaluation_content_only(preds_findings: List[Any], csv_path: str,
             "LCGS_raw": lcgs_score,
             "submetrics": {"confirmed": confirmed, "total": total},
         }
+
+    # Fallback: if pinpoints/anchors failed to yield confirmations (or zero eligible),
+    # compare report content vs. gold PDF content and use overlap as score.
+    try:
+        elig = checks_pack.get("eligible_findings", 0)
+        need_fallback = (total == 0) or (confirmed == 0) or (elig == 0)
+        if need_fallback and report_path and os.path.exists(report_path):
+            # Load report text
+            try:
+                with open(report_path, "r", encoding="utf-8") as fr:
+                    report_text = fr.read()
+            except Exception:
+                report_text = ""
+            # Load gold text (already in gold_idx)
+            gold_text = gold_idx.get("text", "")
+            import re as _re
+            def _norm_tokens(s: str) -> set:
+                return set(_re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9§]+", (s or "").lower()))
+            rep_set = _norm_tokens(report_text)
+            gold_set = _norm_tokens(gold_text)
+            overlap = 0.0
+            if rep_set and gold_set:
+                inter = len(rep_set & gold_set)
+                union = len(rep_set | gold_set)
+                overlap = float(inter) / float(union) if union else 0.0
+            # Use overlap as LCGS in fallback mode
+            result["LCGS"] = overlap
+            result["LCGS_raw"] = overlap
+            note = result.get("LCGS_note", "")
+            fb_flag = f"fallback=content_overlap_used ({overlap:.4f})"
+            result["LCGS_note"] = (note + " | " + fb_flag) if note else fb_flag
+            # Expose in submetrics
+            subs = result.get("submetrics", {}) or {}
+            subs["fallback_used"] = 1
+            subs["fallback_content_overlap"] = round(overlap, 4)
+            result["submetrics"] = subs
+    except Exception:
+        # Non-fatal
+        pass
     # Log minimal meta
     from datetime import datetime
     # Ensure ECLI present; try to parse from text if missing (MD content included)

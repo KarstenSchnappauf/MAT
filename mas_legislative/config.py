@@ -5,6 +5,9 @@ from dotenv import load_dotenv
 # Use ENV_FILE if provided, else default to project .env
 load_dotenv(os.getenv("ENV_FILE", ".env"))
 
+# Disable LangSmith tracing by default unless explicitly enabled via ENV
+os.environ.setdefault("LANGCHAIN_TRACING_V2", "false")
+
 # OpenAI API Key
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 if not OPENAI_API_KEY:
@@ -117,6 +120,11 @@ TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION = int(os.getenv("TAVILY_EXCLUDE_GG_WHEN_
 # Scoring / Evaluation modes
 # Supported: "LCGS" (default), "HDR_AUDIT" (Handbuch der Rechtsförmlichkeit Audit)
 SCORING_MODE = os.getenv("SCORING_MODE", "LCGS").upper()
+
+# RAGAS evaluation mode toggle (default: enabled)
+# RAGAS_MODE = 1  → Use RAGAS-style evaluation (Faithfulness, Coverage, BERTScore, Hallucination, optional Context Precision)
+# RAGAS_MODE = 0  → Use LCGS evaluation (pinpoint/content-only) instead
+RAGAS_MODE = int(os.getenv("RAGAS", "1"))
 
 # HDR (Handbuch der Rechtsförmlichkeit) thresholds and toggles
 # These are active when SCORING_MODE == "HDR_AUDIT"

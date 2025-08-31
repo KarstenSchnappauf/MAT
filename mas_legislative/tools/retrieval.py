@@ -579,18 +579,24 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
         
         # Create proper sparse vector for Qdrant
         if sparse_vec:
-            # Convert sparse vector to Qdrant format
-            sparse_indices = []
-            sparse_values = []
-            
-            # Use a more systematic approach for token indices
-            for i, (token, weight) in enumerate(sparse_vec.items()):
-                # Generate unique index based on token hash and position
-                base_index = abs(hash(token)) % 100000
-                index = (base_index + i * 1000) % 100000
-                sparse_indices.append(index)
-                sparse_values.append(float(weight))
-            
+            # Build indices with de-duplication and cap to top-N tokens
+            # Map (stable) token hash to accumulated weight to ensure unique indices
+            index_to_weight: Dict[int, float] = {}
+            # Keep top 256 tokens by weight for sparse query
+            try:
+                top_k_sparse = int(os.getenv("SPARSE_QUERY_TOP_TOKENS", "256"))
+            except Exception:
+                top_k_sparse = 256
+            for token, weight in sorted(sparse_vec.items(), key=lambda kv: kv[1], reverse=True)[:max(1, top_k_sparse)]:
+                # Stable hash to positive 32-bit space; avoid modulo wrap collisions
+                idx = abs(hash(("lexical", token))) % 1_000_000
+                # Accumulate weights if collisions still occur
+                index_to_weight[idx] = float(index_to_weight.get(idx, 0.0) + float(weight))
+
+            # Sort indices for determinism and validation friendliness
+            sparse_indices = sorted(index_to_weight.keys())
+            sparse_values = [float(index_to_weight[i]) for i in sparse_indices]
+
             # Create sparse vector in proper Qdrant format
             qdrant_sparse = SparseVector(
                 indices=sparse_indices,
@@ -660,9 +666,10 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
                         with_payload=True,
                     )
                     
+                    # IMPORTANT: use NamedSparseVector for sparse search to satisfy pydantic schema
                     sparse_results = client.search(
                         collection_name=collection_name,
-                        query_vector=qdrant_sparse,
+                        query_vector=rest.NamedSparseVector(name="lexical", vector=rest.SparseVector(indices=sparse_indices, values=sparse_values)),
                         limit=top_k * 2,
                         with_payload=True,
                     )

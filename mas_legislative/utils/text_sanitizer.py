@@ -79,7 +79,7 @@ def sanitize_text_for_search(text: str) -> str:
     return t
 
 
-def sanitize_query(query: str, max_len: int = 800) -> str:
+def sanitize_query(query: str, max_len: int = 360) -> str:
     q = sanitize_text_for_search(query or "")
     # remove common BMJ/BMJ-Portal headers/footers
     try:
