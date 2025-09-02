@@ -318,7 +318,9 @@ class ExplainerAgent(BaseAgent):
             if custom_prompt:
                 md = self.run_with_custom_prompt(findings_json, custom_prompt)
             else:
-                md = self.run(findings_json)
+                # Avoid recursion back into run() which may force web search again
+                chain = self.prompt | self.llm | (lambda x: x.content)
+                md = chain.invoke({"findings": findings_json})
         
         logger.log_agent_output("EXPLAINER", "enhanced_report_generation", {
             "report_generated": True,

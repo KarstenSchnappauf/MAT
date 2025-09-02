@@ -1,3 +1,4 @@
 timestamp,pdf_path,report_path,gold_path,eval_mode,faithfulness,coverage,bertscore_f1,hallucination_rate,context_precision
 2025-08-31T21:21:57,/Users/karsten/MAT_Testing/Gesetze/20220721_NetzDG.pdf,/Users/karsten/MAT/reports/NetzDG.md,/Users/karsten/MAT_Testing/Prüfungen/2021-09-27-Bericht-DSA_finale-Version.pdf,RAGAS,0.1579,0.1579,0.0,0.8421,0.0
 2025-08-31T22:10:28,/Users/karsten/MAT_Testing/Gesetze/20220721_NetzDG.pdf,/Users/karsten/MAT/reports/NetzDG.md,/Users/karsten/MAT_Testing/Prüfungen/2021-09-27-Bericht-DSA_finale-Version.pdf,RAGAS,0.0741,0.2963,0.0,0.9259,0.0
+2025-09-01T08:56:28,/Users/karsten/MAT_Testing/Gesetze/20220721_NetzDG.pdf,/Users/karsten/MAT/reports/NetzDG.md,/Users/karsten/MAT_Testing/Prüfungen/2021-09-27-Bericht-DSA_finale-Version.pdf,RAGAS,0.1458,0.9167,0.0,0.8542,0.0

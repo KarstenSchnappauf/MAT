@@ -32,15 +32,15 @@ High‑level dataflow (PDF or prompt) to validated findings and report — now w
 
 ```mermaid
 flowchart TD
-  A[Input: PDF or Prompt] --> B[FAISS PDF Layer]
-  A --> C[Adaptive Retrieval (Qdrant)]
-  B --> D[Planner + Router]
+  A["Input: PDF or Prompt"] --> B["FAISS PDF Layer"]
+  A --> C["Adaptive Retrieval (Qdrant)"]
+  B --> D["Planner + Router"]
   C --> D
-  D --> CAL[Online Cross‑Agent Guidance]
-  CAL --> E[Agents: Collision/Constitution/Delegation/Temporal/Structure/Language]
-  E --> F[Judge: Guidance + Retrieval Plan]
-  F --> G[Phase‑1 Validation: Evidence + Hierarchy]
-  G --> H[Explainer: Report (MD/PDF) + Evidence Rendering]
+  D --> CAL["Online Cross‑Agent Guidance"]
+  CAL --> E["Agents: Collision/Constitution/Delegation/Temporal/Structure/Language"]
+  E --> F["Judge: Guidance + Retrieval Plan"]
+  F --> G["Phase‑1 Validation: Evidence + Hierarchy"]
+  G --> H["Explainer: Report (MD/PDF) + Evidence Rendering"]
 ```
 
 Diagram index (overview → details):
@@ -54,61 +54,62 @@ Diagram index (overview → details):
 8) RAGAS evaluation flow
 9) LCGS content‑only flow
 
-Retrieval pipeline (adaptive):
+Retrieval pipeline (adaptive; anchor‑resolver first):
 ```mermaid
 flowchart TD
-  Q[Query] --> C[Classify Query Type]
-  C --> S[Select Strategy (weights/top_k/retries)]
-  S --> H[Hybrid: Dense + Lexical]
-  H --> R[Cross‑Encoder Rerank (TopN, always on)]
-  R --> X[Intelligent Expansion]
-  X --> M[Merge + Normalize + Scores]
-  M --> P[Performance Tracking]
-  P --> A[Agents]
+  Q["Query"] --> C["Classify Query Type"]
+  C --> AR["Anchor→Law‑Hint Resolver"]
+  AR --> S["Select Strategy (weights/top_k/retries)"]
+  S --> H["Hybrid: Dense + Lexical"]
+  H --> R["Cross‑Encoder Rerank (TopN, always on)"]
+  R --> X["Intelligent Expansion"]
+  X --> M["Merge + Normalize + Scores"]
+  M --> P["Performance Tracking"]
+  P --> A["Agents"]
 ```
 
 Judge and guidance execution (with online guidance):
 ```mermaid
 flowchart TD
-  J[Judge] --> GP[Build guidance.retrieval_plan]
-  GP --> EX[Execute plan: queries, collections, top_k, toggles]
-  EX --> MR[Merge to audit retrieval]
-  MR --> CAL[CrossAgentLearner: share_strategies(target)]
-  CAL --> RER[Router applies online guidance (collections/weights)]
-  MR --> RER[Retry agent if guidance requires]
+  J["Judge"] --> GP["Build guidance.retrieval_plan"]
+  GP --> EX["Execute plan: queries, collections, top_k, toggles"]
+  EX --> MR["Merge to audit retrieval"]
+  MR --> CAL["CrossAgentLearner: share_strategies(target)"]
+  CAL --> RER["Router applies online guidance (collections/weights)"]
+  MR -->|Retry agent if guidance requires| RER
 ```
 
 ContextGate and Chain‑of‑Verification (COV):
 ```mermaid
 flowchart TD
-  Ctx[Agent Context] -->|filter normalized_score ≥ τ| CG[ContextGate]
-  CG --> GEN[Generate]
-  GEN --> VER[Verify: Pinpoints / Dual‑Evidence / Canonicals / ECLI]
-  VER -->|improve?| ACC[Accept]
-  VER -->|else ≤ retries| RET[Targeted Retry]
+  Ctx["Agent Context"] -->|filter normalized_score >= tau| CG["ContextGate"]
+  CG --> GEN["Generate"]
+  GEN --> VER["Verify: Pinpoints / Dual‑Evidence / Canonicals / ECLI"]
+  VER -->|improve?| ACC["Accept"]
+  VER -->|else <= retries| RET["Targeted Retry"]
 ```
 
 Cross‑Agent consensus:
 ```mermaid
 flowchart LR
-  F1[Finding A] --> CL[Cluster by trace_id / issue+first_cit]
-  F2[Finding B] --> CL
-  F3[Finding C] --> CL
-  CL --> SEL[Select max‑confidence]
-  SEL --> UNI[Union citations; boost confidence]
+  F1["Finding A"] --> CL["Cluster by trace_id / issue+first_cit"]
+  F2["Finding B"] --> CL
+  F3["Finding C"] --> CL
+  CL --> SEL["Select max‑confidence"]
+  SEL --> UNI["Union citations; boost confidence"]
 ```
 
 Agent routing (collision‑first, with online guidance before selected agents):
 ```mermaid
 flowchart LR
-  P[Planner] --> R[Router]
-  R --> CAL[CrossAgentLearner Guidance]
-  CAL --> C1[CollisionDetector]
-  R --> CAL --> C2[Constitution/EU]
-  R --> CAL --> D1[Delegation]
-  R --> CAL --> T1[Temporal]
-  R --> CAL --> S1[Structure]
-  R --> CAL --> L1[Language]
+  P["Planner"] --> R["Router"]
+  R --> CAL["CrossAgentLearner Guidance"]
+  CAL --> C1["CollisionDetector"]
+  R --> CAL --> C2["Constitution/EU"]
+  R --> CAL --> D1["Delegation"]
+  R --> CAL --> T1["Temporal"]
+  R --> CAL --> S1["Structure"]
+  R --> CAL --> L1["Language"]
 ```
 
 ---
@@ -121,7 +122,7 @@ Profiles (excerpt):
 # config.py
 DEFAULT_RETRIEVAL_MODE = os.getenv("MAS_RETRIEVAL_MODE", "standard")
 RETRIEVAL_PROFILES = {
-  "standard": {"top_k_per_collection": 12, "hybrid_prefetch_multiplier": 1, "enable_reranker": True, "reranker_topn": 16, "enable_dense_cosine_rescore": False, "rerank_passes": 1, "max_retries": 0, "enable_deep_web": False, "pdf_top_k": 6},
+  "standard": {"top_k_per_collection": 8, "hybrid_prefetch_multiplier": 1, "enable_reranker": True, "reranker_topn": 12, "enable_dense_cosine_rescore": False, "rerank_passes": 1, "max_retries": 1, "enable_deep_web": False, "pdf_top_k": 6},
   "detailed": {"top_k_per_collection": 20, "hybrid_prefetch_multiplier": 2, "enable_reranker": True, "reranker_topn": 40, "enable_dense_cosine_rescore": True, "rerank_passes": 1, "max_retries": 2, "enable_deep_web": True, "pdf_top_k": 10}
 }
 ```
@@ -171,15 +172,15 @@ Calibration (ECE):
 Evaluation flows:
 ```mermaid
 flowchart LR
-  RPT[Report (Pred)] --> METRICS[RAGAS: Faithfulness/Coverage/BERTScore]
-  GOLD[Gold PDF] --> METRICS
+  RPT["Report (Pred)"] --> METRICS["RAGAS: Faithfulness/Coverage/BERTScore"]
+  GOLD["Gold PDF"] --> METRICS
 ```
 
 ```mermaid
 flowchart LR
-  PRED[Pred Findings (with pinpoints)] --> HYB[Hybrid gold search]
-  GOLD[Gold PDF (FAISS+TF‑IDF)] --> HYB
-  HYB --> CONF[Confirmed/Total → LCGS]
+  PRED["Pred Findings (with pinpoints)"] --> HYB["Hybrid gold search"]
+  GOLD["Gold PDF (FAISS+TF‑IDF)"] --> HYB
+  HYB --> CONF["Confirmed/Total -> LCGS"]
 ```
 
 ---

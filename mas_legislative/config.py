@@ -79,13 +79,13 @@ DEFAULT_RETRIEVAL_MODE = os.getenv("MAS_RETRIEVAL_MODE", "standard").lower()
 # Profiles are intentionally compact and centrally consumed by retrieval layer and FAISS PDF search
 RETRIEVAL_PROFILES = {
     "standard": {
-        "top_k_per_collection": 12,
+        "top_k_per_collection": 8,
         "hybrid_prefetch_multiplier": 1,
         "enable_reranker": True,           # always on (per user requirement)
-        "reranker_topn": 16,
+        "reranker_topn": 12,
         "enable_dense_cosine_rescore": False,
         "rerank_passes": 1,
-        "max_retries": 0,
+        "max_retries": 1,
         "enable_deep_web": False,
         "pdf_top_k": 6,
     },

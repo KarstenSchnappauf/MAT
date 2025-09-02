@@ -150,8 +150,14 @@ class TavilyLegalSearch:
             "successful_searches": 0,
             "query_details": []
         }
+        consecutive_empty = 0
+        seen_queries = set()
         
         for i, query in enumerate(search_queries):
+            # Deduplicate identical queries
+            if query in seen_queries:
+                continue
+            seen_queries.add(query)
             try:
                 logger.log_agent_progress("TAVILY", f"Executing search {i+1}/{len(search_queries)}", query[:100])
                 
@@ -202,6 +208,14 @@ class TavilyLegalSearch:
                     "enhanced_query": enhanced_query,
                     "results_count": len(processed_results)
                 })
+                # Track empties and stop after two consecutive zero-result searches
+                if len(processed_results) == 0:
+                    consecutive_empty += 1
+                else:
+                    consecutive_empty = 0
+                if consecutive_empty >= 2:
+                    search_metadata["stop_reason"] = "consecutive_empty_results"
+                    break
                 
             except Exception as e:
                 logger.log_error("TAVILY", e, {
@@ -214,6 +228,10 @@ class TavilyLegalSearch:
                     "error": str(e),
                     "results_count": 0
                 })
+                consecutive_empty += 1
+                if consecutive_empty >= 2:
+                    search_metadata["stop_reason"] = "consecutive_errors_or_empty"
+                    break
         
         result = {
             "available": bool(all_results),

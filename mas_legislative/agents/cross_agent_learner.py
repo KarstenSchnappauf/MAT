@@ -60,6 +60,13 @@ class CrossAgentLearner(BaseAgent):
         # Initialize learning if enabled
         if int(CROSS_AGENT_LEARNING_ENABLED) == 1:
             self._initialize_learning_system()
+
+    # Satisfy BaseAgent abstract interface; CAL is not used as a content agent
+    def run(self, *args, **kwargs):  # type: ignore[override]
+        """No-op run to satisfy abstract base contract.
+        Returns a minimal status dict so this class can be instantiated anywhere.
+        """
+        return {"status": "online_learning_ready"}
     
     def _initialize_learning_system(self):
         """Initialize the cross-agent learning system."""

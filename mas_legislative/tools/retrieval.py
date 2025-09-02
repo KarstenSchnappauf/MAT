@@ -1,6 +1,6 @@
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as rest
-from typing import List, Dict
+from typing import List, Dict, Optional
 import sys
 import os
 
@@ -179,45 +179,60 @@ def _select_retrieval_strategy(query_type: str, collections: List[str],
     
     return strategy_config
 
+def _infer_law_hint_from_context(query: str, retrieved_context: Optional[List[Dict]] = None) -> str:
+    """Infer a law hint (e.g., KSG, VermAnlG, AEUV) from context or the query itself."""
+    import re as _re
+    # 1) Try to read explicit abbreviations from context payload
+    if retrieved_context:
+        for r in retrieved_context[:5]:
+            try:
+                pl = (r.get("parent_law") or {})
+                abk = pl.get("law_abbreviation") or (r.get("metadata") or {}).get("law_abbreviation")
+                if abk and 2 <= len(str(abk)) <= 8:
+                    return str(abk)
+            except Exception:
+                continue
+    # 2) Try to parse from query tokens (simple heuristic)
+    m = _re.search(r"\b([A-ZÄÖÜ]{2,6})\b", query)
+    if m:
+        return m.group(1)
+    return ""
+
+
 def _expand_query_intelligently(query: str, query_type: str, 
                                retrieved_context: List[Dict] = None) -> List[str]:
-    """Intelligently expand query based on type and retrieved context."""
+    """Law‑hint aware expansion: prefer a single, qualified anchor query over many variants."""
     
-    expanded_queries = [query]  # Always include original
+    expanded_queries = []
     
+    # Law‑hint resolution for bare anchors like "§ 2", "Art. 4 Abs. 1"
+    law_hint = _infer_law_hint_from_context(query, retrieved_context)
     if query_type == "legal_citation":
-        # Extract legal terms and create variations
-        legal_terms = re.findall(r'[§]?\s*\d+[a-zA-Z]*|Art\.\s*\d+[a-zA-Z]*', query)
-        for term in legal_terms[:3]:  # Limit to 3 terms
-            expanded_queries.append(f'"{term}"')
-            # Add broader context
-            if "§" in term:
-                section_num = re.search(r'\d+', term)
-                if section_num:
-                    expanded_queries.append(f'§ {section_num.group()}*')
+        import re as _re
+        # extract base anchor
+        m = _re.search(r"(Art\.?\s*\d+[a-zA-Z]*|§\s*\d+[a-zA-Z]*)(?:\s*Abs\.?\s*\d+)?(?:\s*(?:Satz|S\.)\s*\d+)?", query, flags=_re.IGNORECASE)
+        if m:
+            anchor = m.group(0).strip()
+            # If we have a law hint, issue exactly ONE qualified query
+            if law_hint:
+                expanded_queries.append(f"{anchor} {law_hint}")
+            else:
+                # fallback: keep original only
+                expanded_queries.append(query)
+        else:
+            expanded_queries.append(query)
+    else:
+        expanded_queries.append(query)
     
-    elif query_type == "constitutional_eu":
-        # Add constitutional context
+    # Keep previous branches for constitutional/procedural/general, but they now append at most one variation each
+    if query_type == "constitutional_eu":
         if "grundgesetz" in query.lower() or "gg" in query.lower():
-            expanded_queries.extend([
-                "Grundgesetz " + query,
-                "Verfassung " + query,
-                "Basic Law " + query
-            ])
+            expanded_queries.append("Grundgesetz " + query)
         if "eu" in query.lower() or "european" in query.lower():
-            expanded_queries.extend([
-                "European Union " + query,
-                "EU law " + query,
-                "Richtlinie " + query
-            ])
+            expanded_queries.append("EU law " + query)
     
     elif query_type == "procedural":
-        # Add procedural context
-        expanded_queries.extend([
-            "Verfahren " + query,
-            "Prozess " + query,
-            "Klage " + query
-        ])
+        expanded_queries.append("Verfahren " + query)
     
     elif query_type == "substantive_law":
         # Add substantive law context
@@ -652,7 +667,7 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
     except Exception:
         rerank_passes = 1
     for _ in range(max(1, rerank_passes)):
-    all_results = _apply_reranker(clean_q, all_results)
+        all_results = _apply_reranker(clean_q, all_results)
     final_results = all_results[:top_k]
 
     # Log comprehensive results
@@ -1475,10 +1490,10 @@ def robust_smart_collection_search(
     perf_data = get_retrieval_performance()
     strategy_cfg = _select_retrieval_strategy(query_type, collections, perf_data)
 
-    # Build expanded query set
-    expanded = _expand_query_intelligently(query, query_type)
+    # Build expanded query set with law-hint awareness (single primary variant preferred)
+    expanded = _expand_query_intelligently(query, query_type, retrieved_context=initial.get("results") if 'initial' in locals() else None)
     cur_top_k = max(top_k, 8)
-    for i, q in enumerate(expanded[:max_retries]):
+    for i, q in enumerate(expanded[:max(1, max_retries)]):
         try:
             # Adjust weights heuristically + strategy weights
             weights = strategy_cfg.get("collection_weights", {c: 1.0 for c in collections})
@@ -1507,7 +1522,7 @@ def robust_smart_collection_search(
             final_k = min(cur_top_k, len(results_seq))
             results = results_seq[:final_k]
 
-        cm = _assess_search_confidence(results, collections)
+            cm = _assess_search_confidence(results, collections)
             attempts.append({
                 "query": q,
                 "confidence": cm.get("overall_confidence", 0.0),
@@ -1519,16 +1534,16 @@ def robust_smart_collection_search(
             _track_retrieval_performance("hybrid", strategy_cfg.get("strategy", "hybrid"), True, query_type, False)
 
             # Keep the best
-        if cm.get("overall_confidence", 0.0) > best["confidence_metrics"].get("overall_confidence", 0.0):
-            best = {
-                "results": results,
-                "high_confidence_results": [r for r in results if r.get("weighted_score", r.get("score", 0)) >= confidence_threshold],
-                "confidence_metrics": cm,
-                "needs_additional_search": cm.get("overall_confidence", 0.0) < confidence_threshold,
+            if cm.get("overall_confidence", 0.0) > best["confidence_metrics"].get("overall_confidence", 0.0):
+                best = {
+                    "results": results,
+                    "high_confidence_results": [r for r in results if r.get("weighted_score", r.get("score", 0)) >= confidence_threshold],
+                    "confidence_metrics": cm,
+                    "needs_additional_search": cm.get("overall_confidence", 0.0) < confidence_threshold,
                     "recommended_additional_collections": _recommend_additional_collections(q, cm, collections),
-            }
+                }
 
-        if cm.get("overall_confidence", 0.0) >= confidence_threshold:
+            if cm.get("overall_confidence", 0.0) >= confidence_threshold:
                 best.update({
                     "attempts": attempts,
                     "used_web": False,
@@ -1537,7 +1552,7 @@ def robust_smart_collection_search(
                     "strategy_used": strategy_cfg.get("strategy", "hybrid"),
                     "query_type": query_type
                 })
-            return best
+                return best
         except Exception as err:
             _track_retrieval_performance("hybrid", strategy_cfg.get("strategy", "hybrid"), False, query_type, False)
             logger.log_error("RETRIEVAL", err, {"action": "adaptive_retry", "query": q})
