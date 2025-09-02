@@ -549,6 +549,10 @@ class ConstitutionEUVerifier(BaseAgent):
                 "eu_context": eu_context[:2000],
                 "custom_instructions": custom_prompt
             })
+            try:
+                logger.log_agent_ai_message("CONSTITUTION_EU_VERIFIER", raw, kind="assistant", meta={"stage": "custom_comprehensive"})
+            except Exception:
+                pass
         else:
             # Use standard comprehensive prompt
             chain = self.comprehensive_prompt | self.llm | (lambda x: x.content)
@@ -557,6 +561,10 @@ class ConstitutionEUVerifier(BaseAgent):
                 "de_context": de_context[:2000],  # Limit context size
                 "eu_context": eu_context[:2000]
             })
+            try:
+                logger.log_agent_ai_message("CONSTITUTION_EU_VERIFIER", raw, kind="assistant", meta={"stage": "comprehensive"})
+            except Exception:
+                pass
         
         try:
             data = json.loads(raw)

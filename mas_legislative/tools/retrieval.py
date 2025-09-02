@@ -43,6 +43,85 @@ _retrieval_performance = {
     "fallback_usage": {}
 }
 
+# ---------------------
+# HyDE support helpers
+# ---------------------
+def _looks_like_bare_anchor(text: str) -> bool:
+    try:
+        import re as _re
+        q = text or ""
+        # has Art./§ with numbers
+        has_anchor = bool(_re.search(r"(?:Art\.?|§)\s*\d+", q, flags=_re.IGNORECASE))
+        # has any explicit law hint / identifier?
+        has_hint = bool(_re.search(r"(\b[A-ZÄÖÜ]{2,6}\b|AEUV|TFEU|CELEX:|ECLI:|VO\s*\(EU\)|RL\s*\(EU\))", q, flags=_re.IGNORECASE))
+        return has_anchor and not has_hint
+    except Exception:
+        return False
+
+def _should_use_hyde(query: str) -> bool:
+    if not ENABLE_HYDE:
+        return False
+    q = (query or "").strip()
+    if HYDE_TRIGGER_BARE_ANCHOR_ONLY:
+        return _looks_like_bare_anchor(q)
+    # Optionally allow for very short general queries (conservative)
+    if HYDE_ALLOW_GENERAL and len(q) <= 48 and not any(tok in q.lower() for tok in ["ecli:", "celex:"]):
+        return True
+    return False
+
+def _generate_hyde_passage(query: str, law_hint: str = "") -> str:
+    """Generate a short hypothetical passage for HyDE. Never used as evidence; embedding only.
+
+    The prompt is tightly constrained to produce a compact, statute‑style snippet with anchors
+    consistent with any provided law hint, and without URLs, citations, or creative content.
+    """
+    try:
+        sys_prompt = (
+            "Erzeuge einen sehr kurzen, neutralen Gesetzesabschnitt (1–2 Sätze), der die Anfrage semantisch präzisiert. "
+            "Kein Zitat, keine URL, keine Quelle. Verwende, wenn möglich, neutrale Formulierungen und ggf. typische Begriffe des Gesetzes."
+        )
+        user_prompt = query
+        if law_hint:
+            user_prompt = f"{query}\n\nGesetzeshinweis: {law_hint}"
+        from openai import APIConnectionError
+        # Use chat.completions for small model
+        resp = client_openai.chat.completions.create(
+            model=HYDE_MODEL,
+            messages=[
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.0,
+            max_tokens=max(16, min(HYDE_MAX_TOKENS, 160)),
+        )
+        text = (resp.choices[0].message.content or "").strip()
+        # Trim overly long text and sanitize
+        text = re.sub(r"\s+", " ", text)[:HYDE_MAX_TOKENS]
+        return text
+    except Exception as e:
+        logger.log_error("RETRIEVAL", e, {"action": "hyde_generation_failed", "model": HYDE_MODEL})
+        return ""
+
+def _blend_dense_vectors(base_vec: List[float], hyde_vec: List[float], alpha: float = None) -> List[float]:
+    """Convex blend of base and HyDE vectors with normalization."""
+    try:
+        if not base_vec or not hyde_vec:
+            return base_vec or hyde_vec or []
+        a = HYDE_BLEND_ALPHA if alpha is None else float(alpha)
+        a = max(0.0, min(1.0, a))
+        v = np.array(base_vec, dtype=np.float32)
+        h = np.array(hyde_vec, dtype=np.float32)
+        # If dims mismatch (shouldn't), fall back to base_vec
+        if v.shape != h.shape:
+            return base_vec
+        blended = a * h + (1.0 - a) * v
+        # L2 normalize
+        n = float(np.linalg.norm(blended) + 1e-8)
+        blended = blended / n
+        return blended.tolist()
+    except Exception:
+        return base_vec
+
 def _track_retrieval_performance(collection: str, strategy: str, success: bool, 
                                 query_type: str = "general", fallback_used: bool = False):
     """Track retrieval performance for adaptive optimization."""
@@ -709,13 +788,31 @@ def to_retrieval_items(results: List[Dict]) -> List[RetrievalItem]:
     for i, r in enumerate(results):
         doc_id = str(r.get("id", ""))
         collection = r.get("collection_type") or r.get("source_collection") or "bundesgesetze"
+        # Merge HyDE diagnostics (if present) into metadata.retrieval_diagnostics for audit
+        _meta = dict(r.get("metadata", {}) or {})
+        try:
+            hyde_keys = [
+                "hyde_used",
+                "hyde_text_len",
+                "hyde_alpha",
+                "hyde_cos_base_hyde",
+                "hyde_cos_base_blended",
+            ]
+            if any(k in r for k in hyde_keys):
+                diag = _meta.get("retrieval_diagnostics", {}) or {}
+                for k in hyde_keys:
+                    if k in r:
+                        diag[k] = r.get(k)
+                _meta["retrieval_diagnostics"] = diag
+        except Exception:
+            pass
         item = RetrievalItem(
             doc_id=doc_id,
             collection=collection,
             score=float(r.get("weighted_score", r.get("score", 0.0)) or 0.0),
             rank=i + 1,
             content=r.get("content"),
-            metadata=r.get("metadata", {}),
+            metadata=_meta,
             parent_law=r.get("parent_law", {}),
             evidence_spans=[],
             retrieved_at=iso_now,
@@ -760,7 +857,33 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
             "error": "failed_to_get_collection_info"
         })
     
+    # Optional HyDE: augment dense vector by blending with a hypothetical passage embedding
+    use_hyde = _should_use_hyde(query)
+    hyde_info: Dict[str, Any] = {"hyde_used": use_hyde, "hyde_text_len": 0, "hyde_alpha": HYDE_BLEND_ALPHA}
     dense_vec = embed_text(query)
+    if use_hyde:
+        try:
+            law_hint = _infer_law_hint_from_context(query, None)
+            hyde_text = _generate_hyde_passage(query, law_hint)
+            hyde_info["hyde_text_len"] = len(hyde_text)
+            if hyde_text:
+                hyde_vec = embed_text(hyde_text)
+                blended = _blend_dense_vectors(dense_vec, hyde_vec, HYDE_BLEND_ALPHA)
+                # Log contribution using simple cosine similarity
+                try:
+                    import numpy as _np
+                    v = _np.array(dense_vec, dtype=_np.float32)
+                    h = _np.array(hyde_vec, dtype=_np.float32)
+                    b = _np.array(blended, dtype=_np.float32)
+                    cos_vh = float(_np.dot(v, h) / ((float(_np.linalg.norm(v))+1e-8)*(float(_np.linalg.norm(h))+1e-8)))
+                    cos_vb = float(_np.dot(v, b) / ((float(_np.linalg.norm(v))+1e-8)*(float(_np.linalg.norm(b))+1e-8)))
+                    hyde_info.update({"cos_base_hyde": round(cos_vh, 4), "cos_base_blended": round(cos_vb, 4)})
+                except Exception:
+                    pass
+                dense_vec = blended
+                logger.log_agent_reasoning("RETRIEVAL", "HyDE applied: blended dense vector", {**hyde_info, "collection": collection_name})
+        except Exception as _e:
+            logger.log_error("RETRIEVAL", _e, {"action": "hyde_blend_failed", "collection": collection_name})
     sparse_vec = sparse_vector(query)
     
     # DEBUG: Log vector generation details
@@ -771,7 +894,12 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
             "dense_vector_size": len(dense_vec) if dense_vec else 0,
             "sparse_vector_tokens": len(sparse_vec) if sparse_vec else 0,
             "dense_vector_sample": dense_vec[:5] if dense_vec else [],
-            "sparse_vector_sample": list(sparse_vec.items())[:5] if sparse_vec else []
+            "sparse_vector_sample": list(sparse_vec.items())[:5] if sparse_vec else [],
+            "hyde_used": hyde_info.get("hyde_used", False),
+            "hyde_text_len": hyde_info.get("hyde_text_len", 0),
+            "hyde_alpha": hyde_info.get("hyde_alpha"),
+            "hyde_cos_base_hyde": hyde_info.get("cos_base_hyde"),
+            "hyde_cos_base_blended": hyde_info.get("cos_base_blended"),
         }
     )
     
@@ -1090,12 +1218,25 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
     
     for h in hits:
         payload = h.payload or {}
+        # Capture HyDE diagnostics for audit propagation
+        _hyde_diag = {}
+        try:
+            if use_hyde:
+                _hyde_diag = {
+                    "hyde_used": bool(hyde_info.get("hyde_used", False)),
+                    "hyde_text_len": int(hyde_info.get("hyde_text_len", 0) or 0),
+                    "hyde_alpha": hyde_info.get("hyde_alpha"),
+                    "hyde_cos_base_hyde": hyde_info.get("cos_base_hyde"),
+                    "hyde_cos_base_blended": hyde_info.get("cos_base_blended"),
+                }
+        except Exception:
+            _hyde_diag = {}
         
         # Handle different collection schemas
         if collection_name == EU_LAW_COLLECTION:
             # EU Law specific metadata
             law_info = payload.get("parent_law", {})
-            results.append({
+            row = {
                 "id": h.id,
                 "score": h.score,
                 "content": payload.get("content"),
@@ -1107,12 +1248,14 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
                 "metadata": payload.get("metadata", {}),
                 "parent_law": law_info,
                 "collection_type": "eu_law"
-            })
+            }
+            row.update(_hyde_diag)
+            results.append(row)
         else:
             # Bundesgesetze specific metadata
             enriched_meta = _enrich_bundes_metadata(collection_name, payload)
             # Maintain original parent law, add enriched metadata for downstream agents
-            results.append({
+            row = {
                 "id": h.id,
                 "score": h.score,
                 "content": payload.get("content"),
@@ -1120,7 +1263,9 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
                 "metadata": enriched_meta,
                 "parent_law": payload.get("parent_law"),
                 "collection_type": "bundesgesetze"
-            })
+            }
+            row.update(_hyde_diag)
+            results.append(row)
     
     return results
 

@@ -181,6 +181,24 @@ def main():
         total_findings = len(final_state.get("findings", []))
         logger.log_workflow_complete(total_findings, args.output)
 
+        # Propagate total duration into report metadata for rendering
+        try:
+            from mas_legislative.utils.logger import logger as _lg
+            import time as _t
+            duration_sec = _t.time() - _lg.start_time
+            duration_min = duration_sec / 60.0
+            # Update the final report with a runtime footer via Explainer metadata hook (if used)
+            # Here we append a simple line if not already present
+            if args.output and os.path.exists(args.output):
+                try:
+                    with open(args.output, "a", encoding="utf-8") as f:
+                        f.write("\n\n---\n## Technische Laufzeit\n")
+                        f.write(f"Gesamtdauer der Analyse: {duration_min:.2f} min\n")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
         # Optional evaluation: RAGAS (default) or LCGS when RAGAS=0
         if args.eval:
             try:

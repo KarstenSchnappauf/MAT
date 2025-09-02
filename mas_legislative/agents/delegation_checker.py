@@ -334,6 +334,10 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
             "custom_prompt": scratchpad.custom_prompt,
             " 'issue'": issue_text
         })
+        try:
+            logger.log_agent_ai_message("DELEGATION_CHECKER", raw, kind="assistant", meta={"stage": "initial_analysis"})
+        except Exception:
+            pass
         
         # 2. Parse initial response
         parsed_data = self._parse_delegation_json(sanitize_jsonish(raw))

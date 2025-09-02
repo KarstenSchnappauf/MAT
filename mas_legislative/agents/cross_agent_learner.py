@@ -142,20 +142,35 @@ class CrossAgentLearner(BaseAgent):
             "remedy_appropriateness": 0.0
         }
         
+        # Helper to access fields on dicts or pydantic objects
+        def _get(f, key, default=None):
+            try:
+                if isinstance(f, dict):
+                    return f.get(key, default)
+                return getattr(f, key, default)
+            except Exception:
+                return default
+
         # Calculate average confidence
-        confidences = [f.confidence or 0.0 for f in findings if hasattr(f, 'confidence')]
+        confidences = []
+        for f in findings:
+            val = _get(f, 'confidence')
+            confidences.append(val if isinstance(val, (int, float)) else 0.0)
         if confidences:
             quality_metrics["avg_confidence"] = sum(confidences) / len(confidences)
         
         # Calculate citation coverage
-        findings_with_citations = [f for f in findings if f.citations and len(f.citations) > 0]
+        findings_with_citations = []
+        for f in findings:
+            cits = _get(f, 'citations', []) or []
+            if isinstance(cits, list) and len(cits) > 0:
+                findings_with_citations.append(f)
         quality_metrics["citation_coverage"] = len(findings_with_citations) / len(findings)
         
         # Assess legal consistency (basic heuristic)
         consistent_findings = 0
         for finding in findings:
-            if (hasattr(finding, 'hierarchy') and finding.hierarchy and
-                hasattr(finding, 'remedy') and finding.remedy):
+            if _get(finding, 'hierarchy') and _get(finding, 'remedy'):
                 consistent_findings += 1
         
         quality_metrics["legal_consistency"] = consistent_findings / len(findings)
@@ -163,7 +178,8 @@ class CrossAgentLearner(BaseAgent):
         # Assess remedy appropriateness
         appropriate_remedies = 0
         for finding in findings:
-            if hasattr(finding, 'remedy') and finding.remedy in ['amend', 'repeal', 'clarify', 'enforce']:
+            remedy = _get(finding, 'remedy')
+            if remedy in ['amend', 'repeal', 'clarify', 'enforce']:
                 appropriate_remedies += 1
         
         quality_metrics["remedy_appropriateness"] = appropriate_remedies / len(findings)
@@ -174,16 +190,24 @@ class CrossAgentLearner(BaseAgent):
         """Extract patterns from successful findings."""
         success_patterns = []
         
+        def _get(f, key, default=None):
+            try:
+                if isinstance(f, dict):
+                    return f.get(key, default)
+                return getattr(f, key, default)
+            except Exception:
+                return default
         for finding in findings:
-            if (hasattr(finding, 'confidence') and finding.confidence and 
-                finding.confidence > 0.7 and finding.citations and len(finding.citations) > 0):
+            conf = _get(finding, 'confidence', 0.0) or 0.0
+            cits = _get(finding, 'citations', []) or []
+            if (isinstance(conf, (int, float)) and conf > 0.7 and isinstance(cits, list) and len(cits) > 0):
                 
                 pattern = {
                     "type": "high_confidence_with_citations",
-                    "confidence": finding.confidence,
-                    "citation_count": len(finding.citations),
-                    "hierarchy": getattr(finding, 'hierarchy', None),
-                    "remedy": getattr(finding, 'remedy', None),
+                    "confidence": conf,
+                    "citation_count": len(cits),
+                    "hierarchy": _get(finding, 'hierarchy'),
+                    "remedy": _get(finding, 'remedy'),
                     "context_elements": self._extract_context_elements(context)
                 }
                 success_patterns.append(pattern)
@@ -194,27 +218,36 @@ class CrossAgentLearner(BaseAgent):
         """Identify common failure modes in findings."""
         failure_modes = []
         
+        def _get(f, key, default=None):
+            try:
+                if isinstance(f, dict):
+                    return f.get(key, default)
+                return getattr(f, key, default)
+            except Exception:
+                return default
         for finding in findings:
             failure_reasons = []
             
             # Check for missing citations
-            if not finding.citations or len(finding.citations) == 0:
+            cits = _get(finding, 'citations', []) or []
+            if not isinstance(cits, list) or len(cits) == 0:
                 failure_reasons.append("missing_citations")
             
             # Check for low confidence
-            if hasattr(finding, 'confidence') and finding.confidence and finding.confidence < 0.5:
+            conf = _get(finding, 'confidence', 0.0) or 0.0
+            if isinstance(conf, (int, float)) and conf < 0.5:
                 failure_reasons.append("low_confidence")
             
             # Check for missing legal elements
-            if not hasattr(finding, 'hierarchy') or not finding.hierarchy:
+            if not _get(finding, 'hierarchy'):
                 failure_reasons.append("missing_hierarchy")
             
-            if not hasattr(finding, 'remedy') or not finding.remedy:
+            if not _get(finding, 'remedy'):
                 failure_reasons.append("missing_remedy")
             
             if failure_reasons:
                 failure_mode = {
-                    "finding_id": getattr(finding, 'id', 'unknown'),
+                    "finding_id": _get(finding, 'id', 'unknown'),
                     "failure_reasons": failure_reasons,
                     "context_elements": self._extract_context_elements(context)
                 }

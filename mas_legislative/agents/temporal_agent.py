@@ -301,6 +301,10 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             "collision_context": collision_context,
             "custom_prompt": scratchpad.custom_prompt
         })
+        try:
+            logger.log_agent_ai_message("TEMPORAL_AGENT", raw, kind="assistant", meta={"stage": "initial_analysis"})
+        except Exception:
+            pass
         
         finding = self._parse_temporal_response(raw, "standard")
         # Annotate EU regime semantics if identifiable from citations/details

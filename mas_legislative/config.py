@@ -72,6 +72,20 @@ ENABLE_RERANKER = int(os.getenv("ENABLE_RERANKER", "1"))
 RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-large")
 RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "50"))
 
+# HyDE (Hypothetical Document Embeddings) — controlled, conservative usage
+# - ENABLE_HYDE: master toggle
+# - HYDE_MODEL: compact model to synthesize a short hypothetical passage (kept out of evidence/report)
+# - HYDE_MAX_TOKENS: short snippet; we only need a dense vector signal
+# - HYDE_TRIGGER_BARE_ANCHOR_ONLY: 1 => trigger only on bare anchors lacking law hints/ECLI/CELEX
+# - HYDE_BLEND_ALPHA: weight for HyDE vector when blending with original query embedding (0..1)
+# - HYDE_ALLOW_GENERAL: allow HyDE for very short, general queries (default off for safety)
+ENABLE_HYDE = int(os.getenv("ENABLE_HYDE", "1"))
+HYDE_MODEL = os.getenv("HYDE_MODEL", "o3-mini")
+HYDE_MAX_TOKENS = int(os.getenv("HYDE_MAX_TOKENS", "120"))
+HYDE_TRIGGER_BARE_ANCHOR_ONLY = int(os.getenv("HYDE_TRIGGER_BARE_ANCHOR_ONLY", "1"))
+HYDE_BLEND_ALPHA = float(os.getenv("HYDE_BLEND_ALPHA", "0.7"))
+HYDE_ALLOW_GENERAL = int(os.getenv("HYDE_ALLOW_GENERAL", "0"))
+
 # Retrieval mode profiles (standard vs detailed)
 # Can be switched via env MAS_RETRIEVAL_MODE or CLI --mode
 DEFAULT_RETRIEVAL_MODE = os.getenv("MAS_RETRIEVAL_MODE", "standard").lower()

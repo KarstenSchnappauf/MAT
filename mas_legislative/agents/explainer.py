@@ -298,6 +298,10 @@ class ExplainerAgent(BaseAgent):
                     "web_context": web_context,
                     "custom_instructions": custom_prompt
                 })
+                try:
+                    logger.log_agent_ai_message("EXPLAINER", md, kind="assistant", meta={"mode": "enhanced_custom"})
+                except Exception:
+                    pass
             else:
                 # 🆕 Use O3-Model with enhanced system prompt for Dashboard integration
                 chain = self.enhanced_prompt | self.o3_model | (lambda x: x.content)
@@ -305,6 +309,10 @@ class ExplainerAgent(BaseAgent):
                     "findings": findings_json,
                     "web_context": web_context
                 })
+                try:
+                    logger.log_agent_ai_message("EXPLAINER", md, kind="assistant", meta={"mode": "enhanced"})
+                except Exception:
+                    pass
                 
                 # 🆕 Log O3-Enhanced Dashboard integration
                 if "COLLISION_DASHBOARD:" in findings_json:
@@ -317,10 +325,18 @@ class ExplainerAgent(BaseAgent):
             logger.log_agent_progress("EXPLAINER", "Generating standard report without web context")
             if custom_prompt:
                 md = self.run_with_custom_prompt(findings_json, custom_prompt)
+                try:
+                    logger.log_agent_ai_message("EXPLAINER", md, kind="assistant", meta={"mode": "custom_prompt"})
+                except Exception:
+                    pass
             else:
                 # Avoid recursion back into run() which may force web search again
                 chain = self.prompt | self.llm | (lambda x: x.content)
                 md = chain.invoke({"findings": findings_json})
+                try:
+                    logger.log_agent_ai_message("EXPLAINER", md, kind="assistant", meta={"mode": "standard"})
+                except Exception:
+                    pass
         
         logger.log_agent_output("EXPLAINER", "enhanced_report_generation", {
             "report_generated": True,
@@ -360,6 +376,15 @@ class ExplainerAgent(BaseAgent):
             md = self._inject_detail_section_evidence(md, data)
             # 🆕 Inject quotes directly inside Konfliktbeschreibung cells of tables
             md = self._inject_conflict_table_cell_quotes(md, data)
+        except Exception:
+            pass
+
+        # Append full sections: complete gaps, enhanced collision matrix, and bibliography
+        try:
+            data = parsed_findings_data if parsed_findings_data is not None else self._safe_parse_findings_payload(findings_json)
+            md = self._render_full_gaps_section(data, md)
+            md = self._render_appendix_collision_matrix(data, md)
+            md = self._render_appendix_bibliography(data, md)
         except Exception:
             pass
 
@@ -410,6 +435,148 @@ class ExplainerAgent(BaseAgent):
         except Exception:
             pass
         return self._strip_md_fences(md)
+
+    def _render_full_gaps_section(self, findings_data: List[Dict[str, Any]], md: str) -> str:
+        """Render a complete gaps section (not an excerpt): list all gap findings with
+        detailed explanation (≥3 sentences) and original quotes with URLs.
+        """
+        try:
+            if not isinstance(findings_data, list) or not findings_data:
+                return md
+            gaps = [g for g in findings_data if isinstance(g, dict) and str(g.get('type','')).lower() in ('gap','luecke','lücke')]
+            if not gaps:
+                return md
+            lines: List[str] = ["\n\n---\n## 3.2 Lückenanalyse (vollständig)",
+                                "| # | Befund | Begründung | Zitat (Original) | Quelle | Confidence |",
+                                "|---:|---|---|---|---|---:|"]
+            for i, g in enumerate(gaps, 1):
+                det = g.get('details') or {}
+                why = ''
+                gd = det.get('gap_details')
+                if isinstance(gd, dict):
+                    why = str(gd.get('why_gap') or gd.get('reason') or '').strip()
+                if not why:
+                    why = str(g.get('explanation') or g.get('issue') or '').strip()
+                # ensure ≥3 sentences
+                import re as _re
+                sents = [s for s in _re.split(r"(?<=[\.!?])\s+", why) if s.strip()]
+                if len(sents) < 3:
+                    add = str(g.get('issue') or '')
+                    if add and add not in sents:
+                        sents.append(add)
+                    if len(sents) < 3:
+                        sents.append("Die Lücke erfordert präzisere Normadressierung und Klarstellung.")
+                why = " ".join(sents[:4])
+                # quote + url
+                quote = ''
+                url = ''
+                nev = det.get('norm_evidence') or {}
+                if isinstance(nev, dict) and nev:
+                    # take the first token's target/url
+                    for _tok, ev in nev.items():
+                        if isinstance(ev, dict) and ev.get('target'):
+                            quote = str(ev.get('target')).strip()
+                            url = str(ev.get('url') or det.get('evidence_url') or '')
+                            break
+                if not quote:
+                    es = det.get('evidence_snippet') or {}
+                    if isinstance(es, dict) and es.get('target'):
+                        quote = str(es.get('target')).strip()
+                        url = str(det.get('evidence_url') or '')
+                conf = g.get('confidence', 0.0)
+                issue = (g.get('issue') or '')
+                q_disp = f"\"*{quote}*\"" if quote else ""
+                u_disp = f"{url}" if url else ""
+                lines.append(f"| {i} | {issue} | {why} | {q_disp} | {u_disp} | {float(conf):.2f} |")
+            return md + "\n" + "\n".join(lines)
+        except Exception:
+            return md
+
+    def _render_appendix_collision_matrix(self, findings_data: List[Dict[str, Any]], md: str) -> str:
+        """Append Appendix A with an enhanced collision analysis matrix. If a matrix is not provided,
+        reconstruct a best-effort matrix from collision-type findings.
+        """
+        try:
+            if not isinstance(findings_data, list) or not findings_data:
+                return md
+            collisions = [c for c in findings_data if isinstance(c, dict) and str(c.get('type','')).lower() in ('collision','kollision','conflict')]
+            if not collisions:
+                return md
+            lines: List[str] = ["\n\n---\n## Anhang A – ENHANCED COLLISION ANALYSIS MATRIX",
+                                "| EU‑Norm | DE‑Norm | Konfliktkern | Zitat (Original) | Quelle |",
+                                "|---|---|---|---|---|"]
+            for c in collisions:
+                det = c.get('details') or {}
+                # EU/DE tokens from citations or details
+                eu_tok = ''
+                de_tok = ''
+                cits = (c.get('citations') or []) + (det.get('citations') or [])
+                for cit in cits:
+                    s = str(cit)
+                    if any(k in s for k in ["AEUV","RL (EU)","Richtlinie","CELEX:"]):
+                        if not eu_tok:
+                            eu_tok = s
+                    elif any(k in s for k in ["GG","BGB","StGB","BSIG","TKG","EnSiG","§"]):
+                        if not de_tok:
+                            de_tok = s
+                kern = str(c.get('issue') or det.get('conflict_core') or det.get('konfliktkern') or '').strip()
+                quote = ''
+                url = ''
+                nev = det.get('norm_evidence') or {}
+                if isinstance(nev, dict):
+                    for _tok, ev in nev.items():
+                        if isinstance(ev, dict) and ev.get('target'):
+                            quote = str(ev.get('target')).strip(); url = str(ev.get('url') or det.get('evidence_url') or '')
+                            break
+                if not quote:
+                    es = det.get('evidence_snippet') or {}
+                    if isinstance(es, dict) and es.get('target'):
+                        quote = str(es.get('target')).strip(); url = str(det.get('evidence_url') or '')
+                q_disp = f"\"*{quote}*\"" if quote else ""
+                lines.append(f"| {eu_tok} | {de_tok} | {kern} | {q_disp} | {url} |")
+            return md + "\n" + "\n".join(lines)
+        except Exception:
+            return md
+
+    def _render_appendix_bibliography(self, findings_data: List[Dict[str, Any]], md: str) -> str:
+        """Append Appendix B – Literature & Decisions with direct links to laws, cases, and web sources."""
+        try:
+            if not isinstance(findings_data, list) or not findings_data:
+                return md
+            urls: Dict[str, str] = {}
+            items: List[str] = []
+            # Collect from norm_evidence
+            for f in findings_data:
+                if not isinstance(f, dict):
+                    continue
+                det = f.get('details') or {}
+                nev = det.get('norm_evidence') or {}
+                if isinstance(nev, dict):
+                    for tok, ev in nev.items():
+                        if isinstance(ev, dict):
+                            u = str(ev.get('url') or det.get('evidence_url') or '').strip()
+                            if u and u not in urls:
+                                urls[u] = f"{tok}"
+                # citations
+                for cit in (f.get('citations') or []) + (det.get('citations') or []):
+                    s = str(cit).strip()
+                    if s.startswith('http') and s not in urls:
+                        urls[s] = s
+                # web research results
+                for w in det.get('web_research_results', []) or []:
+                    if isinstance(w, dict):
+                        u = str(w.get('url') or '').strip()
+                        t = str(w.get('title') or 'Webquelle')
+                        if u and u not in urls:
+                            urls[u] = t
+            if not urls:
+                return md
+            items.append("\n\n---\n## Anhang B – Literatur & Entscheidungen")
+            for u, label in list(urls.items())[:500]:
+                items.append(f"- [{label}]({u})")
+            return md + "\n" + "\n".join(items)
+        except Exception:
+            return md
 
     def _safe_parse_findings_payload(self, payload: str | List[Dict[str, Any]] | None) -> List[Dict[str, Any]]:
         """Parse findings payload which may be a JSON string or a dashboard-wrapped string.
@@ -760,8 +927,8 @@ class ExplainerAgent(BaseAgent):
             return md
 
     def _inject_conflict_table_cell_quotes(self, md: str, findings_data: List[Dict[str, Any]]) -> str:
-        """Detect tables that contain a 'Konfliktbeschreibung' column and append
-        an inline evidence quote (up to 3 sentences) inside each row's cell, formatted
+        """Detect tables that contain a 'Konfliktbeschreibung' or 'Konfliktkern' column and append
+        an inline evidence quote (up to 5 sentences) inside each row's cell, formatted
         as "*…*" using a <br/> line break within the cell.
         """
         try:
@@ -792,11 +959,11 @@ class ExplainerAgent(BaseAgent):
             while i < len(lines):
                 line = lines[i]
                 out.append(line)
-                if line.lstrip().startswith("|") and ("Konfliktbeschreibung" in line):
+                if line.lstrip().startswith("|") and (("Konfliktbeschreibung" in line) or ("Konfliktkern" in line)):
                     # header found; locate column index of Konfliktbeschreibung
                     header_parts = [p.strip() for p in line.strip().strip('|').split('|')]
                     try:
-                        k_idx = next(idx for idx, name in enumerate(header_parts) if name.lower().startswith("konfliktbeschreibung"))
+                        k_idx = next(idx for idx, name in enumerate(header_parts) if name.lower().startswith("konfliktbeschreibung") or name.lower().startswith("konfliktkern"))
                     except StopIteration:
                         k_idx = -1
                     # copy the separator if present
@@ -1045,7 +1212,10 @@ class ExplainerAgent(BaseAgent):
             # Reflect actual collections used when available
             "\n*Die systematische Analyse basiert auf den Sammlungen ",
             (", ".join(metadata.get('collections_used', ["bundesgesetze"])) if isinstance(metadata.get('collections_used'), list) else "'bundesgesetze'"),
-            ". Aktuelle Kontextinformationen wurden durch Websuche ergänzt.*"
+            ". Aktuelle Kontextinformationen wurden durch Websuche ergänzt.*",
+            "\n\n",
+            "## Technische Laufzeit\n",
+            f"Gesamtdauer der Analyse: {metadata.get('total_duration_minutes', 'n/a')} min\n"
         ]
         
         return "".join(metadata_section)

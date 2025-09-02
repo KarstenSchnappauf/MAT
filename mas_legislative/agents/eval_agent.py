@@ -49,6 +49,13 @@ class EvalAgent(BaseAgent):
             report_path=report_path,
             gold_pdf_path=gold_pdf_path,
         )
+        try:
+            # Emit reasoning snapshot if provided by evaluator
+            reasoning = result.get("reasoning") or result.get("notes") or ""
+            if isinstance(reasoning, str) and reasoning.strip():
+                logger.log_agent_ai_message("EVAL", reasoning, kind="judge_reasoning", meta={"mode": "two_sets"})
+        except Exception:
+            pass
         # Attach minimal structured envelope
         # Compute bundle score over predictions only (content-only part uses preds vs gold)
         try:
@@ -94,6 +101,12 @@ class EvalAgent(BaseAgent):
             report_path=report_path,
             gold_pdf_path=gold_pdf_path,
         )
+        try:
+            reasoning = result.get("reasoning") or result.get("notes") or ""
+            if isinstance(reasoning, str) and reasoning.strip():
+                logger.log_agent_ai_message("EVAL", reasoning, kind="judge_reasoning", meta={"mode": "content_only"})
+        except Exception:
+            pass
         diag = result.get("diagnostics", {})
         try:
             from mas_legislative.tools.eval_lcgs import _compute_bundle_score

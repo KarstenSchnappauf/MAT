@@ -447,6 +447,10 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             "context": effective_context,
             "custom_prompt": scratchpad.custom_prompt
         })
+        try:
+            logger.log_agent_ai_message("ADVANCED_COLLISION_DETECTOR", raw, kind="assistant", meta={"stage": "initial_analysis"})
+        except Exception:
+            pass
 
         # 2. Parse initial response
         parsed_data = self._parse_collision_json(raw)
@@ -726,6 +730,10 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 "web_research": json.dumps(web_research, ensure_ascii=False, indent=2),
                 "qdrant_context": context[:1000]  # Limit context
             })
+            try:
+                logger.log_agent_ai_message("ADVANCED_COLLISION_DETECTOR", reasoning, kind="o3_reasoning", meta={"stage": "collision_reasoning"})
+            except Exception:
+                pass
 
             # 🆕 Log O3 reasoning traces
             self._log_o3_reasoning_trace("collision_reasoning", reasoning, {

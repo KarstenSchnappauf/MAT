@@ -105,6 +105,10 @@ class FundamentalRightsAgent(BaseAgent):
             "chunk": chunk,
             "context": (ctx or context or "")
         })
+        try:
+            logger.log_agent_ai_message("FUNDAMENTAL_RIGHTS_AGENT", raw, kind="assistant", meta={"stage": "initial_analysis"})
+        except Exception:
+            pass
 
         try:
             data = json.loads(self._clean_json(raw))

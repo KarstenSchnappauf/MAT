@@ -164,6 +164,18 @@ class AgentLogger:
             self._print_with_indent(f"{Colors.BRIGHT_BLACK}📋 Context:{Colors.RESET}", 1)
             formatted_context = self._format_data(context)
             self._print_with_indent(formatted_context, 2)
+
+    def log_agent_ai_message(self, agent_name: str, message: str, kind: str = "assistant", meta: Dict[str, Any] = None):
+        """Log an AI message emitted by an agent (e.g., LLM output)."""
+        header = self._format_agent_header(agent_name, f"AI Message ({kind})")
+        print(header)
+        preview = message if len(message) <= 1200 else (message[:1200] + "…")
+        self._print_with_indent(f"{Colors.BRIGHT_BLACK}💬 Content:{Colors.RESET}", 1)
+        self._print_with_indent(preview, 2)
+        if meta:
+            self._print_with_indent(f"{Colors.BRIGHT_BLACK}ℹ️  Meta:{Colors.RESET}", 1)
+            formatted_meta = self._format_data(meta)
+            self._print_with_indent(formatted_meta, 2)
     
     def log_agent_progress(self, agent_name: str, step: str, details: str = None):
         """Log agent progress step"""
@@ -254,6 +266,7 @@ class AgentLogger:
     def log_workflow_complete(self, total_findings: int, report_path: str):
         """Log workflow completion"""
         total_duration = time.time() - self.start_time
+        total_minutes = total_duration / 60.0
         
         print(f"\n{Colors.BRIGHT_GREEN}{'='*80}{Colors.RESET}")
         print(f"{Colors.BRIGHT_GREEN}{Colors.BOLD}✅ ANALYSIS COMPLETED SUCCESSFULLY{Colors.RESET}")
@@ -264,7 +277,9 @@ class AgentLogger:
         
         self._print_with_indent(f"{Colors.CYAN}📊 Total Findings:{Colors.RESET} {Colors.GREEN}{total_findings}{Colors.RESET}", 1)
         self._print_with_indent(f"{Colors.CYAN}📝 Report Saved:{Colors.RESET} {report_path}", 1)
-        self._print_with_indent(f"{Colors.CYAN}⏱️  Total Duration:{Colors.RESET} {Colors.GREEN}{total_duration:.2f}s{Colors.RESET}", 1)
+        self._print_with_indent(f"{Colors.CYAN}⏱️  Gesamtdauer:{Colors.RESET} {Colors.GREEN}{total_minutes:.2f} min{Colors.RESET}", 1)
+        # Emit a compact one-liner for machine-parsing
+        self._print_with_indent(f"DURATION_MINUTES={total_minutes:.3f}", 1)
         self._print_with_indent(f"{Colors.CYAN}🏁 Completed at:{Colors.RESET} {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", 1)
         
         print(f"{Colors.BRIGHT_GREEN}{'='*80}{Colors.RESET}\n")

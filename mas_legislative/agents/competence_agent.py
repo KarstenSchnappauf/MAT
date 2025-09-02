@@ -81,6 +81,10 @@ class CompetenceAgent(BaseAgent):
 
         chain = self.primary_prompt | self.llm | (lambda x: x.content)
         raw = chain.invoke({"chunk": chunk, "context": (ctx or context or "")})
+        try:
+            logger.log_agent_ai_message("COMPETENCE_AGENT", raw, kind="assistant", meta={"stage": "initial_analysis"})
+        except Exception:
+            pass
 
         try:
             data = json.loads(self._clean_json(raw))
@@ -265,6 +269,10 @@ class CompetenceAgent(BaseAgent):
                     HumanMessage(content=user),
                 ]
                 resp = self.llm.invoke(messages)
+                try:
+                    logger.log_agent_ai_message("COMPETENCE_AGENT", resp.content, kind="reflection_generate", meta={"loop": "generate"})
+                except Exception:
+                    pass
                 return state + [AIMessage(content=resp.content, name="generation")]
 
             def reflect_node(state):
@@ -280,6 +288,10 @@ class CompetenceAgent(BaseAgent):
                 )
                 crit_user = f"JSON_ANTWORT:\n{last}\n\nGib prägnante Kritik und Seed‑Queries."
                 resp = self.llm.invoke([SystemMessage(content=crit_system), HumanMessage(content=crit_user)])
+                try:
+                    logger.log_agent_ai_message("COMPETENCE_AGENT", resp.content, kind="reflection_critic", meta={"loop": "reflect"})
+                except Exception:
+                    pass
                 return state + [AIMessage(content=resp.content, name="reflection")]
 
             builder.add_node("generate", generate_node)

@@ -1056,6 +1056,11 @@ def build_faiss_graph():
                             rr.quality_tags.append(f"prompt_hash:{prompt_info.get('prompt_hash','')}")
                     except Exception:
                         pass
+                    # Record responsible agent in provenance for this record
+                    try:
+                        rr.record_provenance("finding", str(agent_key).upper())
+                    except Exception:
+                        pass
                     # Ensure audit carries parent_law + enriched metadata in retrieval
                     try:
                         for i, ritem in enumerate(rr.retrieval):
@@ -1427,10 +1432,17 @@ def build_faiss_graph():
                         return [s]
                 for tok in tokens[:6]:
                     anchor = str(tok)
-                    # choose first retrieval doc for anchor (heuristic)
                     if retrieval_map:
-                        doc_id = next(iter(retrieval_map.keys()))
-                        content = (retrieval_map.get(doc_id) or {}).get('content', '')
+                        # choose best‑matching retrieval doc by simple overlap (anchor in content; fallback: longest content)
+                        best_doc = None
+                        best_score = -1
+                        for rid, rpayload in retrieval_map.items():
+                            cont = str((rpayload or {}).get('content', '') or '')
+                            sc = 2 if anchor.lower() in cont.lower() else len(cont)
+                            if sc > best_score:
+                                best_score = sc; best_doc = rid
+                        doc_id = str(best_doc) if best_doc is not None else next(iter(retrieval_map.keys()))
+                        content = str((retrieval_map.get(doc_id) or {}).get('content', '') or '')
                         sents = _sent_split(content)
                         idx = 0
                         low = anchor.lower()
@@ -1439,10 +1451,10 @@ def build_faiss_graph():
                                 idx = i
                                 break
                         before = sents[idx-1] if idx-1 >= 0 else None
-                        target = sents[idx] if idx < len(sents) else None
+                        target = sents[idx] if idx < len(sents) else (sents[0] if sents else content[:400])
                         after = sents[idx+1] if idx+1 < len(sents) else None
                         paragraph_used = bool(before is None or after is None)
-                        if paragraph_used:
+                        if paragraph_used and content:
                             target = content.strip()[:1000]
                         ev = {
                             'before': before,
@@ -1452,6 +1464,17 @@ def build_faiss_graph():
                             'doc_id': doc_id,
                             'paragraph_used': paragraph_used
                         }
+                        # attach canonical url if available from retrieval payload
+                        try:
+                            parent = (retrieval_map.get(doc_id) or {}).get('parent_law') or {}
+                            meta = (retrieval_map.get(doc_id) or {}).get('metadata') or {}
+                            # derive citation token for resolver
+                            from mas_legislative.tools.link_resolver import resolve_links_for_citations
+                            links = resolve_links_for_citations([anchor])
+                            if isinstance(links, list) and links:
+                                ev['url'] = links[0].get('canonical_uri') or links[0].get('url')
+                        except Exception:
+                            pass
                         norm_evidence[anchor] = ev
                 if norm_evidence:
                     det_local = d.get('details') or {}
@@ -1529,6 +1552,47 @@ def build_faiss_graph():
             det['citation_chain'] = chain
             det['trace_id'] = _trace_id(issue_text, cites)
             d['details'] = det
+
+            # Ensure ≥3-sentence explanation via lightweight synthesis when missing
+            def _count_sents(_s: str) -> int:
+                try:
+                    import re as _re
+                    return len([x for x in _re.split(r"(?<=[\.!?])\s+", (_s or '').strip()) if x.strip()])
+                except Exception:
+                    return 0
+            exp_text = str(d.get('explanation') or det.get('detailed_analysis') or det.get('constitutional_analysis') or det.get('eu_law_analysis') or '').strip()
+            if _count_sents(exp_text) < 3:
+                try:
+                    ev_targets = []
+                    if isinstance(nev, dict):
+                        for _tok, _ev in list(nev.items())[:4]:
+                            if isinstance(_ev, dict) and _ev.get('target'):
+                                ev_targets.append(str(_ev['target']))
+                    # Synthesize concise legal reasoning (3–5 sentences) with planning model
+                    import openai as _openai
+                    from mas_legislative.config import OPENAI_API_KEY, PLANNER_MODEL
+                    _client = _openai.OpenAI(api_key=OPENAI_API_KEY)
+                    sys_p = (
+                        "Formuliere eine juristisch präzise, knappe Begründung (3–5 Sätze) des Konfliktkerns. "
+                        "Nutze die gegebenen Normhinweise/Evidenzen als Anstoß; keine neuen Normen erfinden; keine URLs."
+                    )
+                    usr_p = f"Konflikt (Issue):\n{issue_text}\n\nEvidenz (Ausschnitte):\n" + "\n".join([f"- {t}" for t in ev_targets])
+                    resp = _client.chat.completions.create(
+                        model=PLANNER_MODEL,
+                        messages=[
+                            {"role": "system", "content": sys_p},
+                            {"role": "user", "content": usr_p},
+                        ],
+                        temperature=0.0,
+                        max_tokens=220,
+                    )
+                    gen = (resp.choices[0].message.content or '').strip()
+                    if _count_sents(gen) >= 3:
+                        d['explanation'] = gen
+                        det['detailed_analysis'] = gen
+                        d['details'] = det
+                except Exception:
+                    pass
             enriched2.append(d)
 
         validated_findings = enriched2
@@ -2371,6 +2435,10 @@ def build_faiss_graph():
                     }
                 }
                 rr = _RR.from_agent("REPORTER", snapshot, query=(state.get("custom_prompt", "") or (state.get("pdf_path", "") or "report")), meta=meta)
+                try:
+                    rr.record_provenance("report", "REPORTER")
+                except Exception:
+                    pass
                 rr.audit_log_level = get_audit_log_level()
                 append_record(rr)
             except Exception as _audit_err:

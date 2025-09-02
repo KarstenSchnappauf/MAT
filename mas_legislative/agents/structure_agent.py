@@ -312,6 +312,10 @@ class AdvancedStructureAgent(BaseAgent):
             "metadata_context": metadata_context,
             "custom_prompt": scratchpad.custom_prompt
         })
+        try:
+            logger.log_agent_ai_message("STRUCTURE_AGENT", raw, kind="assistant", meta={"stage": "initial_analysis"})
+        except Exception:
+            pass
         
         return self._parse_structure_response(raw, "standard")
     

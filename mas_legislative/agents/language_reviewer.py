@@ -355,6 +355,10 @@ class AdvancedLanguageReviewer(BaseAgent):
             "terminology_context": terminology_context,
             "custom_prompt": scratchpad.custom_prompt
         })
+        try:
+            logger.log_agent_ai_message("LANGUAGE_REVIEWER", raw, kind="assistant", meta={"stage": "initial_analysis"})
+        except Exception:
+            pass
         
         return self._parse_language_response(raw, "standard")
     
