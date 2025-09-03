@@ -39,16 +39,26 @@ class ConstitutionEUVerifier(BaseAgent):
             self.system_prompt = self.system_prompt.replace("{", "{{").replace("}", "}}")
         except Exception:
             pass
-        self.model_name = AGENT_MODEL
-        if str(self.model_name).lower().startswith("o"):
-            self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
-        else:
-            self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
+        self.model_name = get_agent_model("CONSTITUTION_EU_VERIFIER") if 'get_agent_model' in globals() else AGENT_MODEL
+        _effort = get_agent_effort("CONSTITUTION_EU_VERIFIER") if 'get_agent_effort' in globals() else REASONING_EFFORT
+        try:
+            if str(self.model_name).lower().startswith(("o", "gpt-5")):
+                self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+            else:
+                self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
+        except Exception:
+            if str(self.model_name).lower().startswith(("o", "gpt-5")):
+                self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+            else:
+                self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
         # O3 model for enforced reasoning pass (no temperature for O-models)
         try:
-            self.o3_model = ChatOpenAI(model=AGENT_MODEL, temperature=1)
+            self.o3_model = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
         except Exception:
-            self.o3_model = None
+            try:
+                self.o3_model = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+            except Exception:
+                self.o3_model = None
         self.primary_prompt = ChatPromptTemplate.from_messages([
             ("system", self.system_prompt),
             ("user", (

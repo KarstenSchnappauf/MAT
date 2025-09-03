@@ -37,12 +37,20 @@ class CollisionDashboard:
         from langchain_openai import ChatOpenAI
         from mas_legislative.config import OPENAI_API_KEY, AGENT_MODEL, O3_REASONING_TEMPERATURE
         
-        # 🆕 O3 Model for enhanced dashboard recommendations
-        self.o3_model = ChatOpenAI(
-            model=AGENT_MODEL,
-            temperature=O3_REASONING_TEMPERATURE,
-            openai_api_key=OPENAI_API_KEY
-        )
+        # 🆕 O3 Model for enhanced dashboard recommendations (fallback-safe)
+        try:
+            self.o3_model = ChatOpenAI(
+                model=AGENT_MODEL,
+                temperature=O3_REASONING_TEMPERATURE,
+                openai_api_key=OPENAI_API_KEY
+            )
+        except Exception:
+            # Fallback to a conservative default if configured model is unavailable
+            self.o3_model = ChatOpenAI(
+                model="gpt-4o-mini",
+                temperature=O3_REASONING_TEMPERATURE,
+                openai_api_key=OPENAI_API_KEY
+            )
         
         self.dashboard_data = {
             "session_id": datetime.now().strftime("%Y%m%d_%H%M%S"),

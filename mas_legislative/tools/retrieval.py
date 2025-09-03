@@ -84,16 +84,24 @@ def _generate_hyde_passage(query: str, law_hint: str = "") -> str:
         if law_hint:
             user_prompt = f"{query}\n\nGesetzeshinweis: {law_hint}"
         from openai import APIConnectionError
-        # Use chat.completions for small model
-        resp = client_openai.chat.completions.create(
-            model=HYDE_MODEL,
-            messages=[
+        # Use chat.completions for small model; o3-* expects max_completion_tokens instead of max_tokens
+        kwargs = {
+            "model": HYDE_MODEL,
+            "messages": [
                 {"role": "system", "content": sys_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            temperature=0.0,
-            max_tokens=max(16, min(HYDE_MAX_TOKENS, 160)),
-        )
+            "temperature": 1.0,
+        }
+        try:
+            # Prefer new param for o3 family
+            kwargs["max_completion_tokens"] = max(16, min(HYDE_MAX_TOKENS, 160))
+            resp = client_openai.chat.completions.create(**kwargs)
+        except Exception:
+            # Fallback for non-o3 models
+            kwargs.pop("max_completion_tokens", None)
+            kwargs["max_tokens"] = max(16, min(HYDE_MAX_TOKENS, 160))
+            resp = client_openai.chat.completions.create(**kwargs)
         text = (resp.choices[0].message.content or "").strip()
         # Trim overly long text and sanitize
         text = re.sub(r"\s+", " ", text)[:HYDE_MAX_TOKENS]
@@ -386,6 +394,14 @@ def _apply_reranker(query: str, results: List[Dict], top_k: int = 20) -> List[Di
         logger.error(f"Reranking failed: {str(e)}, returning original results")
         return results[:top_k]
 
+def _current_agent_tag() -> str:
+    try:
+        import os
+        a = os.getenv("CURRENT_AGENT", "")
+        return str(a).upper() if a else ""
+    except Exception:
+        return ""
+
 def embed_text(text:str) -> List[float]:
     resp = client_openai.embeddings.create(model=EMBEDDING_MODEL, input=text)
     result = resp.data[0].embedding
@@ -394,6 +410,7 @@ def embed_text(text:str) -> List[float]:
     logger.log_agent_reasoning("RETRIEVAL", 
         f"Embedding generation for text: '{text[:50]}...'",
         {
+            "agent": _current_agent_tag(),
             "text_length": len(text),
             "embedding_size": len(result),
             "embedding_sample": result[:5] if result else [],

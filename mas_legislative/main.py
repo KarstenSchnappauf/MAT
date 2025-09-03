@@ -48,6 +48,7 @@ def main():
     parser.add_argument("--pdf", action="store_true", help="Also export a nicely formatted PDF next to the Markdown report")
     parser.add_argument("--audit", choices=["none", "light", "full"], default=os.getenv("MAS_AUDIT_LOG_LEVEL", "light"), help="Audit log level for JSONL run logs (overrides MAS_AUDIT_LOG_LEVEL)")
     parser.add_argument("--mode", choices=["standard", "detailed"], default=os.getenv("MAS_RETRIEVAL_MODE", "standard"), help="Retrieval/Research mode: standard (faster) or detailed (max quality)")
+    parser.add_argument("--agents", choices=["auto", "all"], default=os.getenv("MAS_AGENTS", "auto"), help="Agent scheduling: auto (planner decides) or all (force full sequence)")
     # Evaluation flags
     parser.add_argument("--eval", action="store_true", help="Run evaluation after analysis (RAGAS by default; LCGS if RAGAS=0)")
 
@@ -88,6 +89,9 @@ def main():
         # Expose retrieval mode centrally for all components
         if args.mode:
             os.environ["MAS_RETRIEVAL_MODE"] = args.mode
+        # Expose agent scheduling mode for graph
+        if args.agents:
+            os.environ["MAS_AGENTS"] = args.agents
         # Ensure strict evidence gate is active before workflow when running evaluation
         if args.eval:
             os.environ["EVAL_STRICT"] = "1"

@@ -58,34 +58,79 @@ class AgentLogger:
         
         # Agent-specific emojis and colors
         self.agent_config = {
+            # Canonical keys (normalized, see _resolve_agent_style)
             "PLANNER": {"emoji": "🧠", "color": Colors.BRIGHT_BLUE},
             "RETRIEVAL": {"emoji": "🔍", "color": Colors.BRIGHT_CYAN},
-            "CONSTITUTION_VERIFIER": {"emoji": "⚖️", "color": Colors.BRIGHT_YELLOW},
+            "CONSTITUTIONEUVERIFIER": {"emoji": "⚖️", "color": Colors.BRIGHT_YELLOW},
+            "CONSTITUTION_EU_VERIFIER": {"emoji": "⚖️", "color": Colors.BRIGHT_YELLOW},
+            "ADVANCEDCOLLISIONDETECTOR": {"emoji": "⚡", "color": Colors.BRIGHT_RED},
             "COLLISION_DETECTOR": {"emoji": "⚡", "color": Colors.BRIGHT_RED},
+            "ADVANCEDDELEGATIONCHECKER": {"emoji": "📋", "color": Colors.BRIGHT_MAGENTA},
             "DELEGATION_CHECKER": {"emoji": "📋", "color": Colors.BRIGHT_MAGENTA},
-            "TEMPORAL_AGENT": {"emoji": "⏰", "color": Colors.BRIGHT_GREEN},
-            "STRUCTURE_AGENT": {"emoji": "🏗️", "color": Colors.CYAN},
-            "LANGUAGE_REVIEWER": {"emoji": "📝", "color": Colors.MAGENTA},
+            "ADVANCEDTEMPORALLOGICAGENT": {"emoji": "⏰", "color": Colors.BRIGHT_GREEN},
+            "ADVANCED_TEMPORAL_AGENT": {"emoji": "⏰", "color": Colors.BRIGHT_GREEN},
+            "ADVANCEDSTRUCTUREAGENT": {"emoji": "🏗️", "color": Colors.CYAN},
+            "ADVANCED_STRUCTURE_AGENT": {"emoji": "🏗️", "color": Colors.CYAN},
+            "ADVANCEDLANGUAGEREVIEWER": {"emoji": "📝", "color": Colors.MAGENTA},
+            "ADVANCED_LANGUAGE_REVIEWER": {"emoji": "📝", "color": Colors.MAGENTA},
+            "FUNDAMENTALRIGHTSAGENT": {"emoji": "🛡️", "color": Colors.BRIGHT_BLUE},
+            "FUNDAMENTAL_RIGHTS_AGENT": {"emoji": "🛡️", "color": Colors.BRIGHT_BLUE},
+            "COMPETENCEAGENT": {"emoji": "🎯", "color": Colors.BRIGHT_WHITE},
+            "COMPETENCE_AGENT": {"emoji": "🎯", "color": Colors.BRIGHT_WHITE},
             "EXPLAINER": {"emoji": "📄", "color": Colors.BRIGHT_WHITE},
             "EVAL": {"emoji": "🧪", "color": Colors.BRIGHT_CYAN},
             "WORKFLOW": {"emoji": "🔄", "color": Colors.GREEN},
             "SYSTEM": {"emoji": "⚙️", "color": Colors.YELLOW}
         }
+        # Deterministic palette for unknown agents
+        self._palette = [
+            Colors.BRIGHT_RED,
+            Colors.BRIGHT_GREEN,
+            Colors.BRIGHT_YELLOW,
+            Colors.BRIGHT_BLUE,
+            Colors.BRIGHT_MAGENTA,
+            Colors.BRIGHT_CYAN,
+            Colors.BRIGHT_WHITE,
+        ]
     
     def _get_timestamp(self) -> str:
-        """Get formatted timestamp"""
-        return datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        """Get formatted timestamp with date"""
+        return datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
     
     def _get_elapsed_time(self) -> str:
         """Get elapsed time since start"""
         elapsed = time.time() - self.start_time
         return f"{elapsed:.2f}s"
     
+    def _normalize_key(self, name: str) -> str:
+        try:
+            return "".join(ch for ch in name.upper() if ch.isalnum() or ch in {"_"})
+        except Exception:
+            return str(name).upper()
+
+    def _resolve_agent_style(self, agent_name: str) -> Dict[str, str]:
+        key = self._normalize_key(agent_name)
+        # Direct match
+        if key in self.agent_config:
+            return self.agent_config[key]
+        # Fuzzy: remove underscores and retry
+        key2 = key.replace("_", "")
+        for k, v in self.agent_config.items():
+            kk = self._normalize_key(k).replace("_", "")
+            if kk == key2:
+                return v
+        # Deterministic color assignment
+        try:
+            idx = abs(hash(key2)) % len(self._palette)
+            return {"emoji": "🤖", "color": self._palette[idx]}
+        except Exception:
+            return {"emoji": "🤖", "color": Colors.WHITE}
+
     def _format_agent_header(self, agent_name: str, action: str) -> str:
         """Format agent header with emoji and colors"""
-        config = self.agent_config.get(agent_name, {"emoji": "🤖", "color": Colors.WHITE})
-        emoji = config["emoji"]
-        color = config["color"]
+        style = self._resolve_agent_style(agent_name)
+        emoji = style.get("emoji", "🤖")
+        color = style.get("color", Colors.WHITE)
         
         timestamp = self._get_timestamp()
         elapsed = self._get_elapsed_time()

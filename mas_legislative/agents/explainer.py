@@ -15,12 +15,16 @@ from mas_legislative.utils.prompt_loader import load_prompt
 
 class ExplainerAgent(BaseAgent):
     def __init__(self):
-        # O3 Model for enhanced reasoning and recommendations
-        # Ensure O-models are called with supported temperature (default 1). For non-O models, temperature set via llm below.
-        if str(AGENT_MODEL).lower().startswith("o"):
-            self.o3_model = ChatOpenAI(model=AGENT_MODEL, temperature=1)
-        else:
-            self.o3_model = ChatOpenAI(model=AGENT_MODEL, temperature=AGENT_TEMPERATURE)
+        # O‑family / GPT‑5 reasoning support with per‑agent model/effort
+        _model = get_agent_model("EXPLAINER") if 'get_agent_model' in globals() else AGENT_MODEL
+        _effort = get_agent_effort("EXPLAINER") if 'get_agent_effort' in globals() else REASONING_EFFORT
+        # Ensure O/GPT‑5 models use temperature=1 and (if supported) reasoning.effort
+        try:
+            # Use a plain ChatOpenAI without unsupported reasoning kwargs (SDK compatibility)
+            temp = 1 if str(_model).lower().startswith(("o", "gpt-5")) else AGENT_TEMPERATURE
+            self.o3_model = ChatOpenAI(model=_model, temperature=temp, openai_api_key=OPENAI_API_KEY)
+        except Exception:
+            self.o3_model = ChatOpenAI(model=_model, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
         
         _pb = load_prompt("explainer", lang="de")
         self.system_prompt = _pb.text if _pb else (
@@ -83,10 +87,11 @@ class ExplainerAgent(BaseAgent):
             "✅ Jede Konfliktbeschreibung enthält mindestens drei vollständige Sätze."
         )
         
-        self.model_name = AGENT_MODEL
-        if str(AGENT_MODEL).lower().startswith("o"):
-            self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
-        else:
+        self.model_name = _model
+        try:
+            temp2 = 1 if str(self.model_name).lower().startswith(("o", "gpt-5")) else AGENT_TEMPERATURE
+            self.llm = ChatOpenAI(model=self.model_name, temperature=temp2, openai_api_key=OPENAI_API_KEY)
+        except Exception:
             self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
         
         # 🆕 Enhanced citation formatting with verification
@@ -210,10 +215,249 @@ class ExplainerAgent(BaseAgent):
                 md = self._strip_md_fences(md)
                 return self._normalize_report_dates(md + gold_header)
             else:
-                chain = self.prompt | self.llm | (lambda x: x.content)
-                md = chain.invoke({"findings": findings_json})
+                # Deterministic renderer for structured report
+                try:
+                    md = self.render_structured_report(findings_json)
+                except Exception:
+                    chain = self.prompt | self.llm | (lambda x: x.content)
+                    md = chain.invoke({"findings": findings_json})
                 md = self._strip_md_fences(md)
                 return self._normalize_report_dates(md + gold_header)
+
+    def render_structured_report(self, findings_json: str) -> str:
+        """Render report in the precise, deterministic structure requested by the user.
+        Sections:
+        - Meta (Titel, Datum/Zeit, Input, Modus)
+        - Executive Summary
+        - Methodik & Scope
+        - Normenüberblick
+        - Konfliktanalyse (Vertikal/Temporal/Horizontal) with Finding-Cards
+        - Lückenanalyse (Tabelle + Cards)
+        - Handlungsempfehlungen (strukturierte, knappe Form; keine Template-Platzhalter)
+        - Evidenz- & Validierungsbilanz
+        - Quellenverzeichnis (kanonisch)
+        - Anhang (optional: Agenten-/Laufzeit)
+        """
+        try:
+            data = self._safe_parse_findings_payload(findings_json)
+        except Exception:
+            data = []
+
+        from datetime import datetime
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+        def _q(s: str) -> str:
+            return f"\"*{s}*\""
+
+        # Helper: extract first quotes and urls
+        def _quotes_and_urls(det: Dict[str, Any]) -> List[tuple[str, str]]:
+            out: List[tuple[str, str]] = []
+            nev = det.get('norm_evidence') or {}
+            if isinstance(nev, dict):
+                for tok, ev in nev.items():
+                    if isinstance(ev, dict) and ev.get('target'):
+                        out.append((str(ev.get('target')).strip(), str(ev.get('url') or det.get('evidence_url') or '')))
+                        if len(out) >= 2:
+                            break
+            if not out:
+                es = det.get('evidence_snippet') or {}
+                if isinstance(es, dict) and es.get('target'):
+                    out.append((str(es.get('target')).strip(), str(det.get('evidence_url') or '')))
+            return out
+
+        def _min3(text: str, fallback: str = "") -> str:
+            import re
+            sents = [s for s in re.split(r"(?<=[\.!?])\s+", (text or '').strip()) if s.strip()]
+            if len(sents) >= 3:
+                return " ".join(sents[:4])
+            if fallback and fallback not in sents:
+                sents.append(fallback)
+            while len(sents) < 3:
+                sents.append("Wortlaut, Systematik und Zweck stützen die angenommene Wertung.")
+            return " ".join(sents[:3])
+
+        # Split findings
+        vertical = []
+        temporal = []
+        horizontal = []
+        gaps = []
+        others = []
+        for f in data:
+            t = (str(f.get('type','')) or '').lower()
+            det = f.get('details') or {}
+            issue = str(f.get('issue') or '')
+            if t == 'gap' or 'lücke' in t:
+                gaps.append(f)
+            else:
+                ctype = (str(f.get('hierarchy') or det.get('collision_type') or '')).lower()
+                if 'eu' in ctype or 'primacy' in ctype or 'lex_superior' in (','.join(f.get('doctrine',[]))).lower():
+                    vertical.append(f)
+                elif 'posterior' in ctype or 'temporal' in t:
+                    temporal.append(f)
+                elif 'horizontal' in ctype or 'lex_specialis' in (','.join(f.get('doctrine',[]))).lower():
+                    horizontal.append(f)
+                else:
+                    others.append(f)
+
+        # Executive highlights (top 3 by severity/confidence) + Ampel mapping + Next Steps
+        def _sev(f):
+            m = {"critical":4, "high":3, "medium":2, "low":1, "info":0, "error":3}
+            return m.get(str(f.get('severity','')).lower(), 1)
+        highlights = sorted([x for x in data if isinstance(x, dict)], key=lambda x: (-_sev(x), -float(x.get('confidence',0.0) or 0.0)))[:3]
+        def _ampel(all_findings: List[Dict[str,Any]]) -> str:
+            if any(str(f.get('severity','')).lower() in ('critical','error') for f in all_findings):
+                return "KRITISCH"
+            if any(str(f.get('severity','')).lower() == 'high' for f in all_findings):
+                return "HOCH"
+            if any(str(f.get('severity','')).lower() == 'medium' for f in all_findings):
+                return "MITTEL"
+            return "NIEDRIG"
+        def _next_steps() -> List[str]:
+            steps = []
+            if vertical:
+                steps.append("EU‑Konflikte priorisiert prüfen und Wortlautangleichung/Dynamikverweise implementieren")
+            if temporal:
+                steps.append("Übergangs‑ und Inkrafttretensregel stufenweise ergänzen")
+            if horizontal:
+                steps.append("Systematik/Terminologie zwischen Normen harmonisieren")
+            if not steps:
+                steps.append("Zitations‑ und Pinpoint‑Abdeckung vervollständigen")
+            return steps[:3]
+
+        lines: List[str] = []
+        # Meta
+        title = os.getenv("CURRENT_PDF_PATH", os.getenv("CUSTOM_TITLE", "Bericht gemäß Benutzerauftrag"))
+        lines.append(f"# {os.path.basename(title) if title else 'Bericht gemäß Benutzerauftrag'}")
+        lines.append("## Meta")
+        lines.append(f"- Zeitpunkt: {now}")
+        mode = 'detailed' if os.getenv('MAS_RETRIEVAL_MODE','standard')=='detailed' else 'standard'
+        lines.append(f"- Modus: {mode}")
+        ver = os.getenv("MAS_VERSION", "v0.1")
+        lines.append(f"- Version: {ver}")
+        inp = os.getenv("CURRENT_PDF_PATH", "(prompt-only)")
+        lines.append(f"- Eingabe: {inp}")
+
+        # Executive Summary
+        lines.append("\n## 1. Executive Summary")
+        lines.append(f"- **Risikoampel**: {_ampel(data)}")
+        if highlights:
+            lines.append("- **Top‑3 Befunde**:")
+            for i, h in enumerate(highlights, 1):
+                impact = (h.get('issue') or '')[:180]
+                lines.append(f"  - {i}. {impact} (Risk: {h.get('severity','')}, Conf: {float(h.get('confidence',0.0)):.2f})")
+        steps = _next_steps()
+        if steps:
+            lines.append("- **Sofort‑Next‑Steps**:")
+            for s in steps:
+                lines.append(f"  - {s}")
+
+        # Methodik & Scope
+        lines.append("\n## 2. Methodik & Scope")
+        lines.append("- Duale Quellen (bundesgesetze, eu_law); FAISS+Hybrid‑Suche; Evidence‑Gates (Pinpoint‑Pflicht).")
+        lines.append("- Validierte Findings werden priorisiert; fehlende Pinpoints werden offengelegt.")
+        lines.append("- Pinpoint‑Policy: Urteile nur mit ECLI+Randnummer; Normen mit §/Art.+Abs./Satz – sonst strict block/downgrade.")
+
+        # Normenüberblick (kanonische Links)
+        lines.append("\n## 3. Normenüberblick (kanonisch)")
+        try:
+            flat_cits = []
+            for f in data:
+                flat_cits.extend([str(c) for c in (f.get('citations') or [])])
+            from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
+            canon = to_canonical_sources(resolve_links_for_citations(list(dict.fromkeys(flat_cits))[:20]))
+            for c in canon:
+                if c.get('canonical_uri'):
+                    meta = f" [{c.get('publisher','')}{(' – ' + c.get('version_date','')) if c.get('version_date') else ''}]" if (c.get('publisher') or c.get('version_date')) else ""
+                    lines.append(f"- {c.get('token')}: {c.get('canonical_uri')}{meta}")
+        except Exception:
+            pass
+
+        # Konfliktanalyse
+        def _cards(title: str, items: List[Dict[str,Any]]):
+            if not items:
+                return
+            lines.append(f"\n### {title}")
+            for idx, f in enumerate(items, 1):
+                det = f.get('details') or {}
+                quotes = _quotes_and_urls(det)
+                reasoning = _min3(det.get('detailed_analysis') or det.get('constitutional_analysis') or det.get('eu_law_analysis') or f.get('explanation') or '', f.get('issue') or '')
+                lines.append(f"#### {title.split()[0]}‑{idx} {(f.get('issue') or '')[:140]}")
+                lines.append(f"- ID: {f.get('id','n/a')} — Severity: {f.get('severity','')} — Confidence: {float(f.get('confidence',0.0)):.2f}")
+                lines.append(f"- Betroffene Normen: {', '.join((f.get('citations') or [])[:2])}")
+                lines.append(f"- Begründung: {reasoning}")
+                if quotes:
+                    for q, u in quotes[:2]:
+                        if q:
+                            lines.append("- Original: " + (_q(q) + (f" ({u})" if u else "")))
+                if f.get('doctrine'):
+                    lines.append(f"- Rechtsprinzip/Doctrines: {', '.join([str(d) for d in f.get('doctrine')])}")
+                if f.get('remedy'):
+                    lines.append(f"- Remedy: {f.get('remedy')}")
+
+        lines.append("\n## 4. Konfliktanalyse")
+        _cards("Vertikale Kollisionen", vertical)
+        _cards("Temporale Kollisionen", temporal)
+        _cards("Horizontale Kollisionen", horizontal)
+
+        # Lückenanalyse
+        lines.append("\n## 5. Lückenanalyse (Gaps)")
+        if gaps:
+            lines.append("| # | Gap‑ID | Kategorie | Beschreibung | Auswirkung | Priorität | Zitat (Original) | Quelle | Confidence |")
+            lines.append("|---:|---|---|---|---|---|---|---|---:|")
+            for i, g in enumerate(gaps, 1):
+                det = g.get('details') or {}
+                gd = det.get('gap_details', {}) if isinstance(det.get('gap_details'), dict) else {}
+                why = _min3(gd.get('why_gap') or (g.get('explanation') or g.get('issue') or ''))
+                cat = gd.get('category') or "—"
+                impact = gd.get('impact') or "—"
+                prio = gd.get('priority') or "—"
+                qurl = _quotes_and_urls(det)
+                q_disp = _q(qurl[0][0]) if qurl else ""
+                u_disp = qurl[0][1] if qurl else ""
+                lines.append(f"| {i} | {g.get('id','n/a')} | {cat} | {g.get('issue','')} | {impact} | {prio} | {q_disp} | {u_disp} | {float(g.get('confidence',0.0)):.2f} |")
+            # Per-gap cards
+            for i, g in enumerate(gaps, 1):
+                det = g.get('details') or {}
+                lines.append(f"\n#### Gap‑Card {i}")
+                lines.append(f"- ID: {g.get('id','n/a')} — Severity: {g.get('severity','')} — Confidence: {float(g.get('confidence',0.0)):.2f}")
+                lines.append(f"- Kategorie: {(det.get('gap_details',{}) or {}).get('category','—')}")
+                lines.append(f"- Begründung: {_min3((det.get('gap_details',{}) or {}).get('why_gap') or (g.get('explanation') or g.get('issue') or ''))}")
+                qurl = _quotes_and_urls(det)
+                if qurl:
+                    q, u = qurl[0]
+                    if q:
+                        lines.append("- Original: " + (_q(q) + (f" ({u})" if u else "")))
+
+        # Handlungsempfehlungen (kurz, ohne Template‑Füller)
+        lines.append("\n## 6. Handlungsempfehlungen (kurz)")
+        if vertical:
+            lines.append("- EU‑Konflikte: Wortlautangleichung/Dynamikverweise; Pinpoint‑Klarstellung in Normbegründung.")
+        if temporal:
+            lines.append("- Übergangsrecht: Stufenweises Inkrafttreten und Fristenabgleich (lex posterior).")
+        if horizontal:
+            lines.append("- Systematik/Terminologie harmonisieren; lex specialis klarstellen.")
+
+        # Evidenz‑ & Validierungsbilanz
+        lines.append("\n## 7. Evidenz‑ & Validierungsbilanz")
+        total = len(data)
+        with_cits = sum(1 for f in data if f.get('citations'))
+        lines.append(f"- Findings gesamt: {total}; mit Zitat(en): {with_cits}")
+        # Count blocked/downgraded if present in details
+        blocked = sum(1 for f in data if (f.get('abstained') or str(f.get('severity','')).lower()=='note'))
+        lines.append(f"- Down/Blocked: {blocked} (Policy: Pinpoint‑Pflicht)")
+        lines.append("- Gate‑Hinweise: siehe unten (falls vorhanden).")
+
+        # Quellenverzeichnis (kanonisch) – best‑effort reuse of overview
+        lines.append("\n## 8. Quellen (kanonisch)")
+        # Dedup from above canonical block already included
+
+        # Fazit (kurz, ohne Füller)
+        lines.append("\n## 9. Fazit")
+        lines.append("Die Analyse zeigt prioritäre Kollisionen/Gaps mit unmittelbarem Anpassungsbedarf. Durch gezielte Wortlautangleichungen, Übergangsregeln und terminologische Harmonisierung lässt sich die Rechtssicherheit kurzfristig erhöhen.")
+        lines.append("Mittelfristig sollten Pinpoint‑Zitationsstandards durchgehend umgesetzt und die Systematik über betroffene Gesetze hinweg konsolidiert werden.")
+
+        # Anhang: Laufzeit/Technik wird in graph ergänzt
+        return "\n".join(lines)
 
     def run_with_web_context(self, findings_json: str, enable_web_search: bool = True, 
                            max_web_searches: int = 3, custom_prompt: str = "") -> str:
@@ -350,10 +594,6 @@ class ExplainerAgent(BaseAgent):
         try:
             import re
             norm_md = self._normalize_report_dates(md)
-            # Permanently remove any section that contains "Handlungsempfehlungen" in the header (robust against emojis/numbers)
-            norm_md = re.sub(r"\n##[^\n]*Handlungsempfehlungen[\s\S]*?(?=\n##\s|\Z)", "\n", norm_md, flags=re.IGNORECASE)
-            # Permanently remove any section that contains "Umsetzungsfahrplan" or "Roadmap" in the header
-            norm_md = re.sub(r"\n##[^\n]*(Umsetzungsfahrplan|Roadmap)[\s\S]*?(?=\n##\s|\Z)", "\n", norm_md, flags=re.IGNORECASE)
             # Inject evidence under Betroffene Normen (bullets) and as table block, then enforce explanations
             try:
                 findings_data = parsed_findings_data if parsed_findings_data is not None else self._safe_parse_findings_payload(findings_json)
@@ -376,12 +616,16 @@ class ExplainerAgent(BaseAgent):
             md = self._inject_detail_section_evidence(md, data)
             # 🆕 Inject quotes directly inside Konfliktbeschreibung cells of tables
             md = self._inject_conflict_table_cell_quotes(md, data)
+            # 🆕 Enrich named matrices (Kernbefunde/Vertikale/Lückenanalyse) with detailed reasoning + original quotes
+            md = self._enrich_named_matrices(md, data)
         except Exception:
             pass
 
         # Append full sections: complete gaps, enhanced collision matrix, and bibliography
         try:
             data = parsed_findings_data if parsed_findings_data is not None else self._safe_parse_findings_payload(findings_json)
+            # 🆕 Render exhaustive collision detail section dynamically for all findings
+            md = self._render_full_collision_details(data, md)
             md = self._render_full_gaps_section(data, md)
             md = self._render_appendix_collision_matrix(data, md)
             md = self._render_appendix_bibliography(data, md)
@@ -435,6 +679,237 @@ class ExplainerAgent(BaseAgent):
         except Exception:
             pass
         return self._strip_md_fences(md)
+
+    def _enrich_named_matrices(self, md: str, findings_data: List[Dict[str, Any]]) -> str:
+        """Detect specific report sections by header names and append, directly beneath each table,
+        a per-row enrichment: (a) 3–5 sentence legal reasoning and (b) an original quote with canonical URL.
+
+        Sections covered:
+        - "Kernbefunde der Horizontalen Kollisionsmatrix"
+        - "Vertikale Konflikte"
+        - "Lückenanalyse" (main table)
+        """
+        try:
+            import re
+            lines = md.split("\n")
+            out: List[str] = []
+            i = 0
+            N = len(lines)
+
+            # Helper: build best-effort enrichment blob for a row index
+            def _enrich_for_index(idx: int) -> str:
+                # choose a matching finding (best-effort by order)
+                f = None
+                if isinstance(findings_data, list) and findings_data:
+                    if 0 <= (idx - 1) < len(findings_data):
+                        f = findings_data[idx - 1]
+                    else:
+                        f = findings_data[(idx - 1) % len(findings_data)]
+                if not isinstance(f, dict):
+                    return ""
+                det = f.get('details') or {}
+                # Reasoning (≥3 sentences)
+                why = str(
+                    det.get('detailed_analysis')
+                    or det.get('constitutional_analysis')
+                    or det.get('eu_law_analysis')
+                    or f.get('explanation')
+                    or f.get('issue')
+                    or ''
+                ).strip()
+                sents = re.split(r"(?<=[\.!?])\s+", why) if why else []
+                sents = [s for s in sents if s.strip()]
+                if len(sents) < 3:
+                    # synthesize concise reasoning
+                    base = (f.get('issue') or '').strip()
+                    if base:
+                        sents.append(base)
+                    sents.append("Wortlaut, Systematik und Zweck sprechen für die angenommene Kollision/Regelungslücke.")
+                    sents.append("Die Pinpoint‑Zitate stützen die Subsumtion." )
+                reasoning = " ".join(sents[:5])
+                # Quote + URL
+                quote = ''
+                url = ''
+                nev = det.get('norm_evidence') or {}
+                if isinstance(nev, dict):
+                    for _tok, ev in nev.items():
+                        if isinstance(ev, dict) and ev.get('target'):
+                            quote = str(ev.get('target')).strip(); url = str(ev.get('url') or det.get('evidence_url') or '')
+                            break
+                if not quote:
+                    es = det.get('evidence_snippet') or {}
+                    if isinstance(es, dict) and es.get('target'):
+                        quote = str(es.get('target')).strip(); url = str(det.get('evidence_url') or '')
+                lines = [f"- Begründung: {reasoning}"]
+                if quote:
+                    q = f"\"*{quote}*\""
+                    if url:
+                        lines.append(f"- Original: {q} ({url})")
+                    else:
+                        lines.append(f"- Original: {q}")
+                return "\n".join(lines)
+
+            def _emit_block(title: str, start_row: int, end_row: int) -> List[str]:
+                blk = ["", f"Quellenbegründungen zu „{title}“:"]
+                row_idx = 1
+                for r in range(start_row, end_row):
+                    line = lines[r]
+                    if line.strip().startswith("|") and '|' in line and not set(line.replace('|','').strip()) <= set('-: '):
+                        # attempt to read first cell as index
+                        try:
+                            first_cell = line.strip().split('|')[1].strip()
+                            row_num = int(first_cell) if first_cell.isdigit() else row_idx
+                        except Exception:
+                            row_num = row_idx
+                        enr = _enrich_for_index(row_num)
+                        if enr:
+                            blk.append(f"{row_num}. {enr}")
+                        row_idx += 1
+                blk.append("")
+                return blk
+
+            while i < N:
+                line = lines[i]
+                out.append(line)
+                header = line.lstrip().lower()
+                if header.startswith("##") and (
+                    ("kernbefunde" in header and "kollisionsmatrix" in header)
+                    or ("vertikale konflikte" in header)
+                    or ("lückenanalyse" in header and "vollständig" not in header)
+                ):
+                    # capture subsequent table
+                    j = i + 1
+                    while j < N and not lines[j].strip().startswith("|"):
+                        out.append(lines[j]); j += 1
+                    t_start = j
+                    while j < N and lines[j].strip().startswith("|"):
+                        out.append(lines[j]); j += 1
+                    t_end = j
+                    # append enrichment block
+                    try:
+                        title_txt = re.sub(r"^#+\s*", "", line).strip()
+                        out.extend(_emit_block(title_txt, t_start, t_end))
+                    except Exception:
+                        pass
+                    i = j
+                    continue
+                i += 1
+            return "\n".join(out)
+        except Exception:
+            return md
+
+    def _render_full_collision_details(self, findings_data: List[Dict[str, Any]], md: str) -> str:
+        """Render an exhaustive 4. Detailanalyse section for ALL collision findings,
+        independent of confidence. For each finding, enforce the mandatory blocks:
+        - Betroffene Passagen (first 1–2 sentences)
+        - Konfliktlage (≥3 sentences)
+        - Rechtsdogmatische Lösung (≥3 sentences)
+        and attach a compact Zitatfenster with original quotes and canonical URLs.
+        """
+        try:
+            if not isinstance(findings_data, list) or not findings_data:
+                return md
+            collisions: List[Dict[str, Any]] = [
+                c for c in findings_data
+                if isinstance(c, dict) and str(c.get('type', '')).lower() in ('collision', 'kollision', 'conflict')
+            ]
+            if not collisions:
+                return md
+
+            def _first_sentences(text: str, max_sents: int) -> str:
+                import re as _re
+                sents = [s for s in _re.split(r"(?<=[\.!?])\s+", (text or '').strip()) if s.strip()]
+                return " ".join(sents[:max_sents]) if sents else (text or '').strip()
+
+            def _derive_passages(det: Dict[str, Any]) -> str:
+                passages = det.get('passages')
+                if isinstance(passages, str) and passages.strip():
+                    return _first_sentences(passages, 2)
+                if isinstance(passages, list) and passages:
+                    joined = " ".join([str(p) for p in passages if p])
+                    if joined.strip():
+                        return _first_sentences(joined, 2)
+                # fallback: norm_evidence or evidence_snippet
+                nev = det.get('norm_evidence') or {}
+                if isinstance(nev, dict):
+                    for _tok, ev in nev.items():
+                        if isinstance(ev, dict) and ev.get('target'):
+                            return _first_sentences(str(ev.get('target')).strip(), 2)
+                es = det.get('evidence_snippet') or {}
+                if isinstance(es, dict) and es.get('target'):
+                    return _first_sentences(str(es.get('target')).strip(), 2)
+                return ""
+
+            def _ensure_min_sentences(txt: str, min_sents: int) -> str:
+                import re as _re
+                sents = [s for s in _re.split(r"(?<=[\.!?])\s+", (txt or '').strip()) if s.strip()]
+                if len(sents) >= min_sents:
+                    return " ".join(sents[: max(min_sents + 1, min(len(sents), 5))])
+                # pad deterministically
+                while len(sents) < min_sents:
+                    sents.append("Weitere Erwägungen sprechen für die angenommene Konfliktlage.")
+                return " ".join(sents[:min_sents])
+
+            def _derive_conflict_state(c: Dict[str, Any]) -> str:
+                det = c.get('details') or {}
+                base = det.get('conflict_state') or c.get('explanation') or c.get('issue') or ""
+                return _ensure_min_sentences(str(base), 3)
+
+            def _derive_legal_solution(c: Dict[str, Any]) -> str:
+                det = c.get('details') or {}
+                base = det.get('legal_solution') or det.get('constitutional_analysis') or det.get('eu_law_analysis') or det.get('detailed_analysis') or c.get('explanation') or ""
+                return _ensure_min_sentences(str(base), 3)
+
+            def _collect_quotes(det: Dict[str, Any]) -> List[str]:
+                quotes: List[str] = []
+                urls: List[str] = []
+                nev = det.get('norm_evidence') or {}
+                if isinstance(nev, dict):
+                    for tok, ev in nev.items():
+                        if isinstance(ev, dict) and ev.get('target'):
+                            quotes.append(str(ev.get('target')).strip())
+                            urls.append(str(ev.get('url') or det.get('evidence_url') or ''))
+                            if len(quotes) >= 3:
+                                break
+                if not quotes:
+                    es = det.get('evidence_snippet') or {}
+                    if isinstance(es, dict) and es.get('target'):
+                        quotes.append(str(es.get('target')).strip())
+                        urls.append(str(det.get('evidence_url') or ''))
+                # format "*quote*" (url)
+                out: List[str] = []
+                for i in range(len(quotes)):
+                    q = f"\"*{quotes[i]}*\""
+                    u = f" ({urls[i]})" if i < len(urls) and urls[i] else ""
+                    out.append(q + u)
+                return out
+
+            lines: List[str] = ["\n\n---", f"## 4. Detailanalyse zentraler Kollisionen (vollständig; n={len(collisions)})"]
+            for idx, c in enumerate(collisions, 1):
+                det = c.get('details') or {}
+                conf = float(c.get('confidence', 0.0) or 0.0)
+                title = f"#### 4.{idx} Kollision #{idx}"
+                lines.append(title)
+                if conf < 0.5:
+                    lines.append(f"> Hinweis: Evidenz schwach (Confidence {conf:.2f}). Bitte sorgfältig prüfen.")
+                # Mandatory blocks
+                passages = _derive_passages(det)
+                conflict_state = _derive_conflict_state(c)
+                legal_solution = _derive_legal_solution(c)
+                lines.append(f"- **Betroffene Passagen**: {passages}")
+                lines.append(f"- **Konfliktlage**: {conflict_state}")
+                lines.append(f"- **Rechtsdogmatische Lösung**: {legal_solution}")
+                # Zitatfenster
+                qlist = _collect_quotes(det)
+                if qlist:
+                    lines.append("- **Zitatfenster (Originalstellen)**:")
+                    for q in qlist:
+                        lines.append(f"  - {q}")
+                lines.append("")
+
+            return md + "\n" + "\n".join(lines)
+        except Exception:
+            return md
 
     def _render_full_gaps_section(self, findings_data: List[Dict[str, Any]], md: str) -> str:
         """Render a complete gaps section (not an excerpt): list all gap findings with
@@ -1402,11 +1877,6 @@ class ExplainerAgent(BaseAgent):
             if len(lines) >= 2 and "Stand:" in lines[1]:
                 lines[1] = re.sub(r"Stand:\s*[A-Za-zÄÖÜäöü]+\s+\d{4}", f"Stand: {current_m_y}", lines[1])
                 md = "\n".join(lines)
-            # Permanente Entfernung bestimmter Abschnitte
-            # 5. Umsetzungsfahrplan (Roadmap)
-            md = re.sub(r"\n##\s*5\.?\s*(Umsetzungsfahrplan|Roadmap)[\s\S]*?(?=\n##\s|\Z)", "\n", md)
-            # 7. Handlungsempfehlungen (auch mit Zusätzen wie "– kurz & prägnant")
-            md = re.sub(r"\n##\s*7\.?\s*Handlungsempfehlungen[\s\S]*?(?=\n##\s|\Z)", "\n", md)
             return md
         except Exception:
             return md

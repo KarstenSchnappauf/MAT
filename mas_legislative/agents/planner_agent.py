@@ -17,12 +17,13 @@ from mas_legislative.utils.logger import logger
 class AdvancedPlannerAgent(BaseAgent):
     def __init__(self):
         super().__init__()
-        
-        # 🆕 O3 Model for intelligent planning with reasoning traces
-        self.o3_model = ChatOpenAI(
-            model=PLANNER_MODEL,
-            temperature=1
-        )
+        # 🆕 Planning model with per-agent effort (GPT‑5/O compatible)
+        _model = get_agent_model("PLANNER") if 'get_agent_model' in globals() else PLANNER_MODEL
+        _effort = get_agent_effort("PLANNER") if 'get_agent_effort' in globals() else REASONING_EFFORT
+        try:
+            self.o3_model = ChatOpenAI(model=_model, temperature=1, openai_api_key=OPENAI_API_KEY)
+        except Exception:
+            self.o3_model = ChatOpenAI(model=_model, temperature=1, openai_api_key=OPENAI_API_KEY)
         
         self.system_prompt = (
             "Du bist der ADVANCED ORCHESTRATOR eines Multi-Agenten-Systems zur kollisionsorientierten "
@@ -72,11 +73,17 @@ class AdvancedPlannerAgent(BaseAgent):
             "  'expected_complexity': 'low|medium|high|critical'\n"
             "}}"
         )
-        self.model_name = AGENT_MODEL  # centrally controlled
-        if str(self.model_name).lower().startswith("o"):
-            self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
-        else:
-            self.llm = ChatOpenAI(model=self.model_name, openai_api_key=OPENAI_API_KEY)
+        self.model_name = _model  # centrally controlled
+        try:
+            if str(self.model_name).lower().startswith(("o", "gpt-5")):
+                self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+            else:
+                self.llm = ChatOpenAI(model=self.model_name, openai_api_key=OPENAI_API_KEY)
+        except Exception:
+            if str(self.model_name).lower().startswith(("o", "gpt-5")):
+                self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+            else:
+                self.llm = ChatOpenAI(model=self.model_name, openai_api_key=OPENAI_API_KEY)
         
         # 🆕 O3-Enhanced Planning Prompt with Reasoning Traces
         self.o3_planning_prompt = ChatPromptTemplate.from_messages([

@@ -288,9 +288,12 @@ class BaseAgent(ABC):
     
     # Global directive to enforce inline original quotes and canonicals across all agents
     GLOBAL_ANALYSIS_DIRECTIVE: str = (
-        "REGEL: Analysiere streng nach Originalnormen; füge pro Referenz ein kurzes Originalzitat (<=3 Sätze) "
-        "in Kursiv und in \"\" ein; daneben kanonische URL (amtliche Fundstelle). Zitate sind auch in Tabellen-"
-        "Spalte Konfliktbeschreibung und in der Detailanalyse inline bereitzustellen."
+        "REGELN (einheitliches Evidenz-Narrativ):\n"
+        "1) Pinpoint-Pflicht: ECLI+Rn für Rechtsprechung ODER §/Art.+Abs./Satz für Normen.\n"
+        "2) Dual-Evidence: Kurzes Originalzitatfenster (<=3 Sätze) in *Kursiv* und in \"\"; direkt daneben die kanonische URL.\n"
+        "3) Canonical-Resolver: Verwende amtliche Fundstellen (gesetze-im-internet, EUR-Lex/CELEX, Curia/BVerfG).\n"
+        "SCHEMA (JSON, minimal, flach halten): {id, type, issue, citations[], doctrine[], remedy, hierarchy, details:{norm_evidence:{token:{target,url}}}}.\n"
+        "Antworte, wenn gefordert, strikt in diesem Schema; keine Freitext-Anhänge außerhalb des JSON.\n"
     )
 
     def __init__(self):
@@ -863,6 +866,18 @@ class RunRecord(BaseModel):
 
     def to_jsonl_line(self) -> str:
         """Serialize to a single JSONL line subject to audit_log_level."""
+        def _sanitize(obj):
+            try:
+                import datetime as _dt
+            except Exception:
+                _dt = None
+            if isinstance(obj, dict):
+                return {k: _sanitize(v) for k, v in obj.items()}
+            if isinstance(obj, list):
+                return [_sanitize(x) for x in obj]
+            if _dt and (isinstance(obj, _dt.datetime) or isinstance(obj, _dt.date)):
+                return obj.isoformat()
+            return obj
         if self.audit_log_level == AuditLogLevel.none:
             minimal = {
                 "schema_version": self.schema_version,
@@ -876,11 +891,11 @@ class RunRecord(BaseModel):
             # Copy then redact heavy internals
             copy = self.model_copy(deep=True)
             copy.redact()
-            data = copy.to_dict(include_internal=False)
+            data = _sanitize(copy.to_dict(include_internal=False))
             return json.dumps(data, ensure_ascii=False)
 
         # full
-        return json.dumps(self.to_dict(include_internal=True), ensure_ascii=False)
+        return json.dumps(_sanitize(self.to_dict(include_internal=True)), ensure_ascii=False)
 
     # ----------------------------
     # Assertions and report rendering

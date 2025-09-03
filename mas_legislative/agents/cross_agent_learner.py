@@ -276,8 +276,8 @@ class CrossAgentLearner(BaseAgent):
             context_elements['collections'] = context['collections']
         
         # Extract retrieval strategy
-        if 'strategy' in context:
-            context_elements['retrieval_strategy'] = context['strategy']
+        if 'retrieval_strategy' in context:
+            context_elements['retrieval_strategy'] = context['retrieval_strategy']
         
         return context_elements
     
@@ -610,19 +610,33 @@ class CrossAgentLearner(BaseAgent):
         """Identify findings that show consensus across different aspects."""
         consensus_findings = []
         
+        # Helper to access fields on dicts or pydantic objects
+        def _get(f, key, default=None):
+            try:
+                if isinstance(f, dict):
+                    return f.get(key, default)
+                return getattr(f, key, default)
+            except Exception:
+                return default
+
         # Group findings by similar issues
         issue_groups = defaultdict(list)
         for finding in findings:
-            if hasattr(finding, 'issue') and finding.issue:
-                issue_key = finding.issue.lower().strip()
+            issue_val = _get(finding, 'issue')
+            if issue_val:
+                issue_key = str(issue_val).lower().strip()
                 issue_groups[issue_key].append(finding)
         
         # Check for consensus in each group
         for issue, group_findings in issue_groups.items():
             if len(group_findings) >= 2:  # At least 2 findings for consensus
                 # Check if findings agree on key aspects
-                hierarchies = [f.hierarchy for f in group_findings if hasattr(f, 'hierarchy') and f.hierarchy]
-                remedies = [f.remedy for f in group_findings if hasattr(f, 'remedy') and f.remedy]
+                hierarchies = [
+                    _get(f, 'hierarchy') for f in group_findings if _get(f, 'hierarchy')
+                ]
+                remedies = [
+                    _get(f, 'remedy') for f in group_findings if _get(f, 'remedy')
+                ]
                 
                 if hierarchies and len(set(hierarchies)) == 1:  # Same hierarchy
                     consensus_findings.append({
@@ -630,7 +644,9 @@ class CrossAgentLearner(BaseAgent):
                         "consensus_type": "hierarchy_agreement",
                         "agreed_value": hierarchies[0],
                         "supporting_findings": len(group_findings),
-                        "confidence_range": [f.confidence for f in group_findings if hasattr(f, 'confidence') and f.confidence]
+                        "confidence_range": [
+                            _get(f, 'confidence') for f in group_findings if isinstance(_get(f, 'confidence'), (int, float))
+                        ]
                     })
                 
                 if remedies and len(set(remedies)) == 1:  # Same remedy
@@ -639,7 +655,9 @@ class CrossAgentLearner(BaseAgent):
                         "consensus_type": "remedy_agreement",
                         "agreed_value": remedies[0],
                         "supporting_findings": len(group_findings),
-                        "confidence_range": [f.confidence for f in group_findings if hasattr(f, 'confidence') and f.confidence]
+                        "confidence_range": [
+                            _get(f, 'confidence') for f in group_findings if isinstance(_get(f, 'confidence'), (int, float))
+                        ]
                     })
         
         return consensus_findings
@@ -648,18 +666,30 @@ class CrossAgentLearner(BaseAgent):
         """Identify conflicting findings that need resolution."""
         conflicts = []
         
+        # Helper to access fields on dicts or pydantic objects
+        def _get(f, key, default=None):
+            try:
+                if isinstance(f, dict):
+                    return f.get(key, default)
+                return getattr(f, key, default)
+            except Exception:
+                return default
+
         # Group findings by similar issues
         issue_groups = defaultdict(list)
         for finding in findings:
-            if hasattr(finding, 'issue') and finding.issue:
-                issue_key = finding.issue.lower().strip()
+            issue_val = _get(finding, 'issue')
+            if issue_val:
+                issue_key = str(issue_val).lower().strip()
                 issue_groups[issue_key].append(finding)
         
         # Check for conflicts in each group
         for issue, group_findings in issue_groups.items():
             if len(group_findings) >= 2:
                 # Check for conflicting hierarchies
-                hierarchies = [f.hierarchy for f in group_findings if hasattr(f, 'hierarchy') and f.hierarchy]
+                hierarchies = [
+                    _get(f, 'hierarchy') for f in group_findings if _get(f, 'hierarchy')
+                ]
                 if hierarchies and len(set(hierarchies)) > 1:
                     conflicts.append({
                         "issue": issue,
@@ -670,7 +700,9 @@ class CrossAgentLearner(BaseAgent):
                     })
                 
                 # Check for conflicting remedies
-                remedies = [f.remedy for f in group_findings if hasattr(f, 'remedy') and f.remedy]
+                remedies = [
+                    _get(f, 'remedy') for f in group_findings if _get(f, 'remedy')
+                ]
                 if remedies and len(set(remedies)) > 1:
                     conflicts.append({
                         "issue": issue,
@@ -698,17 +730,33 @@ class CrossAgentLearner(BaseAgent):
             }
             
             if findings:
-                confidences = [f.confidence for f in findings if hasattr(f, 'confidence') and f.confidence]
+                # Helper to access fields on dicts or pydantic objects
+                def _get(f, key, default=None):
+                    try:
+                        if isinstance(f, dict):
+                            return f.get(key, default)
+                        return getattr(f, key, default)
+                    except Exception:
+                        return default
+
+                confidences = [
+                    _get(f, 'confidence') for f in findings if isinstance(_get(f, 'confidence'), (int, float))
+                ]
                 coverage["avg_confidence"] = sum(confidences) / len(confidences) if confidences else 0.0
                 
-                findings_with_citations = [f for f in findings if f.citations and len(f.citations) > 0]
+                findings_with_citations = [
+                    f for f in findings
+                    if isinstance(_get(f, 'citations', []), list) and len(_get(f, 'citations', [])) > 0
+                ]
                 coverage["citation_coverage"] = len(findings_with_citations) / len(findings)
                 
                 for finding in findings:
-                    if hasattr(finding, 'hierarchy') and finding.hierarchy:
-                        coverage["legal_elements"].add(finding.hierarchy)
-                    if hasattr(finding, 'remedy') and finding.remedy:
-                        coverage["legal_elements"].add(finding.remedy)
+                    hierarchy_val = _get(finding, 'hierarchy')
+                    if hierarchy_val:
+                        coverage["legal_elements"].add(hierarchy_val)
+                    remedy_val = _get(finding, 'remedy')
+                    if remedy_val:
+                        coverage["legal_elements"].add(remedy_val)
             
             agent_coverage[agent_name] = coverage
         

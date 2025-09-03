@@ -325,9 +325,18 @@ def build_faiss_graph():
             except Exception:
                 pass
 
-        # Fallback: ensure non-empty agent sequence
+        # Fallback: ensure non-empty agent sequence; optionally force all agents
         if not planning_result.get("agent_sequence"):
             planning_result["agent_sequence"] = CANONICAL_AGENT_KEYS[:]
+        try:
+            import os as _os
+            if str(_os.getenv("MAS_AGENTS", "auto")).lower() == "all":
+                planning_result["agent_sequence"] = CANONICAL_AGENT_KEYS[:]
+                logger.log_agent_progress("PLANNER", "force_all_agents", {
+                    "forced_sequence": planning_result["agent_sequence"]
+                })
+        except Exception:
+            pass
         return {
             "sequence": planning_result["agent_sequence"],
             "collections": _cols,
@@ -387,6 +396,12 @@ def build_faiss_graph():
             scratchpad = state.get("scratchpad")
             agent = AGENT_MAP[agent_key]
             retrieval_items_for_audit: List[Any] = []
+            # Correlate downstream retrieval logs with the current agent
+            try:
+                import os as _os
+                _os.environ["CURRENT_AGENT"] = str(agent_key).upper()
+            except Exception:
+                pass
 
             logger.log_agent_start(
                 agent_key.upper(),
@@ -721,6 +736,17 @@ def build_faiss_graph():
                         "custom_prompt": state.get("custom_prompt", ""),
                         "collections": state.get("collections", []),
                     })
+                    # Explicit CLI judge log with reasoning-like summary
+                    try:
+                        dec = str(eval_result.get("decision", ""))
+                        sc = float(eval_result.get("score", 0.0) or 0.0)
+                        reasons = ", ".join([str(r) for r in (eval_result.get("reasons") or [])])
+                        checks = eval_result.get("checks", {}) or {}
+                        checks_compact = ", ".join([f"{k}={str(v)}" for k, v in list(checks.items())[:6]])
+                        msg = f"Runtime Judge: decision={dec}, score={sc:.2f}; reasons=[{reasons}]; checks=[{checks_compact}]"
+                        logger.log_agent_ai_message("EVAL", msg, kind="judge_reasoning", meta={"stage": "runtime_eval", "agent": str(agent_key).upper()})
+                    except Exception:
+                        pass
                 except Exception:
                     eval_result = {"decision": "approve", "score": 0.0, "guidance": {}}
 
@@ -751,6 +777,12 @@ def build_faiss_graph():
                                     pass
                             try:
                                 plan_cols = plan.get("collections") or guid.get("collections_override") or state.get("collections", []) or []
+                                # Enforce eu_law guidance when present
+                                try:
+                                    if plan_cols and "eu_law" in plan_cols and "eu_law" not in state.get("collections", []):
+                                        logger.log_agent_progress("JUDGE", "apply_eu_law_guidance", {"before": state.get("collections", []), "after": plan_cols})
+                                except Exception:
+                                    pass
                                 plan_topk = int(plan.get("top_k") or guid.get("top_k_override") or max(16, TOP_K))
                                 merged_items: List[Any] = []
                                 for q in qlist:
@@ -1137,6 +1169,25 @@ def build_faiss_graph():
             except Exception:
                 pass
             logger.log_agent_output("EVAL", "runtime_judge_node", result)
+            # If a retrieval_plan is present, store it for a dedicated ToolNode execution
+            try:
+                guid = result.get("guidance", {}) if isinstance(result, dict) else {}
+                plan_for_node = guid.get("retrieval_plan") or {}
+                if plan_for_node and (plan_for_node.get("queries") or plan_for_node.get("collections")):
+                    state["pending_retrieval_plan"] = plan_for_node
+            except Exception:
+                pass
+            # Explicit CLI judge log
+            try:
+                dec = str(result.get("decision", ""))
+                sc = float(result.get("score", 0.0) or 0.0)
+                reasons = ", ".join([str(r) for r in (result.get("reasons") or [])])
+                checks = result.get("checks", {}) or {}
+                checks_compact = ", ".join([f"{k}={str(v)}" for k, v in list(checks.items())[:6]])
+                msg = f"Judge Node: decision={dec}, score={sc:.2f}; reasons=[{reasons}]; checks=[{checks_compact}]"
+                logger.log_agent_ai_message("EVAL", msg, kind="judge_reasoning", meta={"stage": "judge_node"})
+            except Exception:
+                pass
             # also materialize the judge guidance into finding for end-of-run audit
             try:
                 guid = result.get("guidance", {}) if isinstance(result, dict) else {}
@@ -2231,8 +2282,11 @@ def build_faiss_graph():
                                             f"Incorporating user instructions: {custom_prompt[:100]}{'...' if len(custom_prompt) > 100 else ''}")
                     report_md = explainer.run_with_custom_prompt(combined_input, custom_prompt)
                 else:
-                    # 🆕 Always pass custom_prompt to allow O3-Enhanced activation
-                    report_md = explainer.run(combined_input, custom_prompt=custom_prompt)
+                    # Deterministic, structured renderer (no placeholders)
+                    try:
+                        report_md = explainer.render_structured_report(combined_input)
+                    except Exception:
+                        report_md = explainer.run(combined_input, custom_prompt=custom_prompt)
 
             # Replace technical note with accurate architecture info and explicit evaluation scope when applicable
             if state.get("faiss_available", False):
@@ -2287,7 +2341,7 @@ def build_faiss_graph():
             except Exception:
                 pass
 
-            # Append per-finding Evidence sections (quote window + canonical link)
+            # Append per-finding Evidence sections (quote window + canonical link + provenance)
             try:
                 def _append_evidence_sections(md: str, vf: List[Dict[str, Any]]) -> str:
                     if not isinstance(vf, list) or not vf:
@@ -2324,6 +2378,19 @@ def build_faiss_graph():
                             lines.append(f"- Zitat: {cit_label}")
                         if url:
                             lines.append(f"- Quelle: [{url}]({url})")
+                        # Compact provenance from audit_retrieval
+                        prov = []
+                        try:
+                            for r in (state.get("audit_retrieval", []) or [])[:6]:
+                                cid = str((r.get('doc_id') if isinstance(r, dict) else getattr(r, 'doc_id', '')) or '')
+                                coll = str((r.get('collection') if isinstance(r, dict) else getattr(r, 'collection', '')) or '')
+                                sc = r.get('score') if isinstance(r, dict) else getattr(r, 'score', None)
+                                if cid and coll:
+                                    prov.append(f"{coll}:{cid}{(' (n=' + str(round(sc,2)) + ')' if isinstance(sc,(int,float)) else '')}")
+                        except Exception:
+                            prov = []
+                        if prov:
+                            lines.append(f"- Provenance: {', '.join(list(dict.fromkeys(prov))[:4])}")
                         if before or target or after:
                             lines.append("- Evidence:")
                             if before:
@@ -2338,6 +2405,22 @@ def build_faiss_graph():
                     return md + "\n" + "\n".join(lines)
 
                 updates["report_md"] = _append_evidence_sections(updates["report_md"], validated_findings)
+            except Exception:
+                pass
+
+            # Append Anhang: Agentenlauf, Collections, Params, Input Hash
+            try:
+                import hashlib as _hash
+                seq = state.get("sequence", [])
+                cols = state.get("collections", [])
+                weights = state.get("collection_weights", {})
+                pdfp = state.get("pdf_path", os.getenv("CURRENT_PDF_PATH", ""))
+                h = _hash.sha1((str(pdfp) + str(seq) + str(cols) + str(weights)).encode("utf-8", errors="ignore")).hexdigest()[:12]
+                updates["report_md"] += "\n\n---\n## Anhang\n"
+                updates["report_md"] += f"- Agentenlauf: {', '.join(seq) if seq else '(n/a)'}\n"
+                updates["report_md"] += f"- Collections: {', '.join(cols) if cols else '(n/a)'}; Weights: {weights}\n"
+                updates["report_md"] += f"- Eingabe: {pdfp or '(prompt-only)'}\n"
+                updates["report_md"] += f"- Param‑Hash: {h}\n"
             except Exception:
                 pass
 
@@ -2534,7 +2617,42 @@ def build_faiss_graph():
         g.add_edge(agent_key, "judge")
     # Judge node between agents
     g.add_node("judge", judge_node)
-    g.add_edge("judge", "route")
+    # New ToolNode for executing retrieval plans with explicit trace
+    def execute_retrieval_plan(state):
+        plan = state.get("pending_retrieval_plan") or {}
+        if not isinstance(plan, dict) or not (plan.get("queries") or plan.get("collections")):
+            return {}
+        try:
+            from mas_legislative.tools.retrieval import robust_smart_collection_search, to_retrieval_items
+        except Exception:
+            return {"pending_retrieval_plan": {}}
+        qlist = [str(q) for q in (plan.get("queries") or []) if q]
+        cols = plan.get("collections") or state.get("collections", []) or []
+        topk = int(plan.get("top_k") or max(16, TOP_K))
+        merged_items = []
+        for q in qlist[:6]:
+            try:
+                rs = robust_smart_collection_search(query=q, collections=cols or [QDRANT_COLLECTION], top_k=topk, confidence_threshold=0.6, max_retries=plan.get("max_retries", 2), enable_deep_web=bool(plan.get("enable_deep_web", True)))
+                items = to_retrieval_items(rs.get("results", []))
+                merged_items.extend(items)
+            except Exception:
+                continue
+        if merged_items:
+            logger.log_agent_progress("RETRIEVAL", "execute_retrieval_plan", f"queries={len(qlist)}, items={len(merged_items)}")
+            # merge with existing audit retrieval
+            cur = state.get("audit_retrieval", []) or []
+            return {"audit_retrieval": cur + merged_items, "pending_retrieval_plan": {}}
+        return {"pending_retrieval_plan": {}}
+
+    g.add_node("execute_retrieval_plan", execute_retrieval_plan)
+
+    def _after_judge_branch(state) -> str:
+        plan = state.get("pending_retrieval_plan") or {}
+        if isinstance(plan, dict) and (plan.get("queries") or plan.get("collections")):
+            return "execute_retrieval_plan"
+        return "route"
+
+    g.add_conditional_edges("judge", _after_judge_branch, {"execute_retrieval_plan": "execute_retrieval_plan", "route": "route"})
 
     # Conditional edges from router with explicit path map
     path_map = {key: key for key in CANONICAL_AGENT_KEYS}

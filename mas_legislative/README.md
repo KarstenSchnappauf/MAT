@@ -138,6 +138,8 @@ HYDE_BLEND_ALPHA=0.7               # weight for HyDE vector in dense blend (0..1
 HYDE_ALLOW_GENERAL=0               # optionally allow for very short general queries
 ```
 
+Note: For `o3-*` models HyDE uses `max_completion_tokens` (not `max_tokens`) to comply with the OpenAI API; fallback to `max_tokens` is applied for non‑o3 models.
+
 Scientific motivation for key components:
 - Cross‑encoder reranking improves top‑rank precision after a fast first stage (bi‑encoder/lexical). _“Passage re‑ranking with BERT … significantly improves accuracy over strong baselines.”_ (`https://arxiv.org/abs/1901.04085`)
 - Hybrid dense+lexical retrieval is robust across corpora; BEIR shows consistent gains from re‑rankers on diverse datasets. _“Cross‑encoders consistently improve top‑K precision.”_ (`https://arxiv.org/abs/2104.08663`)
@@ -177,6 +179,8 @@ Methodological grounding (APA citations):
 - Gao, L., Ma, X., Lin, J., & Callan, J. (2022). Precise zero‑shot dense retrieval without relevance labels (HyDE). arXiv preprint arXiv:2212.10496. Available at https://arxiv.org/abs/2212.10496
 - Nogueira, R., & Cho, K. (2019). Passage re‑ranking with BERT. arXiv preprint arXiv:1901.04085. Available at https://arxiv.org/abs/1901.04085
 - Thakur, N., Reimers, N., Daxenberger, J., & Gurevych, I. (2021). BEIR: A heterogeneous benchmark for zero‑shot evaluation of information retrieval models. arXiv preprint arXiv:2104.08663. Available at https://arxiv.org/abs/2104.08663
+
+Operational note: HyDE CLI logs now include agent correlation where applicable (see Logging section below).
 
 Short quotes (for thesis traceability):
 - HyDE: “*We propose generating a hypothetical answer to the question and using it as the query for retrieval.*” (Gao et al., 2022)
@@ -272,6 +276,20 @@ Standards:
 ### Configuration & Flags
 - `.env` is loaded at startup; planner uses `o3` with tracing when enabled.
 - Central reflection control is in `config.py`: `ENABLE_REFLECTION=1` (default). This flag is not controlled via CLI but centrally, per project policy.
+- Agent scheduling: `--agents {auto,all}` (or `MAS_AGENTS=auto|all`). Use `all` to force the full canonical sequence of agents regardless of planner pruning. This is orthogonal to `--mode` and recommended for completeness in thesis reports.
+
+Logging and audit correlation (new):
+- Each retrieval log line includes `agent` when available, enabling correlation between retrieval steps and the invoking agent.
+- Audit JSONL now includes per‑record provenance (`provenance.agent`) and HyDE diagnostics under `retrieval[*].metadata.retrieval_diagnostics`.
+
+Report enrichment (evidence & reasoning):
+- The reporter post‑processes the following sections to guarantee detailed legal reasoning (≥3 sentences) and original quote windows with canonical URLs per row:
+  - "Kernbefunde der Horizontalen Kollisionsmatrix"
+  - "Vertikale Konflikte"
+  - "Lückenanalyse"
+- A complete bibliography (Appendix B) is rendered from `norm_evidence` URLs, citation links, and web research results; entries are deduplicated.
+
+Rationale (APA): Evidence‑level rendering aligns with LRAGE (Park et al., 2025) and AIS principles (Rashkin et al., 2023), ensuring traceable, source‑grounded claims across matrices and detailed analyses.
 - Reports default to `reports/` and `--pdf` exports a nicely formatted PDF alongside Markdown.
 
 ---

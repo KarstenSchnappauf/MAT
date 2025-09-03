@@ -32,10 +32,13 @@ class AdvancedDelegationChecker(BaseAgent):
         super().__init__()
         
         # O3 Model for detailed reasoning (no temperature for O-models)
-        self.o3_model = ChatOpenAI(
-            model=AGENT_MODEL,
-            temperature=1
-        )
+        # Per-agent reasoning model/effort (GPT-5/O-compatible)
+        _model = get_agent_model("ADVANCED_DELEGATION_CHECKER") if 'get_agent_model' in globals() else AGENT_MODEL
+        _effort = get_agent_effort("ADVANCED_DELEGATION_CHECKER") if 'get_agent_effort' in globals() else REASONING_EFFORT
+        try:
+            self.o3_model = ChatOpenAI(model=_model, temperature=1, openai_api_key=OPENAI_API_KEY)
+        except Exception:
+            self.o3_model = ChatOpenAI(model=_model, temperature=1, openai_api_key=OPENAI_API_KEY)
         
         self.system_prompt_standard = (
             "Du bist ein spezialisierter Delegationsprüfer für deutsche und EU-Rechtsanalyse mit "
@@ -118,11 +121,17 @@ class AdvancedDelegationChecker(BaseAgent):
         except Exception:
             pass
         
-        self.model_name = AGENT_MODEL
-        if str(self.model_name).lower().startswith("o"):
-            self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
-        else:
-            self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
+        self.model_name = _model
+        try:
+            if str(self.model_name).lower().startswith(("o", "gpt-5")):
+                self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+            else:
+                self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
+        except Exception:
+            if str(self.model_name).lower().startswith(("o", "gpt-5")):
+                self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+            else:
+                self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
         
         # O3 Reasoning Prompt für detaillierte Art. 80 GG Begründungen
         self.o3_reasoning_prompt = ChatPromptTemplate.from_messages([

@@ -35,11 +35,13 @@ class AdvancedCollisionDetector(BaseAgent):
     def __init__(self):
         super().__init__()
 
-        # O3 Model for detailed reasoning (no temperature for O-models)
-        self.o3_model = ChatOpenAI(
-            model=AGENT_MODEL,
-            temperature=1
-        )
+        # Per-agent reasoning model/effort (GPT‑5/O compatible)
+        _model = get_agent_model("ADVANCED_COLLISION_DETECTOR") if 'get_agent_model' in globals() else AGENT_MODEL
+        _effort = get_agent_effort("ADVANCED_COLLISION_DETECTOR") if 'get_agent_effort' in globals() else REASONING_EFFORT
+        try:
+            self.o3_model = ChatOpenAI(model=_model, temperature=1, openai_api_key=OPENAI_API_KEY)
+        except Exception:
+            self.o3_model = ChatOpenAI(model=_model, temperature=1, openai_api_key=OPENAI_API_KEY)
 
         # Enhanced collision detection prompts (retrieval-aware, citations required)
         # Load externalized prompt if available; fallback to built-in
@@ -152,12 +154,17 @@ class AdvancedCollisionDetector(BaseAgent):
             "- 'anchors': ['§13(1)s2', 'Art23(1)']\n"
         )
 
-        self.model_name = AGENT_MODEL
-        # Reasoning models (o*) ignore/forbid temperature; pass only when supported
-        if str(self.model_name).lower().startswith("o"):
-            self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
-        else:
-            self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
+        self.model_name = _model
+        try:
+            if str(self.model_name).lower().startswith(("o", "gpt-5")):
+                self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+            else:
+                self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
+        except Exception:
+            if str(self.model_name).lower().startswith(("o", "gpt-5")):
+                self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+            else:
+                self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
 
         # O3 Reasoning Prompt (retrieval-aware, remedy/hierarchy consistency)
         self.o3_reasoning_prompt = ChatPromptTemplate.from_messages([

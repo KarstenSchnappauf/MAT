@@ -21,11 +21,18 @@ class CompetenceAgent(BaseAgent):
 
     def __init__(self) -> None:
         super().__init__()
-        self.model_name = AGENT_MODEL
-        if str(self.model_name).lower().startswith("o"):
-            self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
-        else:
-            self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
+        self.model_name = get_agent_model("COMPETENCE_AGENT") if 'get_agent_model' in globals() else AGENT_MODEL
+        _effort = get_agent_effort("COMPETENCE_AGENT") if 'get_agent_effort' in globals() else REASONING_EFFORT
+        try:
+            if str(self.model_name).lower().startswith(("o", "gpt-5")):
+                self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+            else:
+                self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
+        except Exception:
+            if str(self.model_name).lower().startswith(("o", "gpt-5")):
+                self.llm = ChatOpenAI(model=self.model_name, temperature=1, openai_api_key=OPENAI_API_KEY)
+            else:
+                self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
 
         self.system_prompt = (
             "Du prüfst die Gesetzgebungskompetenz und die Kompetenzabgrenzung (Bund/Länder/EU). "

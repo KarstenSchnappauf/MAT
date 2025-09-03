@@ -27,12 +27,12 @@ EMBEDDING_MODEL = "text-embedding-3-large"
 
 # OpenAI models (centrally controlled)
 PLANNER_MODEL = os.getenv("PLANNER_MODEL", "o3")
-AGENT_MODEL = os.getenv("AGENT_MODEL", "o3")  # use reasoning model by default
+AGENT_MODEL = os.getenv("AGENT_MODEL", "gpt-5")  # unified default per-agent model
 
 # Reasoning/generation controls
 AGENT_TEMPERATURE = float(os.getenv("AGENT_TEMPERATURE", "0.0"))
 O3_REASONING_TEMPERATURE = float(os.getenv("O3_REASONING_TEMPERATURE", "1.0"))
-REASONING_EFFORT = os.getenv("REASONING_EFFORT", "medium")  # hint for reasoning models
+REASONING_EFFORT = os.getenv("REASONING_EFFORT", "low")  # global fallback; per-agent overrides below
 REASONING_FORCE = int(os.getenv("REASONING_FORCE", "0"))  # 1 = always run O3 reasoning passes
 # Central reflection toggle (agents will use this instead of reading env directly)
 ENABLE_REFLECTION = int(os.getenv("ENABLE_REFLECTION", "1"))
@@ -248,3 +248,48 @@ LEARNING_CYCLE_INTERVAL = os.getenv("MAS_LEARNING_CYCLE_INTERVAL", "10")  # Lear
 KNOWLEDGE_SYNTHESIS_ENABLED = os.getenv("MAS_KNOWLEDGE_SYNTHESIS_ENABLED", "1")
 AGENT_COLLABORATION_ENABLED = os.getenv("MAS_AGENT_COLLABORATION_ENABLED", "1")
 PERFORMANCE_OPTIMIZATION_ENABLED = os.getenv("MAS_PERFORMANCE_OPTIMIZATION_ENABLED", "1")
+
+# ------------------------------
+# Per‑Agent Model/Effort settings
+# ------------------------------
+# Define per-agent model and reasoning effort; falls back to AGENT_MODEL/REASONING_EFFORT
+# Keys must match our logger normalization (uppercased, underscores allowed) and agent class names.
+AGENT_MODEL_MAP = {
+    # Planning & Judge
+    "PLANNER": os.getenv("PLANNER_MODEL", PLANNER_MODEL),
+    "EVAL": os.getenv("EVAL_MODEL", "gpt-5"),
+    # Analysis agents
+    "ADVANCED_COLLISION_DETECTOR": os.getenv("ADVANCED_COLLISION_DETECTOR_MODEL", "gpt-5"),
+    "CONSTITUTION_EU_VERIFIER": os.getenv("CONSTITUTION_EU_VERIFIER_MODEL", "gpt-5"),
+    "ADVANCED_DELEGATION_CHECKER": os.getenv("ADVANCED_DELEGATION_CHECKER_MODEL", "gpt-5"),
+    "ADVANCED_TEMPORAL_AGENT": os.getenv("ADVANCED_TEMPORAL_AGENT_MODEL", "gpt-5"),
+    "ADVANCED_STRUCTURE_AGENT": os.getenv("ADVANCED_STRUCTURE_AGENT_MODEL", "gpt-5"),
+    "ADVANCED_LANGUAGE_REVIEWER": os.getenv("ADVANCED_LANGUAGE_REVIEWER_MODEL", "gpt-5"),
+    "FUNDAMENTAL_RIGHTS_AGENT": os.getenv("FUNDAMENTAL_RIGHTS_AGENT_MODEL", "gpt-5"),
+    "COMPETENCE_AGENT": os.getenv("COMPETENCE_AGENT_MODEL", "gpt-5"),
+    "EXPLAINER": os.getenv("EXPLAINER_MODEL", "gpt-5"),
+}
+
+AGENT_EFFORT_MAP = {
+    # Planning/Judge default to high when needed; allow env overrides
+    "PLANNER": os.getenv("PLANNER_EFFORT", "high"),
+    "EVAL": os.getenv("EVAL_EFFORT", "high"),
+    # Analysis agents (default low; can be raised per CLI/env)
+    "ADVANCED_COLLISION_DETECTOR": os.getenv("ADVANCED_COLLISION_DETECTOR_EFFORT", "high"),
+    "CONSTITUTION_EU_VERIFIER": os.getenv("CONSTITUTION_EU_VERIFIER_EFFORT", "high"),
+    "ADVANCED_DELEGATION_CHECKER": os.getenv("ADVANCED_DELEGATION_CHECKER_EFFORT", "high"),
+    "ADVANCED_TEMPORAL_AGENT": os.getenv("ADVANCED_TEMPORAL_AGENT_EFFORT", "low"),
+    "ADVANCED_STRUCTURE_AGENT": os.getenv("ADVANCED_STRUCTURE_AGENT_EFFORT", "low"),
+    "ADVANCED_LANGUAGE_REVIEWER": os.getenv("ADVANCED_LANGUAGE_REVIEWER_EFFORT", "low"),
+    "FUNDAMENTAL_RIGHTS_AGENT": os.getenv("FUNDAMENTAL_RIGHTS_AGENT_EFFORT", "low"),
+    "COMPETENCE_AGENT": os.getenv("COMPETENCE_AGENT_EFFORT", "low"),
+    "EXPLAINER": os.getenv("EXPLAINER_EFFORT", "high"),
+}
+
+def get_agent_model(agent_key: str) -> str:
+    key = (agent_key or "").upper()
+    return AGENT_MODEL_MAP.get(key, AGENT_MODEL)
+
+def get_agent_effort(agent_key: str) -> str:
+    key = (agent_key or "").upper()
+    return AGENT_EFFORT_MAP.get(key, REASONING_EFFORT)
