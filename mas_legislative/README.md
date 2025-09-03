@@ -195,7 +195,7 @@ flowchart LR
   G -- no --> E[Embed query]
   H --> B[Blend dense vectors (alpha)]
   
-  B --> E[Embed query]
+  B --> E
   E --> F[Hybrid Fusion (Qdrant: dense+lexical)]
   F --> R[Cross-Encoder Rerank]
   R --> C[Candidates to Agents]
