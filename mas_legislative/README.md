@@ -194,6 +194,7 @@ flowchart LR
   G -- yes --> H[Generate 1-2 sentence HyDE snippet]
   G -- no --> E[Embed query]
   H --> B[Blend dense vectors (alpha)]
+  
   B --> E[Embed query]
   E --> F[Hybrid Fusion (Qdrant: dense+lexical)]
   F --> R[Cross-Encoder Rerank]
