@@ -707,12 +707,30 @@ Gib NUR das verbesserte JSON-Finding zurück, keine Erklärungen."""
         if confidence_improvement >= confidence_threshold:
             improvement_score += 0.5
         
-        # Citation improvement
+        # Citation & canonical/evidence improvement (Self-RAG / CoVe acceptance criterion)
         old_citations = len(old_finding.citations or [])
         new_citations = len(new_finding.citations or [])
         citation_improvement = new_citations - old_citations
         if citation_improvement >= citation_threshold:
-            improvement_score += 0.3
+            improvement_score += 0.2
+        # Canonical sources increase
+        try:
+            old_canon = len(old_finding.canonical_sources or [])
+            new_canon = len(new_finding.canonical_sources or [])
+            if new_canon > old_canon:
+                improvement_score += 0.08
+        except Exception:
+            pass
+        # Dual-evidence availability (norm_evidence/evidence_snippet)
+        try:
+            old_det = old_finding.details or {}
+            new_det = new_finding.details or {}
+            old_ev = (old_det.get("norm_evidence") or {}) or ({} if not old_det.get("evidence_snippet") else {"_":1})
+            new_ev = (new_det.get("norm_evidence") or {}) or ({} if not new_det.get("evidence_snippet") else {"_":1})
+            if len(new_ev) > len(old_ev):
+                improvement_score += 0.12
+        except Exception:
+            pass
         
         # Quality improvement (issue length, details richness)
         if len(new_finding.issue) > len(old_finding.issue):

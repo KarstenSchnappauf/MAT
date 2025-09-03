@@ -52,11 +52,27 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
             pac_n += 1
     PAC = (pac_n / max(1, len(vf))) if vf else 0.0
 
+    # Helper to safely read from dict or object
+    def _get(obj: Any, attr: str, default: Any = None) -> Any:
+        try:
+            if isinstance(obj, dict):
+                return obj.get(attr, default)
+            if hasattr(obj, attr):
+                return getattr(obj, attr)
+        except Exception:
+            pass
+        return default
+
     # 2) HMQ: Hybrid Match Quality — average normalized score across top audit retrievals
     scores: List[float] = []
     for r in audit_retrieval[:50]:
         try:
-            s = float(r.get("normalized_score", r.get("weighted_score", r.get("score", 0.0))) or 0.0)
+            s = _get(r, "normalized_score")
+            if s is None:
+                s = _get(r, "weighted_score")
+            if s is None:
+                s = _get(r, "score", 0.0)
+            s = float(s or 0.0)
             if s >= 0:
                 scores.append(s)
         except Exception:
@@ -138,7 +154,9 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
     total = len(audit_retrieval)
     keys = set()
     for r in audit_retrieval:
-        keys.add((str(r.get("doc_id", "")), str(r.get("collection", ""))))
+        doc_id = str(_get(r, "doc_id", ""))
+        collection = str(_get(r, "collection", ""))
+        keys.add((doc_id, collection))
     unique = len(keys)
     RR = 0.0
     if total > 0:

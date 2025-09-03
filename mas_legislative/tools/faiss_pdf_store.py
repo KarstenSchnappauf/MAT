@@ -6,6 +6,7 @@ Eliminates chunk iteration and enables direct semantic search within PDF documen
 import sys
 import os
 from typing import List, Dict, Optional, Any, Tuple
+import re
 import tempfile
 import shutil
 
@@ -790,3 +791,57 @@ def get_faiss_status() -> Dict[str, Any]:
         "last_pdf_path": pdf_vector_store._last_pdf_path,
         "pdf_content_length": len(pdf_vector_store.pdf_content)
     }
+
+# ------------------------------
+# Utilities: anchor extraction
+# ------------------------------
+def extract_pdf_anchors(pdf_text: str) -> List[str]:
+    """Extract statutory/case pinpoints from draft PDF text as seed anchors.
+
+    Returns compact tokens like "§13(1)s2", "Art23(1)", or ECLI/Rn hints.
+    Designed to be lightweight and robust to noisy OCR.
+    """
+    if not isinstance(pdf_text, str) or not pdf_text.strip():
+        return []
+
+    text = pdf_text
+    anchors: List[str] = []
+
+    try:
+        # § 13 Abs. 1 S. 2 → §13(1)s2
+        para_pattern = re.compile(r"§\s*(\d+[a-zA-Z]?)\s*(Abs\.|Absatz)?\s*([0-9]+)?\s*(S\.|Satz)?\s*([0-9]+)?", re.IGNORECASE)
+        for m in para_pattern.finditer(text):
+            par = m.group(1)
+            abs_ = m.group(3)
+            satz = m.group(5)
+            token = f"§{par}"
+            if abs_:
+                token += f"({abs_})"
+            if satz:
+                token += f"s{satz}"
+            if len(token) > 1:
+                anchors.append(token)
+
+        # Art. 23 Abs. 1 → Art23(1)
+        art_pattern = re.compile(r"Art\.?\s*(\d+[a-zA-Z]?)\s*(Abs\.|Absatz)?\s*([0-9]+)?", re.IGNORECASE)
+        for m in art_pattern.finditer(text):
+            art = m.group(1)
+            abs_ = m.group(3)
+            token = f"Art{art}"
+            if abs_:
+                token += f"({abs_})"
+            anchors.append(token)
+
+        # ECLI:... Rn. 123 → keep ECLI and Rn
+        ecli_pattern = re.compile(r"ECLI:[A-Z]{2,}:[A-Z]{2,}:[0-9]{4}:[A-Z0-9\.:-]+", re.IGNORECASE)
+        for m in ecli_pattern.finditer(text):
+            anchors.append(m.group(0))
+        rn_pattern = re.compile(r"\bRn\.?\s*(\d+)\b", re.IGNORECASE)
+        for m in rn_pattern.finditer(text):
+            anchors.append(f"Rn{m.group(1)}")
+    except Exception:
+        return list(dict.fromkeys(anchors))[:40]
+
+    # Deduplicate and cap
+    anchors = list(dict.fromkeys([a.strip() for a in anchors if a and len(a) <= 32]))
+    return anchors[:40]

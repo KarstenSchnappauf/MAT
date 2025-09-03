@@ -465,6 +465,15 @@ class TavilyLegalSearch:
                 "source_type": self._identify_source_type(url_clean)
             }
             
+            # Whitelist enforcement: keep only authoritative domains from config
+            try:
+                from mas_legislative.config import WEB_SEARCH_DOMAIN_WHITELIST, WEB_SEARCH_EU_DOMAIN_WHITELIST
+                whitelist_hosts = [w.split(":",1)[-1] for w in (WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST)]
+                if not any(host in url_lower for host in whitelist_hosts):
+                    continue
+            except Exception:
+                pass
+            
             # Only include results with some legal relevance
             if processed_result["relevance_score"] > 0.3:
                 processed.append(processed_result)

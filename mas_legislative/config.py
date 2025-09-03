@@ -107,12 +107,12 @@ RETRIEVAL_PROFILES = {
         "top_k_per_collection": 20,
         "hybrid_prefetch_multiplier": 2,
         "enable_reranker": True,           # always on (per user requirement)
-        "reranker_topn": 40,
+        "reranker_topn": 60,
         "enable_dense_cosine_rescore": True,
         "rerank_passes": 1,
         "max_retries": 2,
         "enable_deep_web": True,
-        "pdf_top_k": 10,
+        "pdf_top_k": 14,
     },
 }
 

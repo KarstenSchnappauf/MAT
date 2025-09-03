@@ -205,6 +205,19 @@ class AgentLogger:
         header = self._format_agent_header(agent_name, f"Starting {action}")
         print(header)
         
+        # Expose a minimal shared context hook for retrieval seeds (used by _expand_query_intelligently)
+        try:
+            ctx = {}
+            if isinstance(input_data, dict):
+                # accept nested scratchpad.shared_context or state.shared_context
+                sc = input_data.get("shared_context") or {}
+                if not sc and isinstance(input_data.get("scratchpad"), dict):
+                    sc = (input_data.get("scratchpad") or {}).get("shared_context") or {}
+                if isinstance(sc, dict):
+                    self.CURRENT_SHARED_CONTEXT = sc  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
         if input_data:
             self._print_with_indent(f"{Colors.BRIGHT_BLACK}📥 Input Data:{Colors.RESET}", 1)
             formatted_input = self._format_data(input_data)

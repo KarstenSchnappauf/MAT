@@ -345,6 +345,22 @@ def _expand_query_intelligently(query: str, query_type: str,
             if term not in query:
                 expanded_queries.append(f"{query} {term}")
     
+    # Seed with draft anchors (if any available on shared context; accessed via env hook)
+    try:
+        # This hook relies on the logger's current agent context attaching a scratchpad-like map
+        from mas_legislative.utils.logger import logger  # local import to avoid cycles
+        # Best-effort: try to access a global-like "CURRENT_SHARED_CONTEXT" if logger exposes one
+        shared_ctx = getattr(logger, "CURRENT_SHARED_CONTEXT", {}) or {}
+        draft_anchors = shared_ctx.get("draft_anchors", []) if isinstance(shared_ctx, dict) else []
+        for a in (draft_anchors or [])[:3]:
+            if isinstance(a, str) and len(a) <= 32:
+                # qualify anchors with inferred law hint when available
+                lh = _infer_law_hint_from_context(query, retrieved_context)
+                seed = f"{a} {lh}".strip() if lh else a
+                expanded_queries.insert(0, seed)
+    except Exception:
+        pass
+
     # Remove duplicates while preserving order
     seen = set()
     unique_queries = []
@@ -364,6 +380,14 @@ def _get_reranker():
     try:
         # Prefer FlagEmbedding BGE reranker
         from FlagEmbedding import FlagReranker  # type: ignore
+        # Bind TopN to active profile if available
+        try:
+            from mas_legislative.config import get_retrieval_profile
+            prof = get_retrieval_profile()
+            topn = int(prof.get("reranker_topn", RERANKER_TOPN))
+            globals()["RERANKER_TOPN"] = topn
+        except Exception:
+            pass
         _reranker = FlagReranker(RERANKER_MODEL, use_fp16=True)
         logger.log_agent_progress("RETRIEVAL", f"Loaded BGE reranker: {RERANKER_MODEL}")
         return _reranker

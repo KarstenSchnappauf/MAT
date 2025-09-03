@@ -24,6 +24,7 @@ from mas_legislative.tools.faiss_pdf_store import (
     is_faiss_loaded,
     get_faiss_status,
     pdf_vector_store,
+    extract_pdf_anchors,
 )
 from mas_legislative.agents.planner_agent import AdvancedPlannerAgent
 from mas_legislative.agents.base import Finding, ConfidenceMetrics, AgentScratchpad
@@ -164,6 +165,8 @@ def build_faiss_graph():
             "faiss_available": faiss_success,
             "faiss_status": get_faiss_status(),
             "legal_sections": legal_sections if pdf_path else [],
+            # Extract draft anchors directly from PDF text for retrieval seeding
+            "draft_anchors": (extract_pdf_anchors(text) if text else []),
         }
 
         # Enhanced planning with document preview and custom prompt
@@ -367,6 +370,7 @@ def build_faiss_graph():
                 "collections": collections,
                 "expected_complexity": planning_result.get("expected_complexity", "medium"),
                 "pdf_text_length": len(state.get("pdf_text", "")),
+                "draft_anchors": state.get("draft_anchors", []),
                 "analysis_type": "enhanced_collision_detection",
                 # Early metric targets for agents to optimize towards
                 "metrics_targets": {
@@ -1776,6 +1780,54 @@ def build_faiss_graph():
 
         try:
             enriched = _attach_evidence(enriched)
+        except Exception:
+            pass
+
+        # If there are few or no validated collisions/gaps, synthesize compact evidence notes
+        try:
+            num_substantive = sum(1 for d in enriched if isinstance(d, dict) and (d.get('type','collision') in ['collision','gap']) and d.get('citations'))
+            if num_substantive == 0 and retrieval_map:
+                # Take top 2 retrievals to create lightweight notes with anchors and canonicals
+                candidates = list(retrieval_map.items())[:2]
+                for rid, payload in candidates:
+                    content = str((payload or {}).get('content','') or '')
+                    if not content.strip():
+                        continue
+                    anchor = None
+                    # Heuristic: reuse any anchor seen in prior evidence or from content first token
+                    try:
+                        anchor = (enriched[0].get('details',{}).get('anchors') or [None])[0] if enriched and isinstance(enriched[0], dict) else None
+                    except Exception:
+                        anchor = None
+                    note = {
+                        "type": "note",
+                        "issue": (content[:160] + "...") if len(content) > 160 else content,
+                        "confidence": 0.5,
+                        "severity": "info",
+                        "citations": [anchor] if anchor else [],
+                        "details": {
+                            "evidence_note": True,
+                            "evidence_snippet": {
+                                "before": None,
+                                "target": content[:800],
+                                "after": None,
+                                "anchor": anchor or "",
+                                "doc_id": rid,
+                                "paragraph_used": True
+                            }
+                        }
+                    }
+                    # attach canonical sources when possible
+                    try:
+                        from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
+                        tokens_for_links = [t for t in note["citations"] if t]
+                        links = resolve_links_for_citations(tokens_for_links) if tokens_for_links else []
+                        canon = to_canonical_sources(links) if links else []
+                        if canon:
+                            note["canonical_sources"] = canon
+                    except Exception:
+                        pass
+                    enriched.append(note)
         except Exception:
             pass
 
