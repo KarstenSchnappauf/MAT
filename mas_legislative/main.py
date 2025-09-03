@@ -39,6 +39,7 @@ from graph.mas_graph_faiss import build_faiss_graph
 from config import OUTPUT_REPORT, OUTPUT_DIR
 from utils.logger import logger
 from tools import md_to_pdf as mdpdf
+from datetime import datetime
 
 def main():
     parser = argparse.ArgumentParser(description="Run Legislative MAS (PDF or prompt-only)")
@@ -202,6 +203,35 @@ def main():
                     pass
         except Exception:
             pass
+
+        # RFI: Retrieval Fitness Index — append CSV, print to CLI, add to report
+        try:
+            from mas_legislative.tools.rfi_metrics import compute_rfi_from_state, append_rfi_csv
+            metrics = compute_rfi_from_state(final_state)
+            rfi_csv = "/Users/karsten/MAT/reports/eval_results_RFI.csv"
+            meta = {
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
+                "pdf_path": args.pdf_path or "",
+                "report_path": args.output,
+            }
+            append_rfi_csv(rfi_csv, meta, metrics)
+            # CLI print under total duration
+            print(f"RFI: {metrics.get('RFI', 0.0):.3f}  | PAC {metrics.get('PAC',0.0):.2f}  HMQ {metrics.get('HMQ',0.0):.2f}  LMR {metrics.get('LMR',0.0):.2f}  CRR {metrics.get('CRR',0.0):.2f}  DEA {metrics.get('DEA',0.0):.2f}  TAS {metrics.get('TAS',0.0):.2f}")
+            # Append to report footer
+            try:
+                with open(args.output, "a", encoding="utf-8") as f:
+                    f.write("\n### Retrieval Fitness Index (RFI)\n")
+                    f.write(f"RFI: {metrics.get('RFI', 0.0):.3f}\n")
+                    f.write(f"- PAC (PDF Anchor Coverage): {metrics.get('PAC', 0.0):.2f}\n")
+                    f.write(f"- HMQ (Hybrid Match Quality): {metrics.get('HMQ', 0.0):.2f}\n")
+                    f.write(f"- LMR (Law‑Hint/ECLI/CELEX Rate): {metrics.get('LMR', 0.0):.2f}\n")
+                    f.write(f"- CRR (Canonical Resolution Rate): {metrics.get('CRR', 0.0):.2f}\n")
+                    f.write(f"- DEA (Dual‑Evidence Availability): {metrics.get('DEA', 0.0):.2f}\n")
+                    f.write(f"- TAS (Tavily Authority Score): {metrics.get('TAS', 0.0):.2f}\n")
+            except Exception:
+                pass
+        except Exception as rfi_err:
+            logger.log_error("EVAL", rfi_err, {"action": "rfi_metrics"})
 
         # Optional evaluation: RAGAS (default) or LCGS when RAGAS=0
         if args.eval:

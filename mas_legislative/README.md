@@ -141,10 +141,10 @@ HYDE_ALLOW_GENERAL=0               # optionally allow for very short general que
 Note: For `o3-*` models HyDE uses `max_completion_tokens` (not `max_tokens`) to comply with the OpenAI API; fallback to `max_tokens` is applied for non‑o3 models.
 
 Scientific motivation for key components:
-- Cross‑encoder reranking improves top‑rank precision after a fast first stage (bi‑encoder/lexical). _“Passage re‑ranking with BERT … significantly improves accuracy over strong baselines.”_ (`https://arxiv.org/abs/1901.04085`)
-- Hybrid dense+lexical retrieval is robust across corpora; BEIR shows consistent gains from re‑rankers on diverse datasets. _“Cross‑encoders consistently improve top‑K precision.”_ (`https://arxiv.org/abs/2104.08663`)
-- Parameter‑adaptive RAG (e.g., higher TopN, retries) raises recall under difficult queries (cf. HyPA‑RAG). _“Adaptive retrieval policies can improve both recall and downstream faithfulness.”_ (`https://arxiv.org/abs/2504.01840` as evidence‑level perspective; see also `HyPA‑RAG` NAACL Industry Track.)
-- HyDE generate‑then‑retrieve improves dense recall for anchor‑poor queries by adding a hypothetical passage embedding, while reranking controls precision. _“We propose HyDE … generating a hypothetical answer to form a better query representation, improving retrieval.”_ (`https://arxiv.org/abs/2212.10496`)
+- Cross‑encoder reranking improves top‑rank precision after a fast first stage (bi‑encoder/lexical). _"Passage re‑ranking with BERT … significantly improves accuracy over strong baselines."_ (`https://arxiv.org/abs/1901.04085`)
+- Hybrid dense+lexical retrieval is robust across corpora; BEIR shows consistent gains from re‑rankers on diverse datasets. _"Cross‑encoders consistently improve top‑K precision."_ (`https://arxiv.org/abs/2104.08663`)
+- Parameter‑adaptive RAG (e.g., higher TopN, retries) raises recall under difficult queries (cf. HyPA‑RAG). _"Adaptive retrieval policies can improve both recall and downstream faithfulness."_ (`https://arxiv.org/abs/2504.01840` as evidence‑level perspective; see also `HyPA‑RAG` NAACL Industry Track.)
+- HyDE generate‑then‑retrieve improves dense recall for anchor‑poor queries by adding a hypothetical passage embedding, while reranking controls precision. _"We propose HyDE … generating a hypothetical answer to form a better query representation, improving retrieval."_ (`https://arxiv.org/abs/2212.10496`)
 
 ### HyDE (Generate‑then‑Retrieve) — Method, Motivation, and Evidence
 
@@ -155,24 +155,24 @@ How HyDE works in our hybrid pipeline (succinct):
 - Fusion + rerank unchanged: Qdrant hybrid fusion (dense+lexical) proceeds as before; the cross‑encoder reranker (always on) re‑orders candidates, preserving precision.
 
 Design rationale (why we integrated HyDE):
-- Anchor‑poor legal queries (e.g., “§ 2 Abs. 1”) often underperform on dense retrieval when a law hint is missing. Generating a short, law‑hint‑aware hypothetical passage helps position the dense vector in a more semantically specific region before hybrid fusion and reranking.
+- Anchor‑poor legal queries (e.g., "§ 2 Abs. 1") often underperform on dense retrieval when a law hint is missing. Generating a short, law‑hint‑aware hypothetical passage helps position the dense vector in a more semantically specific region before hybrid fusion and reranking.
 - HyDE complements—but does not replace—our law‑hint resolver and metadata filters; it increases recall for the dense stage while the cross‑encoder reranker safeguards precision at the top ranks.
 - The approach is conservative by construction: a single short snippet, blend capped by `HYDE_BLEND_ALPHA`, no influence on sparse tokens, and never surfaced as report evidence.
 
 Safety and controls:
-- Law‑hint constraint: If a law hint can be inferred (e.g., “KSG”, “AEUV”), it is passed to the HyDE prompt to reduce drift.
+- Law‑hint constraint: If a law hint can be inferred (e.g., "KSG", "AEUV"), it is passed to the HyDE prompt to reduce drift.
 - Hard gating: No HyDE when robust anchors (pinpoints, CELEX, ECLI) are present; this avoids unnecessary generation.
 - Evidence firewall: HyDE text is explicitly excluded from evidence capture and never rendered in reports.
 - Observability: CLI logs include `hyde_used`, `hyde_text_len`, and cosine diagnostics of the blend (base↔HyDE, base↔blended) for auditability.
 
-Expected impact (empirical priors and our system’s measurement plan):
+Expected impact (empirical priors and our system's measurement plan):
 - Retrieval recall/coverage: modest gains for anchor‑poor queries by improving the dense‑candidate pool feeding the reranker. We monitor RAGAS Coverage and internal coverage proxies.
 - Precision at top‑k (post‑rerank): neutral to slightly positive due to a better candidate set; reranking remains the precision gate.
 - Latency: small overhead (+3–6% typical), as HyDE runs only on gated cases and generates minimal text.
 
 Implementation summary (system alignment):
 - Dense only: HyDE alters only the dense vector; sparse vector and tokens remain as from the original query.
-- Hybrid fusion unchanged: We continue to use Qdrant’s hybrid fusion (RRF) and our cross‑encoder reranker.
+- Hybrid fusion unchanged: We continue to use Qdrant's hybrid fusion (RRF) and our cross‑encoder reranker.
 - Configurability: All knobs centrally in `config.py`; defaults prioritize safety and reproducibility.
 
 Methodological grounding (APA citations):
@@ -183,9 +183,9 @@ Methodological grounding (APA citations):
 Operational note: HyDE CLI logs now include agent correlation where applicable (see Logging section below).
 
 Short quotes (for thesis traceability):
-- HyDE: “*We propose generating a hypothetical answer to the question and using it as the query for retrieval.*” (Gao et al., 2022)
-- BERT reranking: “*BERT‑based re‑ranking substantially improves ranking quality compared to strong baselines on MS MARCO.*” (Nogueira & Cho, 2019)
-- BEIR: “*Cross‑encoders consistently improve top‑K precision across diverse datasets.*” (Thakur et al., 2021)
+- HyDE: "We propose generating a hypothetical answer to the question and using it as the query for retrieval." (Gao et al., 2022)
+- BERT reranking: "BERT‑based re‑ranking substantially improves ranking quality compared to strong baselines on MS MARCO." (Nogueira & Cho, 2019)
+- BEIR: "Cross‑encoders consistently improve top‑K precision across diverse datasets." (Thakur et al., 2021)
 
 Mini‑flow (where HyDE fits):
 ```mermaid
@@ -214,26 +214,26 @@ Sequence: Collision → Judge → Router → Support agents → Validation → E
 
 ### Evidence & Citation Policy (quotes, canonicals, pinpoints)
 - Under each cited norm, the reporter inserts a short source‑exact quote window (≤ 3 sentences, italics, in quotes) and the canonical URL.
-- For tables, a compact block “Quellenzitate (zu obiger Tabelle)” aggregates up to 8 quotes+URLs.
+- For tables, a compact block "Quellenzitate (zu obiger Tabelle)" aggregates up to 8 quotes+URLs.
 - In conflict‑description table cells and detailed analysis, inline quotes are embedded alongside canonicals.
 
 Scientific basis for evidence‑first rendering:
-- RAGAS: _“Faithfulness and coverage correlate strongly with human judgments.”_ (`https://arxiv.org/abs/2403.13649`)
-- AIS/Attribution: _“Attributable to Identified Sources”_ is a core criterion for verifiable claims (Rashkin et al., 2023).
+- RAGAS: _"Faithfulness and coverage correlate strongly with human judgments."_ (`https://arxiv.org/abs/2403.13649`)
+- AIS/Attribution: _"Attributable to Identified Sources"_ is a core criterion for verifiable claims (Rashkin et al., 2023).
 
 ---
 
 ### Evaluation Methods (RAGAS default; LCGS optional)
 RAGAS (default):
 - Measures faithfulness (entailment), context recall (coverage), and semantic similarity (e.g., BERTScore) between report and reference PDF.
-- BERTScore supports robust semantic similarity across paraphrases. _“BERTScore … correlates with human judgments.”_ (`https://arxiv.org/abs/1904.09675`)
+- BERTScore supports robust semantic similarity across paraphrases. _"BERTScore … correlates with human judgments."_ (`https://arxiv.org/abs/1904.09675`)
 
 LCGS (optional):
 - Content‑only: verifies whether predicted pinpoints (articles/paragraphs/Rn.) can be located in the gold PDF via hybrid FAISS search.
 - Aggregates detection (collisions/gaps), doctrine/hierarchy, and evidence submetrics; penalties for hierarchy/remedy mismatches.
 
 Calibration (ECE):
-- We track Expected Calibration Error with reliability curves to monitor confidence alignment. _“Calibration measures the discrepancy between predicted confidence and accuracy.”_ (`https://arxiv.org/abs/1706.04599`)
+- We track Expected Calibration Error with reliability curves to monitor confidence alignment. _"Calibration measures the discrepancy between predicted confidence and accuracy."_ (`https://arxiv.org/abs/1706.04599`)
 
 Evaluation flows:
 ```mermaid
@@ -268,7 +268,7 @@ sequenceDiagram
 ```
 
 Standards:
-- JSON‑RPC 2.0: “stateless, light‑weight RPC protocol.” (`https://www.jsonrpc.org/specification`)
+- JSON‑RPC 2.0: "stateless, light‑weight RPC protocol." (`https://www.jsonrpc.org/specification`)
 - Server‑Sent Events (SSE): WHATWG Living Standard (`https://html.spec.whatwg.org/multipage/server-sent-events.html`)
 
 ---
@@ -295,23 +295,23 @@ Rationale (APA): Evidence‑level rendering aligns with LRAGE (Park et al., 2025
 ---
 
 ### Scientific Rationale (selected decisions → sources)
-- Multi‑agent orchestration with planning and verification improves reliability on complex tasks. _“Expert‑designed pipelines with specialized roles yield markedly higher accuracy.”_ (cf. EMNLP 2024 multi‑agent insights; NVIDIA STaRA reports).
-- Evidence‑first evaluation: LRAGE advocates evidence‑level measurements; we enforce pinpoints and render quote windows to align with “attributable” claims. _“Legal RAG evaluation at citation granularity.”_ (`https://arxiv.org/abs/2504.01840`)
+- Multi‑agent orchestration with planning and verification improves reliability on complex tasks. _"Expert‑designed pipelines with specialized roles yield markedly higher accuracy."_ (cf. EMNLP 2024 multi‑agent insights; NVIDIA STaRA reports).
+- Evidence‑first evaluation: LRAGE advocates evidence‑level measurements; we enforce pinpoints and render quote windows to align with "attributable" claims. _"Legal RAG evaluation at citation granularity."_ (`https://arxiv.org/abs/2504.01840`)
 - Cross‑encoder reranking and hybrid retrieval: improves early precision/top‑K ranking (Nogueira & Cho 2019; BEIR 2021). (`https://arxiv.org/abs/1901.04085`, `https://arxiv.org/abs/2104.08663`)
-- Adaptive retrieval policies (HyPA‑RAG, NAACL 2025) justify dynamic strategy selection, expansion, and performance‑aware reranking. _“Adaptive retrieval policies can improve both recall and downstream faithfulness.”_ (`https://arxiv.org/abs/2504.01840`)
-- Multi‑agent collaboration with online feedback loops improves outcome quality (EMNLP 2024; NVIDIA STaRA). _“Expert‑designed pipelines with specialized roles yield markedly higher accuracy.”_
+- Adaptive retrieval policies (HyPA‑RAG, NAACL 2025) justify dynamic strategy selection, expansion, and performance‑aware reranking. _"Adaptive retrieval policies can improve both recall and downstream faithfulness."_ (`https://arxiv.org/abs/2504.01840`)
+- Multi‑agent collaboration with online feedback loops improves outcome quality (EMNLP 2024; NVIDIA STaRA). _"Expert‑designed pipelines with specialized roles yield markedly higher accuracy."_
 - Calibration monitoring: ECE tracks the confidence‑accuracy gap, crucial for risk‑bearing outputs. (`https://arxiv.org/abs/1706.04599`)
-- Online strategy sharing in multi‑agent systems increases reliability by reusing proven patterns (EMNLP 2024 Multi‑Agent Insights; NVIDIA STaRA). _“Expert‑designed pipelines with specialized roles yield markedly higher accuracy on complex tasks.”_
+- Online strategy sharing in multi‑agent systems increases reliability by reusing proven patterns (EMNLP 2024 Multi‑Agent Insights; NVIDIA STaRA). _"Expert‑designed pipelines with specialized roles yield markedly higher accuracy on complex tasks."_
 
 ---
 
 ### References (canonical URLs; short quotes)
-- RAGAS — Es et al., 2024. _“We propose RAGAS, a framework to evaluate retrieval‑augmented generation systems with metrics for faithfulness and context relevance.”_ `https://arxiv.org/abs/2403.13649`
-- BERTScore — Zhang et al., 2020. _“BERTScore computes token‑level similarity with contextual embeddings and correlates strongly with human judgment.”_ `https://arxiv.org/abs/1904.09675`
-- Passage Re‑ranking with BERT — Nogueira & Cho, 2019. _“BERT‑based re‑ranking substantially improves ranking quality compared to strong baselines on MS MARCO.”_ `https://arxiv.org/abs/1901.04085`
-- BEIR — Thakur et al., 2021. _“A heterogeneous benchmark for zero‑shot evaluation of information retrieval models across diverse datasets.”_ `https://arxiv.org/abs/2104.08663`
-- ECE — Guo et al., 2017. _“Modern neural networks, though accurate, are often poorly calibrated; we study calibration and improve it with temperature scaling.”_ `https://arxiv.org/abs/1706.04599`
-- LRAGE — Park et al., 2025. _“Evidence‑level evaluation at citation granularity for legal RAG systems.”_ `https://arxiv.org/abs/2504.01840`
+- RAGAS — Es et al., 2024. _"We propose RAGAS, a framework to evaluate retrieval‑augmented generation systems with metrics for faithfulness and context relevance."_ `https://arxiv.org/abs/2403.13649`
+- BERTScore — Zhang et al., 2020. _"BERTScore computes token‑level similarity with contextual embeddings and correlates strongly with human judgment."_ `https://arxiv.org/abs/1904.09675`
+- Passage Re‑ranking with BERT — Nogueira & Cho, 2019. _"BERT‑based re‑ranking substantially improves ranking quality compared to strong baselines on MS MARCO."_ `https://arxiv.org/abs/1901.04085`
+- BEIR — Thakur et al., 2021. _"A heterogeneous benchmark for zero‑shot evaluation of information retrieval models across diverse datasets."_ `https://arxiv.org/abs/2104.08663`
+- ECE — Guo et al., 2017. _"Modern neural networks, though accurate, are often poorly calibrated; we study calibration and improve it with temperature scaling."_ `https://arxiv.org/abs/1706.04599`
+- LRAGE — Park et al., 2025. _"Evidence‑level evaluation at citation granularity for legal RAG systems."_ `https://arxiv.org/abs/2504.01840`
 - JSON‑RPC Spec: `https://www.jsonrpc.org/specification`
 - WHATWG SSE: `https://html.spec.whatwg.org/multipage/server-sent-events.html`
 - Handbuch der Rechtsförmlichkeit (BMJ/BMI): official PDF (canonical); EU Joint Practical Guide (Publications Office); OECD Regulatory Policy (2012; 2015).
@@ -946,7 +946,7 @@ Wir adaptieren das RAGAS‑Paradigma (retrieval‑grounded assessment) auf Repor
 - **Context Recall (Coverage)**: Anteil Report‑Sätze mit hinreichender Gold‑Unterstützung (Nearest‑Neighbor per Cosine und chrF‑Schwelle). Misst Abdeckung des Referenzinhalts.
 - **Semantic Similarity (BERTScore‑F1)**: Semantische Nähe (kontextuelle Embeddings), robust gegen Paraphrasen.
 - **Hallucination Rate**: 1 − Faithfulness.
-- **Context Precision (optional)**: Anteil „starker“ Matches (gleichzeitig hohe Cosine+chrF), als Präzisions‑Proxy.
+- **Context Precision (optional)**: Anteil „starker" Matches (gleichzeitig hohe Cosine+chrF), als Präzisions‑Proxy.
 
 Implementationsskizze (vereinfacht):
 - Satzsegmentierung Report/Gold → multilingual Sentence‑Embeddings (z. B. `paraphrase-multilingual-mpnet-base-v2`) → Cosine‑Top‑Match pro Report‑Satz; zusätzlich chrF.
@@ -956,9 +956,9 @@ Implementationsskizze (vereinfacht):
 
 Schwellen (Startwerte, erfahrungsbasiert):
 - τcos = 0.80; τchrf = 0.45.
-- „Gut“: Faithfulness ≥ 0.80, Coverage ≥ 0.70, BERTScore‑F1 ≥ 0.75.
-- „Warn“: Werte knapp unter den Schwellen.
-- „Schwach“: Faithfulness < 0.60 oder Coverage < 0.50.
+- „Gut": Faithfulness ≥ 0.80, Coverage ≥ 0.70, BERTScore‑F1 ≥ 0.75.
+- „Warn": Werte knapp unter den Schwellen.
+- „Schwach": Faithfulness < 0.60 oder Coverage < 0.50.
 
 CSV/CLI‑Integration:
 - Standard‑Run: `--eval --eval-pdf GOLD.pdf` schreibt `eval_mode=RAGAS` mit Feldern `faithfulness, coverage, bertscore_f1, hallucination_rate, context_precision` in `reports/eval_results.csv`.
@@ -980,7 +980,7 @@ Referenzen (mit Kanonicals):
 - Reimers, N., & Gurevych, I. (2019). Sentence‑BERT. `https://arxiv.org/abs/1908.10084`
 
 ### Warum RAGAS (und wann LCGS)?
-- **Praktikabilität**: In vielen realen Vergleichen (Report ↔ Policy/Referenz) fehlen gerichtliche Pinpoints → LCGS (pinpoint‑first) wird „unterversorgt“ und fällt zu streng aus.
+- **Praktikabilität**: In vielen realen Vergleichen (Report ↔ Policy/Referenz) fehlen gerichtliche Pinpoints → LCGS (pinpoint‑first) wird „unterversorgt" und fällt zu streng aus.
 - **Robustheit**: RAGAS misst inhaltliche Deckung und Belegtreue ohne zwingende ECLI/§/Art.‑Pinpoints.
 - **Komplementarität**: LCGS bleibt sinnvoll, wenn Gold ein Urteil/Gesetz mit klaren Pinpoints ist. Daher: RAGAS=Default, LCGS optional (RAGAS=0) für gerichtliche Golds.
 
@@ -1838,7 +1838,7 @@ Note: Qdrant's `payload_schema` is intentionally empty to allow evolution of leg
 - How it works (high level):
   - After the initial hybrid search, the system inspects the top results for explicit references from Qdrant payload (`metadata.references`, when present) and, as a fallback, extracts pinpoints via regex from `content` (e.g., `§ 13 Abs. 1`, `Art. 23 AEUV`).
   - For a small number of extracted reference queries, it issues follow-up hybrid searches and merges strong matches back into the result set (normalized score filter and strict de-duplication by `(id, collection)`).
-  - This enables a light “cascade” across related norms without noisy expansion.
+  - This enables a light "cascade" across related norms without noisy expansion.
 - Configuration (env, defaults in `config.py`):
   - `ENABLE_REFERENCE_EXPANSION=1` — turns the cascade on/off
   - `REFERENCE_EXPANSION_MAX_FOLLOWUPS=6` — max number of follow-up results accepted
@@ -2201,10 +2201,10 @@ Each analysis provides:
 
 ### Why (argumentation)
 
-- Selektiver Kontext vor der Generierung reduziert Halluzinationen und Off‑Topic‑Evidenz. Wie verifizierungszentrierte RAG‑Arbeiten betonen, sollte Attribution an belastbare Snippets vor der Antwort erzwungen werden: _“Attribution and self‑verification before answer generation reduces unsupported claims.”_ (vgl. Self‑RAG, Asai et al., 2023)
-- Verifikations‑Ketten (Chain‑of‑Verification) erhöhen Faktentreue durch eine explizite Nachprüfungsphase: _“A dedicated verification pass catches and corrects factual errors that evade the initial generation.”_ (OpenAI, 2024, Chain‑of‑Verification)
-- Korrekturschleifen im RAG‑Stil (CRAG) priorisieren zielgerichtete Re‑tries statt ungerichteter Wiederholungen: _“Corrective retrieval focuses the next attempt on missing evidence rather than repeating the same failure mode.”_ (CRAG, 2024)
-- Multi‑Agenten‑Pipelines (z. B. STaRA/NVIDIA) berichten erhebliche Genauigkeitsgewinne durch Rollen‑Trennung und orchestrierte QA: _“Expert‑designed pipelines with specialized roles yield markedly higher accuracy on complex tasks.”_ (NVIDIA Developer, STaRA)
+- Selektiver Kontext vor der Generierung reduziert Halluzinationen und Off‑Topic‑Evidenz. Wie verifizierungszentrierte RAG‑Arbeiten betonen, sollte Attribution an belastbare Snippets vor der Antwort erzwungen werden: _"Attribution and self‑verification before answer generation reduces unsupported claims."_ (vgl. Self‑RAG, Asai et al., 2023)
+- Verifikations‑Ketten (Chain‑of‑Verification) erhöhen Faktentreue durch eine explizite Nachprüfungsphase: _"A dedicated verification pass catches and corrects factual errors that evade the initial generation."_ (OpenAI, 2024, Chain‑of‑Verification)
+- Korrekturschleifen im RAG‑Stil (CRAG) priorisieren zielgerichtete Re‑tries statt ungerichteter Wiederholungen: _"Corrective retrieval focuses the next attempt on missing evidence rather than repeating the same failure mode."_ (CRAG, 2024)
+- Multi‑Agenten‑Pipelines (z. B. STaRA/NVIDIA) berichten erhebliche Genauigkeitsgewinne durch Rollen‑Trennung und orchestrierte QA: _"Expert‑designed pipelines with specialized roles yield markedly higher accuracy on complex tasks."_ (NVIDIA Developer, STaRA)
 
 Diese Änderungen verankern die bereits vorhandenen Evidence‑/Hierarchy‑Gates noch stärker im Laufzeitpfad: schwaches PDF‑Kontextmaterial wird vorab ausgeschlossen (ContextGate), unzureichende Befunde werden vor ihrer Übernahme verifiziert (COV), und übereinstimmende Agentenbefunde werden gehoben (Konsens).
 
@@ -2697,3 +2697,36 @@ For each agent: Input, Method, Why, Output → Next.
   "parent_law": { "law_abbreviation": "KSG", "file_name": "BJNR…xml" }
 }
 ```
+
+### Evaluation ohne Gold Referenz (RFI)
+
+Wenn kein belastbares Gold‑Dokument vorliegt, misst der Retrieval Fitness Index (RFI) die Evidenz‑Passung des Systems zum übergebenen Gesetzesentwurf. Er bewertet, ob PDF‑Wortlaut, Qdrant‑Sammlungen und (optional) kuratierte Web‑Quellen passend und zitierfähig erschlossen wurden.
+
+- Definition (0–1): RFI = 0.25·PAC + 0.20·HMQ + 0.15·LMR + 0.10·CRR + 0.10·DEA + 0.10·TAS + 0.10·HY
+- Komponenten:
+  - PAC (PDF Anchor Coverage): Anteil validierter Findings mit `details.pdf_section_matches.similarities` ≥1.
+  - HMQ (Hybrid Match Quality): Ø normalized_score der Top‑Treffer in `audit_retrieval` (PDF/Qdrant) nach Fusion+Rerank.
+  - LMR (Law‑Hint/ECLI/CELEX Rate): Anteil Findings mit Pinpoints (ECLI/Rn. oder Art./§+Abs./Satz) in `citations`.
+  - CRR (Canonical Resolution Rate): Anteil Findings mit `canonical_sources[*].canonical_uri` auf amtlichen Domains (gesetze‑im‑internet, EUR‑Lex/CELEX, Curia/BVerfG).
+  - DEA (Dual‑Evidence Availability): Anteil Findings mit Zitatfenster (Original) + URL (aus `norm_evidence` oder `evidence_snippet`/`evidence_url`).
+  - TAS (Tavily Authority Score): Anteil Findings mit Web‑Quellen von Whitelist‑Domains (nur wenn Web aktiv war).
+  - HY (HyDE Yield): optionaler Beitrag (derzeit 0.0), ΔRecall@k durch HyDE‑Blend auf ankerarmen Queries.
+  - RR (Redundancy Ratio, diagnostisch): 1 − unique(doc_id,collection)/total in `audit_retrieval` (nicht in aktueller RFI‑Gewichtung).
+
+Interpretation:
+- 0.80–1.00: starke Evidenzanbindung (viel PDF‑Bezug, präzise Pinpoints, amtliche Canonicals, hohe Top‑Score‑Qualität)
+- 0.60–0.79: solide Grundlage, einzelne Lücken
+- <0.60: deutliche Defizite bei Deckung oder Belegschärfe
+
+Risiken/Limitierungen:
+- HMQ ist Relevanz‑Proxy, kein Wahrheitsbeweis; Domain‑Bias zugunsten amtlicher Quellen (CRR/TAS); HY nur optional und strikt gerankt; RFI prüft Evidenz‑Passung, nicht dogmatische Richtigkeit (dafür RAGAS/LCGS).
+
+Implementierung:
+- Berechnung in `tools/rfi_metrics.py`; Persistenz in `reports/eval_results_RFI.csv`; CLI‑Ausgabe unter „Gesamtdauer"; Report‑Footer „Retrieval Fitness Index (RFI)" mit Teilwerten.
+
+Literatur (APA):
+- Gao, L., Ma, X., Lin, J., & Callan, J. (2022). Precise zero‑shot dense retrieval without relevance labels (HyDE). arXiv:2212.10496. https://arxiv.org/abs/2212.10496
+- Nogueira, R., & Cho, K. (2019). Passage re‑ranking with BERT. arXiv:1901.04085. https://arxiv.org/abs/1901.04085
+- Thakur, N., Reimers, N., Daxenberger, J., & Gurevych, I. (2021). BEIR: A heterogeneous benchmark for zero‑shot evaluation. arXiv:2104.08663. https://arxiv.org/abs/2104.08663
+- Rashkin, H., et al. (2023). Measuring Attributable to Identified Sources. Computational Linguistics. https://doi.org/10.1162/coli_a_00467
+- Park, M., Oh, H., Choi, E., & Hwang, W. (2025). LRAGE: Legal Retrieval Augmented Generation Evaluation Tool. arXiv:2504.01840. https://arxiv.org/abs/2504.01840

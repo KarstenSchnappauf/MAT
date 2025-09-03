@@ -3,6 +3,8 @@ import json
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from enum import Enum
+from mas_legislative.utils.runlog import append_record, get_default_audit_path
+from mas_legislative.agents.base import RunRecord, MetaInfo, AuditLogLevel, Finding
 
 class LogLevel(Enum):
     DEBUG = "DEBUG"
@@ -170,6 +172,20 @@ class AgentLogger:
         indent_str = "  " * indent
         for line in message.split('\n'):
             print(f"{indent_str}{line}")
+        # Mirror console output into audit JSONL as lightweight log lines
+        try:
+            fp = get_default_audit_path()
+            rr = RunRecord.empty_record(query="CLI_LOG", meta=MetaInfo(
+                jurisdiction_set=["DE:bund", "EU:union"],
+                index_version="logs",
+                as_of_date=datetime.now().date().isoformat(),
+                backbone_model="logger",
+                agents_enabled=["LOGGER"],
+            ))
+            rr.finding = Finding(issue=message[:4000], confidence=0.0)
+            append_record(rr, filepath=fp)
+        except Exception:
+            pass
     
     def log_workflow_start(self, pdf_path: str, output_path: str):
         """Log workflow initialization"""

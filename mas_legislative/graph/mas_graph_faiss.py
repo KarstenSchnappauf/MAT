@@ -27,7 +27,7 @@ from mas_legislative.tools.faiss_pdf_store import (
 )
 from mas_legislative.agents.planner_agent import AdvancedPlannerAgent
 from mas_legislative.agents.base import Finding, ConfidenceMetrics, AgentScratchpad
-from mas_legislative.config import TOP_K
+from mas_legislative.config import TOP_K, QDRANT_COLLECTION
 from mas_legislative.agents.constitution_eu_verifier import ConstitutionEUVerifier
 from mas_legislative.agents.collision_detector import AdvancedCollisionDetector
 from mas_legislative.agents.delegation_checker import AdvancedDelegationChecker
@@ -368,6 +368,14 @@ def build_faiss_graph():
                 "expected_complexity": planning_result.get("expected_complexity", "medium"),
                 "pdf_text_length": len(state.get("pdf_text", "")),
                 "analysis_type": "enhanced_collision_detection",
+                # Early metric targets for agents to optimize towards
+                "metrics_targets": {
+                    "has_pinpoint": True,
+                    "dual_evidence_ok": True,
+                    "has_canonical_official": True,
+                    "require_explanation": True,
+                    "min_confidence": 0.65,
+                },
             },
         )
 
@@ -886,6 +894,25 @@ def build_faiss_graph():
                                 finding['canonical_sources'] = canon
                             elif hasattr(finding, 'canonical_sources'):
                                 finding.canonical_sources = canon  # type: ignore[attr-defined]
+                    except Exception:
+                        pass
+                    # 2b) LangChain-native micro-improvement towards metric targets
+                    try:
+                        targets = (getattr(scratchpad, 'shared_context', {}) or {}).get('metrics_targets', {})
+                        if targets:
+                            from mas_legislative.agents.base import BaseAgent as _BA
+                            improver = _BA.__new__(_BA)
+                            improved = _BA.improve_towards_metrics(improver, finding=finding, context=context_text, metrics=targets)
+                            def _score(f):
+                                try:
+                                    pins = len((f.get('citations') if isinstance(f, dict) else getattr(f, 'citations', [])) or [])
+                                    det = f.get('details') if isinstance(f, dict) else (getattr(f, 'details', {}) or {})
+                                    expl = len(det.get('explanation', '') or '')
+                                    return pins * 2 + expl
+                                except Exception:
+                                    return len((f.get('citations') if isinstance(f, dict) else getattr(f, 'citations', [])) or [])
+                            if _score(improved) > _score(finding):
+                                finding = improved
                     except Exception:
                         pass
                     # 3) Dual evidence via curated deep research (quote window)
@@ -2222,13 +2249,21 @@ def build_faiss_graph():
                 logger.log_error("EXPLAINER", e, {"action": "dashboard_generation"})
                 dashboard_report = "# Dashboard-Generierung fehlgeschlagen\n\nFehler beim Erstellen des Kollisions-Dashboards."
 
-        # Combine dashboard with regular findings for comprehensive report
+        # Combine dashboard with regular findings and ensure PDF context presence
         if dashboard_report:
             combined_input = f"COLLISION_DASHBOARD:\n{dashboard_report}\n\nDETAILED_FINDINGS:\n{findings_json}"
             logger.log_agent_progress("EXPLAINER", "Dashboard integration", 
                                     f"Integrated collision dashboard with {len(scratchpad.collision_findings) if scratchpad else 0} collision findings")
         else:
             combined_input = findings_json
+
+        # Strong guarantee: mark that a PDF is expected to be available for the explainer
+        try:
+            pdf_hint = str(state.get("pdf_path") or "").strip()
+            if pdf_hint:
+                combined_input = f"INPUT_PDF_PATH: {pdf_hint}\n\n" + combined_input
+        except Exception:
+            pass
 
         # Determine if web search should be used
         should_use_web = should_use_web_search_for_report(state["findings"])
@@ -2282,11 +2317,21 @@ def build_faiss_graph():
                                             f"Incorporating user instructions: {custom_prompt[:100]}{'...' if len(custom_prompt) > 100 else ''}")
                     report_md = explainer.run_with_custom_prompt(combined_input, custom_prompt)
                 else:
-                    # Deterministic, structured renderer (no placeholders)
+                    # Deterministic, structured renderer requires pure JSON input
                     try:
-                        report_md = explainer.render_structured_report(combined_input)
+                        report_md = explainer.render_structured_report(findings_json)
                     except Exception:
+                        # Fallback may consume combined_input (includes dashboard text)
                         report_md = explainer.run(combined_input, custom_prompt=custom_prompt)
+
+            # If a PDF was actually provided, remove any generic "Hinweis zur Datenlage" disclaimer
+            try:
+                has_pdf = bool(state.get("pdf_path")) and os.path.exists(str(state.get("pdf_path")))
+                if has_pdf and isinstance(report_md, str):
+                    import re as _re
+                    report_md = _re.sub(r"(?:\n|^)Hinweis zur Datenlage:[\s\S]*?(?=\n\s*\n|\n##\s|\Z)", "\n\n", report_md)
+            except Exception:
+                pass
 
             # Replace technical note with accurate architecture info and explicit evaluation scope when applicable
             if state.get("faiss_available", False):
@@ -2645,6 +2690,8 @@ def build_faiss_graph():
         return {"pending_retrieval_plan": {}}
 
     g.add_node("execute_retrieval_plan", execute_retrieval_plan)
+    # Ensure the ToolNode is not a dead-end: after execution, route back to the router
+    g.add_edge("execute_retrieval_plan", "route")
 
     def _after_judge_branch(state) -> str:
         plan = state.get("pending_retrieval_plan") or {}

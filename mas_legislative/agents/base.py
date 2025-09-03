@@ -429,6 +429,33 @@ class BaseAgent(ABC):
             pass
         return finding
 
+    # LangChain-native helper: targeted improvement chain guided by metric targets
+    def improve_towards_metrics(self, finding: Finding, context: str, metrics: Dict[str, Any]) -> Finding:
+        """Use a lightweight LC chain to steer the LLM to satisfy metrics_targets (pinpoint, dual-evidence, canonical, explanation)."""
+        try:
+            from langchain_openai import ChatOpenAI
+            from langchain.prompts import ChatPromptTemplate
+            from mas_legislative.config import OPENAI_API_KEY
+            llm = ChatOpenAI(model=self.model_name if hasattr(self, 'model_name') else 'gpt-5', temperature=0, openai_api_key=OPENAI_API_KEY)
+            prompt = ChatPromptTemplate.from_messages([
+                ("system", "Du verbesserst ein juristisches Finding gezielt, um definierte Qualitätsmetriken zu erfüllen. Antworte strikt als JSON."),
+                ("human", (
+                    "METRICS_TARGETS:\n{metrics}\n\n"
+                    "FINDING(JSON):\n{finding}\n\n"
+                    "CONTEXT:\n{context}\n\n"
+                    "Aufgabe: Ergänze präzise Pinpoints (ECLI/Rn. oder §/Art.+Abs./Satz), füge ein kurzes Zitatfenster mit kanonischer URL hinzu und vervollständige eine ≥3‑satzige Begründung. Halte Schema von FINDING bei. Nur JSON ausgeben."
+                )),
+            ])
+            raw = (prompt | llm | (lambda x: x.content)).invoke({
+                "metrics": json.dumps(metrics, ensure_ascii=False),
+                "finding": json.dumps(finding.dict() if hasattr(finding, 'dict') else finding, ensure_ascii=False),
+                "context": context[:2000],
+            })
+            data = json.loads(raw.strip())
+            return Finding(**data)
+        except Exception:
+            return finding
+
     def run_enhanced_reflection_cycle(self, chunk: str, context: str, initial_finding: Finding, 
                                     max_iterations: int = None, custom_prompt: str = "") -> Finding:
         """

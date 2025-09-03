@@ -641,6 +641,13 @@ class ExplainerAgent(BaseAgent):
         except Exception:
             pass
 
+        # Ensure the legacy full gaps table section is not present at the end of the report
+        try:
+            import re as _re
+            md = _re.sub(r"\n##\s*3\.2\s*Lückenanalyse\s*\(vollständig\)[\s\S]*?(?=\n##\s|\Z)", "", md)
+        except Exception:
+            pass
+
         # Append Audit-Argumentation referencing overlap and trace-ids
         try:
             data = parsed_findings_data if parsed_findings_data is not None else self._safe_parse_findings_payload(findings_json)
