@@ -164,16 +164,18 @@ class TavilyLegalSearch:
                 # Execute search with German legal context (extended domain whitelist)
                 # Domain targeting from curated legal sources
                 domain_whitelist = WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST
-                enhanced_query = (
-                    f"Deutschland Recht Gesetz {query} " + " OR ".join(domain_whitelist)
-                )
+                enhanced_query = f"Deutschland Recht Gesetz {query}"
+                # Prefer API-side domain inclusion when supported by Tavily tool
+                include_domains = list({d.replace('site:', '').replace('https://', '').replace('http://','') for d in domain_whitelist})
                 results_raw = None
                 try:
                     # Preferred path for Tool API
-                    results_raw = self.search_tool.invoke({"query": enhanced_query})
+                    results_raw = self.search_tool.invoke({"query": enhanced_query, "include_domains": include_domains, "search_depth": "advanced", "max_results": 6})
                 except Exception:
                     # Fallback: some versions expect a plain string
-                    results_raw = self.search_tool.run(enhanced_query)
+                    # emulate include_domains by appending simple site: filters
+                    site_filters = " OR ".join([f"site:{d}" for d in include_domains])
+                    results_raw = self.search_tool.run(f"{enhanced_query} {site_filters}")
 
                 normalized = self._normalize_tool_output(results_raw)
                 processed_results = self._process_search_results(normalized, query)
@@ -293,7 +295,7 @@ class TavilyLegalSearch:
             query_parts.append(context[:100])  # Limit context length
         
         domain_whitelist = WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST
-        query = " ".join(query_parts) + " " + " OR ".join(domain_whitelist)
+        query = " ".join(query_parts)
         # If the topic is a pure paragraph/article without law hint and enforcement is on, avoid issuing a useless search
         try:
             import re as _re
@@ -310,9 +312,11 @@ class TavilyLegalSearch:
         try:
             results_raw = None
             try:
-                results_raw = self.search_tool.invoke({"query": query})
+                include_domains = list({d.replace('site:', '').replace('https://', '').replace('http://','') for d in domain_whitelist})
+                results_raw = self.search_tool.invoke({"query": query, "include_domains": include_domains, "search_depth": "advanced", "max_results": 6})
             except Exception:
-                results_raw = self.search_tool.run(query)
+                site_filters = " OR ".join([f"site:{d}" for d in include_domains])
+                results_raw = self.search_tool.run(f"{query} {site_filters}")
 
             normalized = self._normalize_tool_output(results_raw)
             processed_results = self._process_search_results(normalized, topic)

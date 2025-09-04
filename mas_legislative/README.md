@@ -2764,3 +2764,24 @@ Literatur (APA):
 - OpenAI. (2024). Chain‑of‑Verification for LLMs. Technical report/blog. https://openai.com/research
 - Nogueira, R., & Cho, K. (2019). Passage re‑ranking with BERT. arXiv:1901.04085. https://arxiv.org/abs/1901.04085
 - Thakur, N., Reimers, N., Daxenberger, J., & Gurevych, I. (2021). BEIR: A heterogeneous benchmark for zero‑shot evaluation. arXiv:2104.08663. https://arxiv.org/abs/2104.08663
+
+### Live RFI‑Optimierung in der Pipeline (neu)
+
+Was wurde ergänzt:
+- **Live‑RFI in `shared_context`**: Nach der Phase‑1‑Validation wird der Retrieval Fitness Index (PAC, HMQ, LMR, CRR, DEA, TAS, HY, RFI) berechnet und in `scratchpad.shared_context.metrics_current` geschrieben. Zusätzlich stehen binäre Checks (`metrics_checks`: `has_pinpoint`, `dual_evidence_ok`, `has_canonical_official`) bereit.
+- **Agenten‑Strategieableitung**: Prompts/Policies lesen diese Werte und wählen gezielte Schritte: z. B. bei `CRR=0`: Canonical‑Resolver erzwingen; bei `DEA=0`: Zitatfenster aus Top‑Retrievals bauen; bei `TAS=0` und Low‑Conf: autoritative Websuche (Whitelist) aktivieren.
+- **Tavily include_domains**: Websuche nutzt jetzt API‑seitiges `include_domains` (Fallback: `site:` Filter), um Treffer auf `eur-lex.europa.eu`, `curia.europa.eu`, `gesetze-im-internet.de`, `bverfg.de`, `juris.de`, `dejure.org`, `bgbl.de` zu fokussieren.
+
+Warum (begründet durch Literatur):
+- **Self‑RAG / Corrective RAG** koppeln Generieren↔Kritik↔Retrieval an Evidenz‑Zuwachs; Live‑Signale (DEA/CRR/LMR) dienen als objektive Trigger. Asai et al. (2023) zeigen, dass Kritik‑Schleifen die Faktentreue erhöhen, wenn sie evidenzgeführt sind.
+- **Chain‑of‑Verification (CoVe)** nutzt eine zusätzliche Verifikationspassage, um fehlende Belege nachzuziehen; die Checks (`has_pinpoint`, `has_canonical_official`, `dual_evidence_ok`) spiegeln diese Anforderungen explizit wider (OpenAI, 2024).
+- **Cross‑Encoder‑Reranking / BEIR** stützt die Entscheidung, TopN zu erhöhen und Precision @rank zu stabilisieren — wichtig für HMQ und nachgelagerte Canonical‑/DEA‑Schritte (Nogueira & Cho, 2019; Thakur et al., 2021).
+
+Erwartete Wirkung (RFI):
+- **PAC/HMQ** steigen durch Seed‑/Rerank‑Tuning; **LMR/CRR/DEA** steigen durch explizite „Repair‑Steps“ (Pinpoints, Canonicals, Zitatfenster) und Evidence‑Notes; **TAS** steigt durch Whitelist‑Suche via `include_domains`.
+
+APA‑Quellen:
+- Asai, A., et al. (2023). Self‑RAG: Learning to Retrieve, Generate, and Critique for Reliable Text Generation. arXiv:2310.11511. https://arxiv.org/abs/2310.11511
+- OpenAI. (2024). Chain‑of‑Verification. https://openai.com/research
+- Nogueira, R., & Cho, K. (2019). Passage re‑ranking with BERT. arXiv:1901.04085. https://arxiv.org/abs/1901.04085
+- Thakur, N., Reimers, N., Daxenberger, J., & Gurevych, I. (2021). BEIR. arXiv:2104.08663. https://arxiv.org/abs/2104.08663
