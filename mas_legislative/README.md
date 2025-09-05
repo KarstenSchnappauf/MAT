@@ -198,10 +198,9 @@ flowchart LR
   Q[User Query] --> G{Gating: bare anchor?}
   G -- yes --> H[Generate 1-2 sentence HyDE snippet]
   G -- no --> E[Embed query]
-  H --> B[Blend dense vectors (alpha)]
-  
+  H --> B["Blend dense vectors (alpha)"]
   B --> E
-  E --> F[Hybrid Fusion (Qdrant: dense+lexical)]
+  E --> F["Hybrid Fusion (Qdrant: dense+lexical)"]
   F --> R[Cross-Encoder Rerank]
   R --> C[Candidates to Agents]
 ```
