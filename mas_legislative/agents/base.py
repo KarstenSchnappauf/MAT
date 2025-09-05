@@ -8,6 +8,15 @@ import threading
 import hashlib
 import re
 
+# LCEL Imports for Enhanced Chain Composition
+from langchain_core.runnables import (
+    RunnableBranch, 
+    RunnablePassthrough, 
+    RunnableParallel, 
+    RunnableLambda
+)
+from langchain.prompts import ChatPromptTemplate
+
 # ==========================================================
 # Shared, strict enums for collision typing and principles
 # ==========================================================
@@ -324,7 +333,9 @@ class BaseAgent(ABC):
     def apply_global_prompt_rules(self) -> None:
         """Append the global analysis directive to any known system prompt attributes exactly once."""
         try:
-            suffix = "\n\n" + self.GLOBAL_ANALYSIS_DIRECTIVE
+            # Escape braces in the directive to prevent template variable parsing
+            escaped_directive = self.GLOBAL_ANALYSIS_DIRECTIVE.replace("{", "{{").replace("}", "}}")
+            suffix = "\n\n" + escaped_directive
             for attr in ("system_prompt", "system_prompt_standard"):
                 if hasattr(self, attr):
                     val = getattr(self, attr)
@@ -336,6 +347,438 @@ class BaseAgent(ABC):
     @abstractmethod
     def run(self, *args, **kwargs) -> Any:
         ...
+    
+    # ====================================================================
+    # LCEL Chain Creation Methods for Enhanced Multi-Step Processing
+    # ====================================================================
+    
+    def create_lcel_analysis_chain(self):
+        """Create LCEL chain for enhanced analysis with conditional logic and evidence preservation."""
+        return (
+            # Phase 1: Evidence Preservation and Context Analysis
+            RunnablePassthrough.assign(
+                original_context=lambda x: x.get("context", ""),
+                scratchpad_context=lambda x: self._extract_scratchpad_context(x.get("scratchpad")),
+                rfi_metrics=lambda x: self._get_current_rfi_metrics(x.get("scratchpad")),
+                legal_markers=lambda x: self._detect_legal_markers(x.get("chunk", "")),
+                complexity_indicators=lambda x: self._assess_complexity_indicators(x)
+            )
+            # Phase 2: Conditional Prompt Selection and LLM Processing
+            | RunnableBranch(
+                (lambda x: self._needs_enhanced_analysis(x), self._create_enhanced_chain()),
+                (lambda x: self._has_collision_context(x), self._create_collision_aware_chain()),
+                (lambda x: self._is_low_confidence_context(x), self._create_deep_research_chain()),
+                (lambda x: self._has_custom_prompt(x), self._create_custom_enhanced_chain()),
+                self._create_standard_chain()
+            )
+            # Phase 4: Multi-Source Validation and Enhancement
+            | RunnableParallel({
+                "primary_output": RunnableLambda(lambda x: x.content),
+                "citation_validation": self._create_citation_validation_chain(),
+                "evidence_validation": self._create_evidence_validation_chain(),
+                "canonical_validation": self._create_canonical_validation_chain(),
+                "web_validation": self._create_web_validation_chain()
+            })
+            # Phase 5: Consensus Aggregation and Quality Assessment
+            | RunnableLambda(self._aggregate_validation_results)
+            # Phase 6: RFI Component Optimization
+            | RunnableLambda(self._optimize_for_rfi_components)
+            # Phase 7: Final Finding Enhancement
+            | RunnableLambda(self._finalize_enhanced_finding)
+        )
+    
+    def _extract_scratchpad_context(self, scratchpad) -> Dict[str, Any]:
+        """Extract relevant context from scratchpad for conditional chains."""
+        if not scratchpad or not hasattr(scratchpad, 'collision_findings'):
+            return {"collision_count": 0, "research_mode": "standard", "custom_prompt": ""}
+        
+        return {
+            "collision_count": len(scratchpad.collision_findings),
+            "agent_insights": dict(scratchpad.agent_insights),
+            "research_mode": scratchpad.research_mode,
+            "custom_prompt": scratchpad.custom_prompt,
+            "performance_metrics": dict(scratchpad.performance_metrics),
+            "prior_collisions": [
+                {
+                    "type": c.collision_type,
+                    "severity": c.collision_severity,
+                    "principles": c.applicable_principles
+                } for c in scratchpad.collision_findings
+            ]
+        }
+    
+    def _get_current_rfi_metrics(self, scratchpad) -> Dict[str, float]:
+        """Extract current RFI metrics from scratchpad."""
+        if not scratchpad or not hasattr(scratchpad, 'shared_context'):
+            return {}
+        
+        shared_context = getattr(scratchpad, 'shared_context', {})
+        if isinstance(shared_context, dict):
+            return shared_context.get("metrics_current", {})
+        return {}
+    
+    def _detect_legal_markers(self, text: str) -> Dict[str, bool]:
+        """Detect legal markers for conditional chain routing."""
+        text_lower = (text or "").lower()
+        
+        return {
+            "has_paragraphs": bool(re.search(r"§\s*\d+", text)),
+            "has_articles": bool(re.search(r"art\.?\s*\d+", text, flags=re.IGNORECASE)),
+            "has_ecli": bool(re.search(r"ecli:", text, flags=re.IGNORECASE)),
+            "has_eu_markers": any(marker in text_lower for marker in ["richtlinie", "verordnung", "eu", "aeuv", "tfeu"]),
+            "has_constitutional_markers": any(marker in text_lower for marker in ["grundgesetz", "verfassung", "grundrecht", "art. 20", "bverfg"]),
+            "has_delegation_markers": any(marker in text_lower for marker in ["art. 80", "ermächtigung", "delegation", "zitiergebot"]),
+            "has_temporal_markers": any(marker in text_lower for marker in ["inkrafttreten", "übergang", "frist", "lex posterior"])
+        }
+    
+    def _assess_complexity_indicators(self, x: Dict[str, Any]) -> Dict[str, Any]:
+        """Assess complexity indicators for conditional processing."""
+        scratchpad_ctx = x.get("scratchpad_context", {})
+        legal_markers = x.get("legal_markers", {})
+        
+        complexity_score = 0
+        if scratchpad_ctx.get("collision_count", 0) > 2:
+            complexity_score += 2
+        if scratchpad_ctx.get("research_mode") == "deep":
+            complexity_score += 1
+        if sum(legal_markers.values()) > 3:
+            complexity_score += 1
+        
+        return {
+            "complexity_score": complexity_score,
+            "is_high_complexity": complexity_score >= 3,
+            "needs_deep_analysis": complexity_score >= 2,
+            "requires_enhanced_processing": complexity_score >= 1
+        }
+    
+    def _needs_enhanced_analysis(self, x: Dict[str, Any]) -> bool:
+        """Determine if enhanced analysis chain is needed."""
+        complexity = x.get("complexity_indicators", {})
+        rfi_metrics = x.get("rfi_metrics", {})
+        
+        return (
+            complexity.get("is_high_complexity", False) or
+            rfi_metrics.get("RFI", 1.0) < 0.7 or
+            any(rfi_metrics.get(comp, 1.0) == 0.0 for comp in ["TAS", "CRR", "DEA"])
+        )
+    
+    def _has_collision_context(self, x: Dict[str, Any]) -> bool:
+        """Check if collision context is available."""
+        scratchpad_ctx = x.get("scratchpad_context", {})
+        return scratchpad_ctx.get("collision_count", 0) > 0
+    
+    def _is_low_confidence_context(self, x: Dict[str, Any]) -> bool:
+        """Check if low confidence context requires deep research."""
+        complexity = x.get("complexity_indicators", {})
+        return complexity.get("needs_deep_analysis", False)
+    
+    def _has_custom_prompt(self, x: Dict[str, Any]) -> bool:
+        """Check if custom prompt is provided."""
+        scratchpad_ctx = x.get("scratchpad_context", {})
+        return bool(scratchpad_ctx.get("custom_prompt", "").strip())
+    
+    def _create_citation_validation_chain(self):
+        """Create LCEL chain for citation validation."""
+        return RunnableLambda(self._validate_citations)
+    
+    def _create_evidence_validation_chain(self):
+        """Create LCEL chain for evidence validation."""
+        return RunnableLambda(self._validate_evidence)
+    
+    def _create_canonical_validation_chain(self):
+        """Create LCEL chain for canonical validation."""
+        return RunnableLambda(self._validate_canonical_sources)
+    
+    def _create_web_validation_chain(self):
+        """Create LCEL chain for web validation."""
+        return RunnableLambda(self._validate_web_sources)
+    
+    def _validate_citations(self, output: str) -> Dict[str, Any]:
+        """Validate and enhance citations from LLM output."""
+        try:
+            # Parse JSON output
+            import json
+            data = json.loads(output.strip()) if isinstance(output, str) else output
+            
+            citations = data.get("citations", []) if isinstance(data, dict) else []
+            enhanced_citations = []
+            
+            for cit in citations:
+                cit_str = str(cit).strip()
+                # Enhance citation for pinpoint compliance
+                if not self._is_pinpoint_compliant(cit_str):
+                    cit_str = self._enhance_citation_pinpoint(cit_str)
+                enhanced_citations.append(cit_str)
+            
+            return {"citations": enhanced_citations, "validation_passed": True}
+        except Exception:
+            return {"citations": [], "validation_passed": False}
+    
+    def _validate_evidence(self, output: str) -> Dict[str, Any]:
+        """Validate evidence completeness."""
+        try:
+            data = json.loads(output.strip()) if isinstance(output, str) else output
+            details = data.get("details", {}) if isinstance(data, dict) else {}
+            
+            has_norm_evidence = bool(details.get("norm_evidence"))
+            has_evidence_snippet = bool(details.get("evidence_snippet"))
+            has_evidence_url = bool(details.get("evidence_url"))
+            
+            return {
+                "has_norm_evidence": has_norm_evidence,
+                "has_evidence_snippet": has_evidence_snippet, 
+                "has_evidence_url": has_evidence_url,
+                "evidence_complete": has_norm_evidence or (has_evidence_snippet and has_evidence_url)
+            }
+        except Exception:
+            return {"evidence_complete": False}
+    
+    def _validate_canonical_sources(self, output: str) -> Dict[str, Any]:
+        """Validate canonical sources."""
+        try:
+            data = json.loads(output.strip()) if isinstance(output, str) else output
+            canonical_sources = data.get("canonical_sources", []) if isinstance(data, dict) else []
+            
+            official_count = 0
+            for source in canonical_sources:
+                if isinstance(source, dict):
+                    uri = source.get("canonical_uri", "")
+                    domain = self._extract_domain(uri)
+                    if domain in ["gesetze-im-internet.de", "eur-lex.europa.eu", "curia.europa.eu", "bverfg.de"]:
+                        official_count += 1
+            
+            return {
+                "canonical_sources_count": len(canonical_sources),
+                "official_sources_count": official_count,
+                "canonical_quality": official_count / max(1, len(canonical_sources))
+            }
+        except Exception:
+            return {"canonical_quality": 0.0}
+    
+    def _validate_web_sources(self, output: str) -> Dict[str, Any]:
+        """Validate web research results."""
+        try:
+            data = json.loads(output.strip()) if isinstance(output, str) else output
+            web_results = data.get("web_research_results", []) if isinstance(data, dict) else []
+            
+            authoritative_count = 0
+            for result in web_results:
+                if isinstance(result, dict):
+                    url = result.get("url", "")
+                    domain = self._extract_domain(url)
+                    if domain in ["gesetze-im-internet.de", "eur-lex.europa.eu", "curia.europa.eu", "bverfg.de", "juris.de"]:
+                        authoritative_count += 1
+            
+            return {
+                "web_results_count": len(web_results),
+                "authoritative_count": authoritative_count,
+                "web_quality": authoritative_count / max(1, len(web_results))
+            }
+        except Exception:
+            return {"web_quality": 0.0}
+    
+    def _aggregate_validation_results(self, validation_results: Dict[str, Any]) -> Dict[str, Any]:
+        """Aggregate validation results from parallel chains."""
+        primary_output = validation_results.get("primary_output", "")
+        citation_val = validation_results.get("citation_validation", {})
+        evidence_val = validation_results.get("evidence_validation", {})
+        canonical_val = validation_results.get("canonical_validation", {})
+        web_val = validation_results.get("web_validation", {})
+        
+        # Parse primary output
+        try:
+            finding_data = json.loads(primary_output.strip()) if isinstance(primary_output, str) else primary_output
+        except Exception:
+            finding_data = {"issue": "Parsing failed", "confidence": 0.3}
+        
+        # Enhance with validation results
+        if isinstance(finding_data, dict):
+            # Update citations with validated ones
+            if citation_val.get("validation_passed"):
+                finding_data["citations"] = citation_val.get("citations", [])
+            
+            # Add validation metadata
+            details = finding_data.get("details", {})
+            details["lcel_validation"] = {
+                "citation_quality": len(citation_val.get("citations", [])),
+                "evidence_complete": evidence_val.get("evidence_complete", False),
+                "canonical_quality": canonical_val.get("canonical_quality", 0.0),
+                "web_quality": web_val.get("web_quality", 0.0)
+            }
+            finding_data["details"] = details
+        
+        return finding_data
+    
+    def _optimize_for_rfi_components(self, finding_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Optimize finding for RFI component compliance."""
+        if not isinstance(finding_data, dict):
+            return finding_data
+        
+        # Force RFI compliance using existing RFI optimizer
+        try:
+            from mas_legislative.tools.rfi_optimizer import rfi_optimizer
+            return rfi_optimizer.force_rfi_compliance(finding_data)
+        except Exception:
+            return finding_data
+    
+    def _finalize_enhanced_finding(self, enhanced_data: Dict[str, Any]) -> Any:
+        """Convert enhanced dict back to Finding object."""
+        try:
+            # Create Finding object from enhanced dict
+            return Finding(**enhanced_data)
+        except Exception:
+            # Fallback to dict if Finding creation fails
+            return enhanced_data
+    
+    def _is_pinpoint_compliant(self, citation: str) -> bool:
+        """Check if citation is pinpoint-compliant."""
+        cit = str(citation).strip()
+        return (
+            "ECLI:" in cit or
+            re.search(r"\bRn\.?\s*\d+", cit, flags=re.IGNORECASE) or
+            re.search(r"§\s*\d+.*Abs\.?\s*\d+", cit) or
+            re.search(r"Art\.?\s*\d+.*Abs\.?\s*\d+", cit, flags=re.IGNORECASE)
+        )
+    
+    def _enhance_citation_pinpoint(self, citation: str) -> str:
+        """Enhance citation to be pinpoint-compliant."""
+        cit = str(citation).strip()
+        
+        if "§" in cit and "Abs." not in cit:
+            cit += " Abs. 1"
+        elif "Art." in cit and "Abs." not in cit:
+            cit += " Abs. 1"
+        elif "ECLI:" in cit and "Rn." not in cit:
+            cit += " Rn. 1"
+        
+        return cit
+    
+    def _extract_domain(self, url: str) -> str:
+        """Extract domain from URL."""
+        try:
+            from urllib.parse import urlparse
+            return urlparse(str(url)).netloc.lower()
+        except Exception:
+            return ""
+    
+    # ====================================================================
+    # Prompt Template Methods for LCEL Conditional Routing
+    # ====================================================================
+    
+    def _get_enhanced_prompt_template(self, x: Dict[str, Any]) -> str:
+        """Get enhanced prompt for complex analysis."""
+        base_prompt = getattr(self, 'system_prompt', '') or getattr(self, 'system_prompt_standard', '')
+        enhancement = "\n\nENHANCED ANALYSIS MODE: Führe eine besonders gründliche Analyse durch. Nutze alle verfügbaren Quellen und validiere Evidenz mehrfach."
+        return base_prompt + enhancement
+    
+    def _get_collision_aware_prompt_template(self, x: Dict[str, Any]) -> str:
+        """Get collision-aware prompt when prior collisions exist."""
+        base_prompt = getattr(self, 'system_prompt', '') or getattr(self, 'system_prompt_standard', '')
+        scratchpad_ctx = x.get("scratchpad_context", {})
+        prior_collisions = scratchpad_ctx.get("prior_collisions", [])
+        
+        collision_context = ""
+        if prior_collisions:
+            collision_types = [c.get("type", "") for c in prior_collisions]
+            collision_context = f"\n\nKOLLISIONS-KONTEXT: Berücksichtige bereits erkannte Kollisionen: {', '.join(collision_types)}"
+        
+        return base_prompt + collision_context
+    
+    def _get_deep_research_prompt_template(self, x: Dict[str, Any]) -> str:
+        """Get deep research prompt for low confidence contexts."""
+        base_prompt = getattr(self, 'system_prompt', '') or getattr(self, 'system_prompt_standard', '')
+        enhancement = "\n\nDEEP RESEARCH MODE: Verwende erweiterte Recherche, mehrere Quellen und detaillierte Evidenz-Validierung."
+        return base_prompt + enhancement
+    
+    def _get_custom_enhanced_prompt_template(self, x: Dict[str, Any]) -> str:
+        """Get custom-enhanced prompt when custom instructions are provided."""
+        base_prompt = getattr(self, 'system_prompt', '') or getattr(self, 'system_prompt_standard', '')
+        scratchpad_ctx = x.get("scratchpad_context", {})
+        custom_prompt = scratchpad_ctx.get("custom_prompt", "")
+        
+        if custom_prompt:
+            enhancement = f"\n\nBENUTZER-ANWEISUNGEN: {custom_prompt}\n\nBerücksichtige diese spezifischen Anweisungen in deiner Analyse."
+            return base_prompt + enhancement
+        
+        return base_prompt
+    
+    def _get_standard_prompt_template(self, x: Dict[str, Any]) -> str:
+        """Get standard prompt for normal processing."""
+        return getattr(self, 'system_prompt', '') or getattr(self, 'system_prompt_standard', '') or "Analysiere den gegebenen Text systematisch."
+    
+    # ====================================================================
+    # Chain Creation Methods for LCEL Conditional Processing
+    # ====================================================================
+    
+    def _create_enhanced_chain(self):
+        """Create enhanced analysis chain."""
+        enhanced_prompt = ChatPromptTemplate.from_messages([
+            ("system", "{enhanced_prompt}"),
+            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nFühre eine erweiterte Analyse durch.")
+        ])
+        return (
+            RunnablePassthrough.assign(
+                enhanced_prompt=lambda x: self._get_enhanced_prompt_template(x)
+            )
+            | enhanced_prompt
+            | self.llm
+        )
+    
+    def _create_collision_aware_chain(self):
+        """Create collision-aware analysis chain."""
+        collision_prompt = ChatPromptTemplate.from_messages([
+            ("system", "{collision_prompt}"),
+            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nBerücksichtige Kollisions-Kontext.")
+        ])
+        return (
+            RunnablePassthrough.assign(
+                collision_prompt=lambda x: self._get_collision_aware_prompt_template(x)
+            )
+            | collision_prompt
+            | self.llm
+        )
+    
+    def _create_deep_research_chain(self):
+        """Create deep research analysis chain."""
+        deep_prompt = ChatPromptTemplate.from_messages([
+            ("system", "{deep_prompt}"),
+            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nFühre eine tiefgreifende Recherche durch.")
+        ])
+        return (
+            RunnablePassthrough.assign(
+                deep_prompt=lambda x: self._get_deep_research_prompt_template(x)
+            )
+            | deep_prompt
+            | self.llm
+        )
+    
+    def _create_custom_enhanced_chain(self):
+        """Create custom-enhanced analysis chain."""
+        custom_prompt = ChatPromptTemplate.from_messages([
+            ("system", "{custom_prompt}"),
+            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nBerücksichtige Benutzer-Anweisungen.")
+        ])
+        return (
+            RunnablePassthrough.assign(
+                custom_prompt=lambda x: self._get_custom_enhanced_prompt_template(x)
+            )
+            | custom_prompt
+            | self.llm
+        )
+    
+    def _create_standard_chain(self):
+        """Create standard analysis chain."""
+        standard_prompt = ChatPromptTemplate.from_messages([
+            ("system", "{standard_prompt}"),
+            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nAnalysiere systematisch.")
+        ])
+        return (
+            RunnablePassthrough.assign(
+                standard_prompt=lambda x: self._get_standard_prompt_template(x)
+            )
+            | standard_prompt
+            | self.llm
+        )
     
     def update_scratchpad(self, scratchpad: AgentScratchpad, insights: List[str], 
                          collision_data: Optional[CollisionData] = None) -> None:

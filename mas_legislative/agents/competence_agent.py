@@ -4,6 +4,14 @@ from typing import Any, Dict, List, Optional
 from langchain_openai import ChatOpenAI
 from langchain.prompts import ChatPromptTemplate
 
+# LCEL Imports for Enhanced Chain Composition
+from langchain_core.runnables import (
+    RunnableBranch, 
+    RunnablePassthrough, 
+    RunnableParallel, 
+    RunnableLambda
+)
+
 from mas_legislative.agents.base import BaseAgent, Finding, AgentScratchpad
 from mas_legislative.config import *
 from mas_legislative.tools.retrieval import robust_smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
@@ -63,6 +71,46 @@ class CompetenceAgent(BaseAgent):
         ])
 
         self.confidence_threshold = 0.6
+    
+    def create_competence_analysis_lcel_chain(self):
+        """Create LCEL chain for enhanced competence analysis with federal/state/EU focus."""
+        return (
+            # Phase 1: Competence Context Analysis
+            RunnablePassthrough.assign(
+                competence_indicators=lambda x: self._detect_competence_indicators(x),
+                federal_state_markers=lambda x: self._detect_federal_state_markers(x["chunk"]),
+                eu_competence_markers=lambda x: self._detect_eu_competence_markers(x["context"]),
+                necessity_clause_markers=lambda x: self._detect_necessity_clause_markers(x["chunk"])
+            )
+            # Phase 2: Conditional Competence Analysis
+            | RunnableBranch(
+                # Federal/State Competence Analysis Path
+                (lambda x: x["federal_state_markers"]["requires_federal_state_analysis"],
+                 self._create_federal_state_competence_chain()),
+                # EU Competence Analysis Path
+                (lambda x: x["eu_competence_markers"]["requires_eu_competence_analysis"],
+                 self._create_eu_competence_chain()),
+                # Necessity Clause Analysis Path (Art. 72 GG)
+                (lambda x: x["necessity_clause_markers"]["requires_necessity_analysis"],
+                 self._create_necessity_clause_chain()),
+                # Standard Competence Analysis
+                self._create_standard_competence_chain()
+            )
+            # Phase 3: Parallel Competence Evidence Gathering
+            | RunnableParallel({
+                "competence_analysis": RunnablePassthrough(),
+                "competence_research": self._create_competence_research_chain(),
+                "precedent_research": self._create_competence_precedent_chain(),
+                "citation_enhancement": self._create_competence_citation_enhancement_chain(),
+                "canonical_resolution": self._create_competence_canonical_chain()
+            })
+            # Phase 4: Competence Consensus Building
+            | RunnableLambda(self._build_competence_consensus)
+            # Phase 5: Competence Order Enforcement
+            | RunnableLambda(self._enforce_competence_order)
+            # Phase 6: Final Competence Assessment
+            | RunnableLambda(self._finalize_competence_finding)
+        )
 
     def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
         if scratchpad is None:

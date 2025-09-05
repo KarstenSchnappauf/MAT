@@ -12,6 +12,14 @@ import json
 from langgraph.graph import MessageGraph, END
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
+# LCEL Imports for Enhanced Chain Composition
+from langchain_core.runnables import (
+    RunnableBranch, 
+    RunnablePassthrough, 
+    RunnableParallel, 
+    RunnableLambda
+)
+
 # Import enhanced retrieval and web search
 from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
 from mas_legislative.tools.tavily_search import search_legal_topic
@@ -136,6 +144,46 @@ class AdvancedStructureAgent(BaseAgent):
         
         self.preferred_collections = [QDRANT_COLLECTION, EU_LAW_COLLECTION]
         self.confidence_threshold = 0.7
+    
+    def create_structure_analysis_lcel_chain(self):
+        """Create LCEL chain for enhanced structure analysis with systematic validation."""
+        return (
+            # Phase 1: Structure Context Analysis
+            RunnablePassthrough.assign(
+                structure_indicators=lambda x: self._detect_structure_indicators(x),
+                reference_chain_markers=lambda x: self._detect_reference_chains(x["chunk"]),
+                eu_structure_markers=lambda x: self._detect_eu_structure_markers(x["context"]),
+                definition_markers=lambda x: self._detect_definition_markers(x["chunk"])
+            )
+            # Phase 2: Conditional Structure Analysis
+            | RunnableBranch(
+                # Reference Chain Analysis Path
+                (lambda x: x["reference_chain_markers"]["has_complex_references"],
+                 self._create_reference_chain_analysis_chain()),
+                # EU Structure Compatibility Path
+                (lambda x: x["eu_structure_markers"]["has_eu_structure_conflicts"],
+                 self._create_eu_structure_compatibility_chain()),
+                # Definition Analysis Path
+                (lambda x: x["definition_markers"]["has_definition_issues"],
+                 self._create_definition_analysis_chain()),
+                # Standard Structure Analysis
+                self._create_standard_structure_chain()
+            )
+            # Phase 3: Parallel Structure Evidence Gathering
+            | RunnableParallel({
+                "structure_analysis": RunnablePassthrough(),
+                "reference_validation": self._create_reference_validation_chain(),
+                "definition_research": self._create_definition_research_chain(),
+                "citation_enhancement": self._create_structure_citation_enhancement_chain(),
+                "canonical_resolution": self._create_structure_canonical_chain()
+            })
+            # Phase 4: Structure Consensus Building
+            | RunnableLambda(self._build_structure_consensus)
+            # Phase 5: Structure Quality Enforcement
+            | RunnableLambda(self._enforce_structure_quality)
+            # Phase 6: Final Structure Assessment
+            | RunnableLambda(self._finalize_structure_finding)
+        )
         
     def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
         """Main structure analysis with scratchpad integration"""

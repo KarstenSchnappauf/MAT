@@ -12,6 +12,14 @@ import json
 from langgraph.graph import MessageGraph, END
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
+# LCEL Imports for Enhanced Chain Composition
+from langchain_core.runnables import (
+    RunnableBranch, 
+    RunnablePassthrough, 
+    RunnableParallel, 
+    RunnableLambda
+)
+
 # Import enhanced retrieval and web search
 from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
 from mas_legislative.tools.tavily_search import search_legal_topic
@@ -188,6 +196,84 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
         
         self.preferred_collections = [QDRANT_COLLECTION, EU_LAW_COLLECTION]
         self.confidence_threshold = 0.7
+    
+    def create_delegation_analysis_lcel_chain(self):
+        """Create LCEL chain for enhanced delegation analysis with Art. 80 GG focus."""
+        return (
+            # Phase 1: Delegation Context Analysis
+            RunnablePassthrough.assign(
+                delegation_indicators=lambda x: self._detect_delegation_indicators(x),
+                art80_compliance_markers=lambda x: self._detect_art80_markers(x["chunk"]),
+                eu_delegation_markers=lambda x: self._detect_eu_delegation_markers(x["context"]),
+                citation_requirements=lambda x: self._assess_citation_requirements(x)
+            )
+            # Phase 2: Conditional Delegation Analysis
+            | RunnableBranch(
+                # Art. 80 GG Detailed Analysis Path
+                (lambda x: x["art80_compliance_markers"]["requires_detailed_check"],
+                 self._create_art80_detailed_chain()),
+                # EU Delegation Conflict Path
+                (lambda x: x["eu_delegation_markers"]["has_eu_conflicts"],
+                 self._create_eu_delegation_conflict_chain()),
+                # Citation Compliance Path
+                (lambda x: x["citation_requirements"]["needs_citation_correction"],
+                 self._create_citation_compliance_chain()),
+                # Standard Delegation Analysis
+                self._create_standard_delegation_chain()
+            )
+            # Phase 3: Parallel Delegation Evidence Gathering
+            | RunnableParallel({
+                "delegation_analysis": RunnablePassthrough(),
+                "bverfg_research": self._create_bverfg_research_chain(),
+                "citation_enhancement": self._create_delegation_citation_enhancement_chain(),
+                "canonical_resolution": self._create_delegation_canonical_chain(),
+                "web_research": self._create_delegation_web_research_chain()
+            })
+            # Phase 4: Delegation Consensus Building
+            | RunnableLambda(self._build_delegation_consensus)
+            # Phase 5: Art. 80 GG Compliance Enforcement
+            | RunnableLambda(self._enforce_art80_compliance)
+            # Phase 6: Final Delegation Assessment
+            | RunnableLambda(self._finalize_delegation_finding)
+        )
+    
+    def _detect_delegation_indicators(self, x: Dict[str, Any]) -> Dict[str, bool]:
+        """Detect delegation-related indicators."""
+        chunk = x.get("chunk", "").lower()
+        context = x.get("context", "").lower()
+        combined = f"{chunk} {context}"
+        
+        return {
+            "has_art80": "art. 80" in combined,
+            "has_authorization": any(term in combined for term in ["ermächtigung", "delegation", "bevollmächtigung"]),
+            "has_citation_requirement": "zitiergebot" in combined,
+            "has_content_purpose_scope": any(term in combined for term in ["inhalt", "zweck", "ausmaß"]),
+            "has_eu_delegation": any(term in combined for term in ["eu", "richtlinie", "verordnung"])
+        }
+    
+    def _detect_art80_markers(self, chunk: str) -> Dict[str, bool]:
+        """Detect Art. 80 GG specific markers."""
+        chunk_lower = chunk.lower()
+        
+        return {
+            "requires_detailed_check": "art. 80" in chunk_lower or "ermächtigung" in chunk_lower,
+            "has_content_issues": "inhalt" in chunk_lower and ("unbestimmt" in chunk_lower or "unklar" in chunk_lower),
+            "has_purpose_issues": "zweck" in chunk_lower and ("unbestimmt" in chunk_lower or "unklar" in chunk_lower),
+            "has_scope_issues": "ausmaß" in chunk_lower and ("unbestimmt" in chunk_lower or "unklar" in chunk_lower),
+            "has_citation_issues": "zitiergebot" in chunk_lower
+        }
+    
+    def _create_art80_detailed_chain(self):
+        """Create detailed Art. 80 GG analysis chain."""
+        art80_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: ART. 80 GG DETAILPRÜFUNG\nFokussiere auf Inhalt/Zweck/Ausmaß-Bestimmtheit, Zitiergebot, Ermächtigungsadressat."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nFühre detaillierte Art. 80 GG Prüfung durch.")
+        ])
+        return (
+            art80_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_delegation_json(x.content))
+        )
         
     def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
         """Main delegation analysis with scratchpad integration"""

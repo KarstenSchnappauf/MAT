@@ -59,6 +59,12 @@ def _looks_like_bare_anchor(text: str) -> bool:
         return False
 
 def _should_use_hyde(query: str) -> bool:
+    # Global force switch
+    try:
+        if str(os.getenv("HYDE_FORCE", "0")) == "1":
+            return True
+    except Exception:
+        pass
     if not ENABLE_HYDE:
         return False
     q = (query or "").strip()
@@ -83,8 +89,8 @@ def _should_use_hyde(query: str) -> bool:
     if HYDE_ALLOW_GENERAL and len(q) <= 48 and not any(tok in q.lower() for tok in ["ecli:", "celex:"]):
         return True
     
-    # 5. Default: activate HyDE for most queries to maximize HY yield
-    return len(q) > 5
+    # 5. Default: activate HyDE broadly to maximize HY yield
+    return len(q) > 3
 
 def _generate_hyde_passage(query: str, law_hint: str = "") -> str:
     """Generate a short hypothetical passage for HyDE. Never used as evidence; embedding only.
@@ -936,7 +942,8 @@ def to_retrieval_items(results: List[Dict]) -> List[RetrievalItem]:
 
 def _search_single_collection(query: str, collection_name: str, top_k: int) -> List[Dict]:
     """Search a single collection with proper hybrid search (fixed scoring issues)"""
-    logger.log_agent_progress("RETRIEVAL", f"Generating embeddings for {collection_name}")
+    # Clarify: we generate an embedding for the query (not the whole collection)
+    logger.log_agent_progress("RETRIEVAL", f"Generating query embedding for {collection_name}")
     
     # DEBUG: Log collection configuration
     try:

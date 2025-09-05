@@ -5,6 +5,14 @@ from typing import Any, Dict, List, Optional
 from langchain_openai import ChatOpenAI
 from langchain.prompts import ChatPromptTemplate
 
+# LCEL Imports for Enhanced Chain Composition
+from langchain_core.runnables import (
+    RunnableBranch, 
+    RunnablePassthrough, 
+    RunnableParallel, 
+    RunnableLambda
+)
+
 from mas_legislative.agents.base import BaseAgent, Finding, AgentScratchpad
 from mas_legislative.config import *
 from mas_legislative.tools.retrieval import robust_smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
@@ -82,6 +90,46 @@ class FundamentalRightsAgent(BaseAgent):
             pass
 
         self.confidence_threshold = 0.6
+    
+    def create_fundamental_rights_lcel_chain(self):
+        """Create LCEL chain for enhanced fundamental rights analysis with constitutional focus."""
+        return (
+            # Phase 1: Fundamental Rights Context Analysis
+            RunnablePassthrough.assign(
+                fundamental_rights_indicators=lambda x: self._detect_fundamental_rights_indicators(x),
+                proportionality_markers=lambda x: self._detect_proportionality_markers(x["chunk"]),
+                citation_requirement_markers=lambda x: self._detect_citation_requirement_markers(x["chunk"]),
+                parliamentary_reservation_markers=lambda x: self._detect_parliamentary_reservation_markers(x["chunk"])
+            )
+            # Phase 2: Conditional Fundamental Rights Analysis
+            | RunnableBranch(
+                # Three-Step Constitutional Analysis Path (Schutzbereich→Eingriff→Rechtfertigung)
+                (lambda x: x["fundamental_rights_indicators"]["requires_three_step_analysis"],
+                 self._create_three_step_constitutional_chain()),
+                # Proportionality Analysis Path
+                (lambda x: x["proportionality_markers"]["requires_proportionality_test"],
+                 self._create_proportionality_analysis_chain()),
+                # Citation Requirement Analysis Path
+                (lambda x: x["citation_requirement_markers"]["requires_citation_compliance"],
+                 self._create_citation_requirement_chain()),
+                # Standard Fundamental Rights Analysis
+                self._create_standard_fundamental_rights_chain()
+            )
+            # Phase 3: Parallel Fundamental Rights Evidence Gathering
+            | RunnableParallel({
+                "rights_analysis": RunnablePassthrough(),
+                "bverfg_precedent_research": self._create_bverfg_precedent_chain(),
+                "proportionality_validation": self._create_proportionality_validation_chain(),
+                "citation_enhancement": self._create_fundamental_rights_citation_enhancement_chain(),
+                "canonical_resolution": self._create_fundamental_rights_canonical_chain()
+            })
+            # Phase 4: Constitutional Consensus Building
+            | RunnableLambda(self._build_fundamental_rights_consensus)
+            # Phase 5: Constitutional Compliance Enforcement
+            | RunnableLambda(self._enforce_constitutional_compliance)
+            # Phase 6: Final Constitutional Assessment
+            | RunnableLambda(self._finalize_fundamental_rights_finding)
+        )
 
     def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
         if scratchpad is None:

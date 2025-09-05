@@ -367,7 +367,27 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
             pass
         return f
 
+    # Coerce incoming findings to Finding objects when dicts are provided
+    coerced: List[Finding] = []
     for f in findings:
+        if isinstance(f, Finding):
+            coerced.append(f)
+        elif isinstance(f, dict):
+            try:
+                coerced.append(Finding(**f))
+            except Exception:
+                # Minimal safe coercion
+                coerced.append(Finding(
+                    issue=str(f.get("issue", "")),
+                    confidence=float(f.get("confidence", 0.0) or 0.0),
+                    severity=str(f.get("severity", "info")),
+                    details=f.get("details", {}) if isinstance(f.get("details", {}), dict) else {}
+                ))
+        else:
+            # Skip unknown types
+            continue
+
+    for f in coerced:
         # Naming normalization and temporal hints first
         f = _naming_normalizer(f)
         f = _temporal_guard(f)
@@ -566,7 +586,7 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
         f = _norm_article_mapping_guard(f)
         if f is None:
             blocked.append({
-                "issue": getattr(findings[findings.index(f)] if f in findings else {}, "issue", "(blocked)"),
+                "issue": "(blocked)",
                 "reason": "mapping_drift_or_unprecise",
                 "severity": "info",
             })

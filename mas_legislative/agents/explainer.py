@@ -8,6 +8,14 @@ from langchain_openai import ChatOpenAI
 from langchain.prompts import ChatPromptTemplate
 import json
 
+# LCEL Imports for Enhanced Chain Composition
+from langchain_core.runnables import (
+    RunnableBranch, 
+    RunnablePassthrough, 
+    RunnableParallel, 
+    RunnableLambda
+)
+
 # Import Tavily search functionality
 from mas_legislative.tools.tavily_search import search_current_legal_context
 from mas_legislative.utils.logger import logger
@@ -137,6 +145,46 @@ class ExplainerAgent(BaseAgent):
                 "und aktuellen Rechtsentwicklungen."
             ))
         ])
+    
+    def create_report_generation_lcel_chain(self):
+        """Create LCEL chain for enhanced report generation with conditional formatting."""
+        return (
+            # Phase 1: Report Context Analysis and Preparation
+            RunnablePassthrough.assign(
+                findings_analysis=lambda x: self._analyze_findings_structure(x["findings_json"]),
+                dashboard_detection=lambda x: self._detect_dashboard_presence(x["findings_json"]),
+                web_context_indicators=lambda x: self._assess_web_context_needs(x["findings_json"]),
+                custom_prompt_analysis=lambda x: self._analyze_custom_prompt_requirements(x.get("custom_prompt", ""))
+            )
+            # Phase 2: Conditional Report Generation Strategy
+            | RunnableBranch(
+                # Dashboard-Enhanced Report Path
+                (lambda x: x["dashboard_detection"]["has_collision_dashboard"],
+                 self._create_dashboard_enhanced_report_chain()),
+                # Web-Enhanced Report Path
+                (lambda x: x["web_context_indicators"]["should_use_web_enhancement"],
+                 self._create_web_enhanced_report_chain()),
+                # Custom Prompt Report Path
+                (lambda x: x["custom_prompt_analysis"]["requires_custom_formatting"],
+                 self._create_custom_prompt_report_chain()),
+                # Standard Report Generation
+                self._create_standard_report_chain()
+            )
+            # Phase 3: Parallel Report Enhancement
+            | RunnableParallel({
+                "primary_report": RunnablePassthrough(),
+                "evidence_injection": self._create_evidence_injection_chain(),
+                "citation_formatting": self._create_citation_formatting_chain(),
+                "quality_assessment": self._create_report_quality_assessment_chain(),
+                "rfi_reporting": self._create_rfi_reporting_chain()
+            })
+            # Phase 4: Report Consensus and Integration
+            | RunnableLambda(self._integrate_report_enhancements)
+            # Phase 5: Final Report Quality Enforcement
+            | RunnableLambda(self._enforce_report_quality_standards)
+            # Phase 6: Report Finalization
+            | RunnableLambda(self._finalize_enhanced_report)
+        )
 
     def run(self, findings_json: str, custom_prompt: str = "") -> str:
         """🆕 O3-Enhanced run method with automatic enhancement detection (backward compatible)"""
@@ -186,11 +234,27 @@ class ExplainerAgent(BaseAgent):
         try:
             import json
             findings_data = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
-            
-            # Check if enhanced features are beneficial
-            should_enhance = self.should_use_web_search(findings_data)
-            
-            if should_enhance or int(os.getenv("REASONING_FORCE", "0")) == 1:
+
+            # Decide if we need paging instead of capping
+            PAGE_SIZE = max(10, int(os.getenv("EXPLAINER_PAGE_SIZE", "40")))
+            use_paging = isinstance(findings_data, list) and len(findings_data) > PAGE_SIZE
+
+            # Check if enhanced features are beneficial (decide once globally)
+            should_enhance_global = self.should_use_web_search(findings_data if isinstance(findings_data, list) else [])
+            force_reasoning = int(os.getenv("REASONING_FORCE", "0")) == 1
+            use_web = bool(should_enhance_global or force_reasoning)
+
+            if use_paging:
+                logger.log_agent_progress("EXPLAINER", "Paged report generation engaged", {
+                    "total_findings": len(findings_data),
+                    "page_size": PAGE_SIZE
+                })
+                md = self._run_paged_report(findings_data, page_size=PAGE_SIZE, custom_prompt=custom_prompt, use_web=use_web)
+                md = self._strip_md_fences(md)
+                return self._normalize_report_dates(md + gold_header)
+
+            # Non-paged path (≤ PAGE_SIZE)
+            if use_web:
                 logger.log_agent_progress("EXPLAINER", "O3-Enhanced report generation with web context")
                 md = self.run_with_web_context(findings_json, enable_web_search=True, custom_prompt=custom_prompt)
                 md = self._strip_md_fences(md)
@@ -223,6 +287,134 @@ class ExplainerAgent(BaseAgent):
                     md = chain.invoke({"findings": findings_json})
                 md = self._strip_md_fences(md)
                 return self._normalize_report_dates(md + gold_header)
+
+    # -----------------
+    # Paging utilities
+    # -----------------
+    def _run_paged_report(self, findings_data: list, page_size: int, custom_prompt: str, use_web: bool) -> str:
+        """Generate a robust, paged report across multiple chunks to avoid context overflows.
+        Strategy:
+        - Sort findings by (confidence + citation bonus)
+        - Split into pages of size page_size
+        - Render a compact section per page (Konfliktanalyse/Lücken) with citations
+        - Aggregate meta and sources once
+        """
+        try:
+            from math import ceil
+            import json as _json
+
+            def _score(f):
+                try:
+                    conf = float(f.get("confidence", 0.0) or 0.0)
+                    cites = f.get("citations", [])
+                    lmr = 0.2 if cites else 0.0
+                    return conf + lmr
+                except Exception:
+                    return 0.0
+
+            sorted_findings = sorted(list(findings_data), key=_score, reverse=True)
+            total = len(sorted_findings)
+            pages = [sorted_findings[i:i+page_size] for i in range(0, total, page_size)]
+            num_pages = len(pages)
+
+            parts: list[str] = []
+            # Header/meta
+            parts.append("# Gesetzesanalyse – Paged Report")
+            parts.append("")
+            parts.append(f"Gesamtzahl Findings: {total} · Seiten: {num_pages} · PageSize: {page_size}")
+            if custom_prompt:
+                parts.append(f"Custom Instructions: {custom_prompt}")
+            parts.append("\n---\n")
+
+            # Render each page as compact section
+            for idx, page in enumerate(pages, 1):
+                title = f"## Teil {idx}/{num_pages} – Findings {((idx-1)*page_size)+1}–{min(idx*page_size, total)}"
+                parts.append(title)
+                # If web enhancement requested, we can pass the page to the web-context path,
+                # but to avoid repeated long intros, render compact deterministic section.
+                parts.append(self._render_compact_section(page))
+                parts.append("\n")
+
+            # Aggregate evidence & sources summary
+            parts.append("\n---\n## Evidenz & Quellen (Aggregiert)")
+            with_cits = sum(1 for f in sorted_findings if f.get("citations"))
+            parts.append(f"- Findings mit Zitaten: {with_cits}/{total}")
+            # Canonical sources if available
+            try:
+                canon = []
+                for f in sorted_findings:
+                    for cs in (f.get("canonical_sources") or []):
+                        token = str(cs.get("token", ""))
+                        uri = str(cs.get("canonical_uri", ""))
+                        if token and uri:
+                            canon.append((token, uri))
+                # dedup
+                seen = set()
+                uniq = []
+                for t,u in canon:
+                    k = (t,u)
+                    if k in seen:
+                        continue
+                    seen.add(k)
+                    uniq.append((t,u))
+                if uniq:
+                    parts.append("\n### Kanonische Quellen")
+                    for t,u in uniq[:50]:
+                        parts.append(f"- {t} → {u}")
+            except Exception:
+                pass
+
+            return "\n".join(parts)
+        except Exception as e:
+            logger.log_error("EXPLAINER", e, {"action": "paged_report"})
+            # Fallback to rendering the first page via structured renderer
+            try:
+                import json as _json
+                return self.render_structured_report(_json.dumps(findings_data[:page_size]))
+            except Exception:
+                return "# Bericht (Paged) konnte nicht erzeugt werden"
+
+    def _render_compact_section(self, findings_page: list) -> str:
+        """Render a compact, deterministic section for a page of findings.
+        Groups by collisions vs gaps, lists issue, severity, confidence, and citations.
+        """
+        lines: list[str] = []
+        try:
+            # Collisions
+            lines.append("### Konfliktanalyse (Auszug)")
+            any_collision = False
+            for f in findings_page:
+                sev = str(f.get("severity", "info"))
+                conf = f.get("confidence", 0.0)
+                issue = f.get("issue", "")
+                has_collision = bool((f.get("collision_data") or {}).get("collision_type"))
+                if has_collision or any(k in issue.lower() for k in ["kollision", "konflikt", "lex "]):
+                    any_collision = True
+                    cites = f.get("citations", []) or []
+                    cites_str = ", ".join([str(c) for c in cites[:3]]) if cites else "–"
+                    lines.append(f"- [{sev} · {conf:.2f}] {issue[:220]}" + ("…" if len(issue) > 220 else ""))
+                    lines.append(f"  - Zitate: {cites_str}")
+            if not any_collision:
+                lines.append("- (keine)\n")
+
+            # Gaps
+            lines.append("\n### Lückenanalyse (Auszug)")
+            any_gap = False
+            for f in findings_page:
+                sev = str(f.get("severity", "info"))
+                conf = f.get("confidence", 0.0)
+                issue = f.get("issue", "")
+                if any(k in issue.lower() for k in ["lücke", "lücke", "gap", "unbestimmt"]):
+                    any_gap = True
+                    cites = f.get("citations", []) or []
+                    cites_str = ", ".join([str(c) for c in cites[:3]]) if cites else "–"
+                    lines.append(f"- [{sev} · {conf:.2f}] {issue[:220]}" + ("…" if len(issue) > 220 else ""))
+                    lines.append(f"  - Zitate: {cites_str}")
+            if not any_gap:
+                lines.append("- (keine)")
+        except Exception:
+            return "(Abschnitt konnte nicht gerendert werden)"
+        return "\n".join(lines)
 
     def render_structured_report(self, findings_json: str) -> str:
         """Render report in the precise, deterministic structure requested by the user.

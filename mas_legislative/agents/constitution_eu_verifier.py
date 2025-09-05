@@ -4,11 +4,20 @@ import os
 from mas_legislative.agents.base import BaseAgent, Finding, ConfidenceMetrics
 from mas_legislative.config import *
 from typing import List, Dict, Any, Optional, Tuple
+from datetime import datetime
 from langchain_openai import ChatOpenAI
 from langchain.prompts import ChatPromptTemplate
 import json
 import sys
 import os
+
+# LCEL Imports for Enhanced Chain Composition
+from langchain_core.runnables import (
+    RunnableBranch, 
+    RunnablePassthrough, 
+    RunnableParallel, 
+    RunnableLambda
+)
 
 # Import dual collection search
 from mas_legislative.tools.retrieval import smart_collection_search, dual_collection_search, EU_LAW_COLLECTION, QDRANT_COLLECTION, robust_smart_collection_search
@@ -133,6 +142,138 @@ class ConstitutionEUVerifier(BaseAgent):
         # Collections preference based on agent role
         self.preferred_collections = [QDRANT_COLLECTION, EU_LAW_COLLECTION]
         self.confidence_threshold = 0.6  # Lower threshold for constitutional issues
+    
+    def create_constitutional_analysis_lcel_chain(self):
+        """Create LCEL chain for enhanced constitutional analysis with parallel DE/EU validation."""
+        return (
+            # Phase 1: Context Preparation and Analysis
+            RunnablePassthrough.assign(
+                de_context=lambda x: self._extract_de_legal_context(x["context"]),
+                eu_context=lambda x: self._extract_eu_legal_context(x["context"]),
+                constitutional_complexity=lambda x: self._assess_constitutional_complexity(x),
+                fundamental_rights_indicators=lambda x: self._detect_fundamental_rights_indicators(x["chunk"]),
+                eu_law_indicators=lambda x: self._detect_eu_law_indicators(x["context"])
+            )
+            # Phase 2: Conditional Analysis Path Selection
+            | RunnableBranch(
+                # Comprehensive DE+EU Analysis Path
+                (lambda x: x["de_context"] and x["eu_context"],
+                 self._create_comprehensive_de_eu_chain()),
+                # EU-focused Analysis Path
+                (lambda x: x["eu_law_indicators"]["strong_eu_presence"],
+                 self._create_eu_focused_chain()),
+                # Constitutional-focused Analysis Path
+                (lambda x: x["fundamental_rights_indicators"]["strong_constitutional_presence"],
+                 self._create_constitutional_focused_chain()),
+                # Standard Analysis Path
+                self._create_standard_constitutional_chain()
+            )
+            # Phase 3: Parallel Evidence Gathering and Validation
+            | RunnableParallel({
+                "constitutional_analysis": RunnablePassthrough(),
+                "precedent_research": self._create_precedent_research_chain(),
+                "citation_enhancement": self._create_constitutional_citation_enhancement_chain(),
+                "web_enhancement": self._create_constitutional_web_enhancement_chain(),
+                "canonical_resolution": self._create_constitutional_canonical_chain()
+            })
+            # Phase 4: Constitutional Consensus Building
+            | RunnableLambda(self._build_constitutional_consensus)
+            # Phase 5: RFI Component Enforcement
+            | RunnableLambda(self._enforce_constitutional_rfi_compliance)
+            # Phase 6: Final Constitutional Assessment
+            | RunnableLambda(self._finalize_constitutional_finding)
+        )
+    
+    def _extract_de_legal_context(self, context: str) -> str:
+        """Extract German legal context."""
+        lines = context.split('\n')
+        de_lines = [line for line in lines if any(marker in line.lower() for marker in ["gg", "grundgesetz", "§", "bverfg", "bundesrecht"])]
+        return '\n'.join(de_lines[:15])
+    
+    def _extract_eu_legal_context(self, context: str) -> str:
+        """Extract EU legal context."""
+        lines = context.split('\n')
+        eu_lines = [line for line in lines if any(marker in line.lower() for marker in ["richtlinie", "verordnung", "eu", "aeuv", "tfeu", "eugh"])]
+        return '\n'.join(eu_lines[:15])
+    
+    def _assess_constitutional_complexity(self, x: Dict[str, Any]) -> Dict[str, str]:
+        """Assess constitutional complexity for conditional routing."""
+        chunk = x.get("chunk", "").lower()
+        
+        complexity_indicators = {
+            "high": ["grundrecht", "verhältnismäßigkeit", "wesensgehalt", "schranken"],
+            "medium": ["verfassung", "grundgesetz", "art.", "bverfg"],
+            "low": ["recht", "gesetz", "norm"]
+        }
+        
+        for level, indicators in complexity_indicators.items():
+            if any(indicator in chunk for indicator in indicators):
+                return {"level": level, "indicators": indicators}
+        
+        return {"level": "low", "indicators": []}
+    
+    def _detect_fundamental_rights_indicators(self, chunk: str) -> Dict[str, bool]:
+        """Detect fundamental rights indicators."""
+        chunk_lower = chunk.lower()
+        
+        return {
+            "strong_constitutional_presence": any(marker in chunk_lower for marker in ["art. 1", "art. 2", "art. 5", "grundrecht", "menschenwürde"]),
+            "has_proportionality": "verhältnismäßigkeit" in chunk_lower,
+            "has_essential_content": "wesensgehalt" in chunk_lower,
+            "has_citation_requirement": "zitiergebot" in chunk_lower
+        }
+    
+    def _detect_eu_law_indicators(self, context: str) -> Dict[str, bool]:
+        """Detect EU law indicators."""
+        context_lower = context.lower()
+        
+        return {
+            "strong_eu_presence": any(marker in context_lower for marker in ["richtlinie (eu)", "verordnung (eu)", "aeuv", "tfeu"]),
+            "has_directives": "richtlinie" in context_lower,
+            "has_regulations": "verordnung" in context_lower,
+            "has_eu_court": "eugh" in context_lower,
+            "has_primacy_issues": "vorrang" in context_lower
+        }
+    
+    def _create_comprehensive_de_eu_chain(self):
+        """Create comprehensive DE+EU analysis chain."""
+        return (
+            self.comprehensive_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_constitutional_response(x.content, "comprehensive"))
+        )
+    
+    def _create_eu_focused_chain(self):
+        """Create EU-focused analysis chain."""
+        eu_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt + "\n\nSPEZIALISIERUNG: EU-RECHT\nFokussiere auf EU-Konformität, Richtlinien-Umsetzung, Anwendungsvorrang."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nEU_CONTEXT:\n{eu_context}\n\nAnalysiere systematisch auf EU-Rechtskonformität.")
+        ])
+        return (
+            eu_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_constitutional_response(x.content, "eu_focused"))
+        )
+    
+    def _create_constitutional_focused_chain(self):
+        """Create constitutional-focused analysis chain."""
+        constitutional_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt + "\n\nSPEZIALISIERUNG: VERFASSUNGSRECHT\nFokussiere auf GG-Konformität, Grundrechte, Verfassungsprinzipien."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nCONSTITUTIONAL_CONTEXT:\n{de_context}\n\nAnalysiere systematisch auf Verfassungskonformität.")
+        ])
+        return (
+            constitutional_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_constitutional_response(x.content, "constitutional_focused"))
+        )
+    
+    def _create_standard_constitutional_chain(self):
+        """Create standard constitutional analysis chain."""
+        return (
+            self.primary_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_constitutional_response(x.content, "standard"))
+        )
 
     def run(self, chunk: str, context: str, collections: List[str] = None, 
             planning_context: Dict[str, Any] = None, scratchpad=None) -> Finding:

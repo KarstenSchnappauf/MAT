@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from graph.mas_graph_faiss import build_faiss_graph
 from config import OUTPUT_REPORT, OUTPUT_DIR
 from utils.logger import logger
-from tools import md_to_pdf as mdpdf
+from mas_legislative.tools import md_to_pdf as mdpdf
 from datetime import datetime
 
 def main():
@@ -93,10 +93,27 @@ def main():
         # Expose agent scheduling mode for graph
         if args.agents:
             os.environ["MAS_AGENTS"] = args.agents
+        # RFI-max defaults
+        os.environ.setdefault("MAS_RETRIEVAL_MODE", "detailed")
+        os.environ.setdefault("ENABLE_RERANKER", "1")
+        os.environ.setdefault("ENABLE_HYDE", "1")
+        os.environ.setdefault("HYDE_TRIGGER_BARE_ANCHOR_ONLY", "0")
+        os.environ.setdefault("HYDE_FORCE", "1")
+        os.environ.setdefault("EVAL_STRICT", "1")
+        os.environ.setdefault("REQUIRE_CANONICAL", "1")
+        os.environ.setdefault("STRICT_DUAL_EVIDENCE", "1")
         # Ensure strict evidence gate is active before workflow when running evaluation
         if args.eval:
             os.environ["EVAL_STRICT"] = "1"
         workflow = build_faiss_graph()
+        # Sanity: ensure workflow is a compiled graph with invoke
+        if not hasattr(workflow, "invoke"):
+            logger.log_error("SYSTEM", Exception("Workflow builder returned non-invokable object"), {
+                "details": str(type(workflow)),
+                "remediation": "Check graph compilation errors in build_faiss_graph()."
+            })
+            print("❌ Analysis failed: Graph build returned non-invokable object.")
+            sys.exit(1)
         
         logger.log_agent_output("SYSTEM", "workflow_build", {
             "workflow_built": True,
@@ -129,8 +146,8 @@ def main():
                 "Custom prompt integration",
                 f"User instructions: {args.prompt[:150]}{'...' if len(args.prompt) > 150 else ''}"
             )
-        
-        # Raise recursion limit to reduce GraphRecursionError risk on complex runs
+
+        # Normal graph execution
         final_state = workflow.invoke(initial_state, config={"recursion_limit": 35})
 
         # Ensure output directory exists
@@ -159,17 +176,18 @@ def main():
             from mas_legislative.agents.cross_agent_learner import CrossAgentLearner
             cal = CrossAgentLearner()
             agent_findings = {}
-            # Collect findings by agent if available in state
             try:
-                # Expect optional dict mapping agent->findings in final_state
                 agent_findings = final_state.get("agent_findings", {}) or {}
             except Exception:
                 agent_findings = {}
-            # Fallback: aggregate all findings under a generic key
+            validated = final_state.get("validated_findings") or []
+            if not validated:
+                validated = final_state.get("findings", []) or []
+            if not validated:
+                raise RuntimeError("no_validated_findings")
             if not agent_findings:
-                agent_findings = {"ALL_AGENTS": final_state.get("validated_findings") or final_state.get("findings", [])}
+                agent_findings = {"ALL_AGENTS": validated}
 
-            # Run synthesis and pattern detection
             synthesis = cal.synthesize_knowledge(agent_findings, {
                 "query": os.path.basename(args.pdf_path) if args.pdf_path else (args.prompt[:80] if args.prompt else ""),
                 "collections": ["bundesgesetze", "eu_law"],

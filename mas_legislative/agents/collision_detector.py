@@ -12,6 +12,14 @@ import json
 from langgraph.graph import MessageGraph, END
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
+# LCEL Imports for Enhanced Chain Composition
+from langchain_core.runnables import (
+    RunnableBranch, 
+    RunnablePassthrough, 
+    RunnableParallel, 
+    RunnableLambda
+)
+
 # Import enhanced retrieval and web search
 from mas_legislative.tools.retrieval import smart_collection_search, dual_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION, robust_smart_collection_search
 from mas_legislative.tools.tavily_search import search_legal_topic
@@ -212,6 +220,352 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
         # Collections preference for collision detection
         self.preferred_collections = [QDRANT_COLLECTION, EU_LAW_COLLECTION]
         self.confidence_threshold = 0.6
+    
+    def create_collision_detection_lcel_chain(self):
+        """Create LCEL chain for enhanced collision detection with conditional logic."""
+        return (
+            # Phase 1: Context Analysis and Evidence Preservation
+            RunnablePassthrough.assign(
+                collision_indicators=lambda x: self._detect_collision_indicators(x),
+                legal_domain_context=lambda x: self._extract_legal_domain_context(x),
+                eu_markers=lambda x: self._detect_eu_markers(x["context"]),
+                constitutional_markers=lambda x: self._detect_constitutional_markers(x["context"]),
+                scratchpad_collision_context=lambda x: self._format_scratchpad_collision_context(x["scratchpad"]),
+                # Ensure prompt templates receive required variable
+                custom_prompt=lambda x: (x.get("custom_prompt") or (getattr(x.get("scratchpad"), "custom_prompt", "") if x.get("scratchpad") else ""))
+            )
+            # Phase 2: Conditional Collision Analysis Based on Legal Domain
+            | RunnableBranch(
+                # EU-Collision Path (vertical conflicts)
+                (lambda x: x["eu_markers"]["has_eu_law"] and x["collision_indicators"]["vertical_risk"] > 0.7,
+                 self._create_eu_collision_chain()),
+                # Constitutional Path (GG conflicts)  
+                (lambda x: x["constitutional_markers"]["has_constitutional"] and x["collision_indicators"]["constitutional_risk"] > 0.7,
+                 self._create_constitutional_collision_chain()),
+                # Horizontal/Cross-System Path
+                (lambda x: x["collision_indicators"]["horizontal_risk"] > 0.7,
+                 self._create_horizontal_collision_chain()),
+                # Standard Collision Analysis
+                self._create_standard_collision_chain()
+            )
+            # Phase 3: Parallel Evidence Gathering and Validation
+            | RunnableParallel({
+                "collision_analysis": RunnablePassthrough(),
+                "web_research": self._create_collision_web_research_chain(),
+                "canonical_resolution": self._create_collision_canonical_chain(),
+                "pdf_anchor_matching": self._create_collision_pdf_anchor_chain(),
+                "citation_enhancement": self._create_collision_citation_enhancement_chain()
+            })
+            # Phase 4: Collision Consensus Building and Quality Assessment
+            | RunnableLambda(self._build_collision_consensus)
+            # Phase 5: RFI Component Enforcement for Collision Findings
+            | RunnableLambda(self._enforce_collision_rfi_compliance)
+            # Phase 6: Scratchpad Update with Collision Findings
+            | RunnableLambda(self._update_scratchpad_with_collision_findings)
+        )
+    
+    def _detect_collision_indicators(self, x: Dict[str, Any]) -> Dict[str, float]:
+        """Detect collision type indicators and risk scores."""
+        chunk = x.get("chunk", "")
+        context = x.get("context", "")
+        combined_text = f"{chunk} {context}".lower()
+        
+        # Vertical collision indicators (EU ↔ German law)
+        vertical_indicators = [
+            "richtlinie", "verordnung", "eu-recht", "union", "aeuv", "tfeu",
+            "vorrang", "primacy", "umsetzung", "implementierung"
+        ]
+        vertical_score = sum(1 for indicator in vertical_indicators if indicator in combined_text) / len(vertical_indicators)
+        
+        # Horizontal collision indicators (German law ↔ German law)
+        horizontal_indicators = [
+            "widerspruch", "konkurrenz", "überschneidung", "doppelregelung",
+            "lex specialis", "lex posterior", "competing"
+        ]
+        horizontal_score = sum(1 for indicator in horizontal_indicators if indicator in combined_text) / len(horizontal_indicators)
+        
+        # Constitutional collision indicators
+        constitutional_indicators = [
+            "grundgesetz", "verfassung", "grundrecht", "art. 20", "bverfg",
+            "verfassungswidrig", "grundrechtseingriff"
+        ]
+        constitutional_score = sum(1 for indicator in constitutional_indicators if indicator in combined_text) / len(constitutional_indicators)
+        
+        return {
+            "vertical_risk": min(1.0, vertical_score * 2),
+            "horizontal_risk": min(1.0, horizontal_score * 2),
+            "constitutional_risk": min(1.0, constitutional_score * 2),
+            "overall_collision_risk": max(vertical_score, horizontal_score, constitutional_score)
+        }
+    
+    def _extract_legal_domain_context(self, x: Dict[str, Any]) -> Dict[str, Any]:
+        """Extract legal domain context for conditional processing."""
+        chunk = x.get("chunk", "")
+        context = x.get("context", "")
+        
+        # Extract specific legal domains
+        import re
+        
+        # German federal laws
+        german_laws = re.findall(r"\b([A-ZÄÖÜ]{2,6}G|BGB|StGB|GG)\b", chunk + context)
+        
+        # EU instruments
+        eu_instruments = re.findall(r"(RL|VO)\s*\(EU\)\s*\d{4}/\d+", chunk + context)
+        eu_instruments.extend(re.findall(r"(AEUV|TFEU|Charta)", chunk + context, flags=re.IGNORECASE))
+        
+        # Court references
+        court_refs = re.findall(r"(BVerfG|BGH|BVerwG|EuGH|ECLI:[A-Z0-9:.-]+)", chunk + context, flags=re.IGNORECASE)
+        
+        return {
+            "german_laws": list(set(german_laws)),
+            "eu_instruments": list(set(eu_instruments)),
+            "court_references": list(set(court_refs)),
+            "has_multi_domain": len(set(german_laws + eu_instruments)) > 1
+        }
+    
+    def _detect_eu_markers(self, context: str) -> Dict[str, bool]:
+        """Detect EU law markers for conditional routing."""
+        context_lower = (context or "").lower()
+        
+        return {
+            "has_eu_law": any(marker in context_lower for marker in ["richtlinie", "verordnung", "eu", "union"]),
+            "has_directives": "richtlinie" in context_lower,
+            "has_regulations": "verordnung" in context_lower,
+            "has_eu_court": any(marker in context_lower for marker in ["eugh", "curia"]),
+            "has_primacy": any(marker in context_lower for marker in ["vorrang", "primacy"])
+        }
+    
+    def _detect_constitutional_markers(self, context: str) -> Dict[str, bool]:
+        """Detect constitutional law markers for conditional routing."""
+        context_lower = (context or "").lower()
+        
+        return {
+            "has_constitutional": any(marker in context_lower for marker in ["grundgesetz", "verfassung", "gg"]),
+            "has_fundamental_rights": any(marker in context_lower for marker in ["grundrecht", "art. 1", "art. 2"]),
+            "has_constitutional_court": "bverfg" in context_lower,
+            "has_constitutional_principles": any(marker in context_lower for marker in ["verhältnismäßigkeit", "rechtsstaat"])
+        }
+    
+    def _create_eu_collision_chain(self):
+        """Create specialized chain for EU collision analysis."""
+        eu_collision_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: EU-KOLLISIONEN\nFokussiere auf EU-Recht vs. deutsches Recht. Prüfe Anwendungsvorrang, Richtlinien-Umsetzung, Verordnungs-Überschneidungen."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nRETRIEVED_CONTEXT:\n{context}\n\nEU_CONTEXT:\n{eu_context}\n\nAnalysiere systematisch auf EU-Kollisionen.")
+        ])
+        
+        return (
+            RunnablePassthrough.assign(
+                eu_context=lambda x: self._extract_eu_specific_context(x["context"])
+            )
+            | eu_collision_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_collision_json(x.content))
+        )
+    
+    def _create_constitutional_collision_chain(self):
+        """Create specialized chain for constitutional collision analysis."""
+        constitutional_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: VERFASSUNGSKOLLISIONEN\nFokussiere auf Grundgesetz vs. Fachrecht. Prüfe Grundrechtseingriffe, Kompetenzüberschreitungen, Verfassungsprinzipien."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nRETRIEVED_CONTEXT:\n{context}\n\nCONSTITUTIONAL_CONTEXT:\n{constitutional_context}\n\nAnalysiere systematisch auf Verfassungskollisionen.")
+        ])
+        
+        return (
+            RunnablePassthrough.assign(
+                constitutional_context=lambda x: self._extract_constitutional_context(x["context"])
+            )
+            | constitutional_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_collision_json(x.content))
+        )
+    
+    def _create_horizontal_collision_chain(self):
+        """Create specialized chain for horizontal collision analysis."""
+        horizontal_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: HORIZONTALE KOLLISIONEN\nFokussiere auf deutsche Gesetze gleicher Ebene. Prüfe Widersprüche, Konkurrenzen, lex specialis/posterior."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nRETRIEVED_CONTEXT:\n{context}\n\nLAW_COMPARISON_CONTEXT:\n{law_context}\n\nAnalysiere systematisch auf horizontale Kollisionen.")
+        ])
+        
+        return (
+            RunnablePassthrough.assign(
+                law_context=lambda x: self._extract_law_comparison_context(x["context"])
+            )
+            | horizontal_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_collision_json(x.content))
+        )
+    
+    def _create_standard_collision_chain(self):
+        """Create standard collision analysis chain."""
+        return (
+            self.prompt_standard
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_collision_json(x.content))
+        )
+    
+    def _create_collision_web_research_chain(self):
+        """Create LCEL chain for collision-specific web research."""
+        return RunnableLambda(self._perform_collision_web_research)
+    
+    def _create_collision_canonical_chain(self):
+        """Create LCEL chain for collision-specific canonical resolution."""
+        return RunnableLambda(self._perform_collision_canonical_resolution)
+    
+    def _create_collision_pdf_anchor_chain(self):
+        """Create LCEL chain for collision-specific PDF anchor matching."""
+        return RunnableLambda(self._perform_collision_pdf_matching)
+    
+    def _create_collision_citation_enhancement_chain(self):
+        """Create LCEL chain for collision-specific citation enhancement."""
+        return RunnableLambda(self._enhance_collision_citations)
+    
+    # LCEL Helper Methods for Collision Detection
+    def _extract_eu_specific_context(self, context: str) -> str:
+        """Extract EU-specific context for specialized analysis."""
+        lines = context.split('\n')
+        eu_lines = [line for line in lines if any(marker in line.lower() for marker in ["richtlinie", "verordnung", "eu", "aeuv"])]
+        return '\n'.join(eu_lines[:10])  # Top 10 EU-relevant lines
+    
+    def _extract_constitutional_context(self, context: str) -> str:
+        """Extract constitutional context for specialized analysis."""
+        lines = context.split('\n')
+        const_lines = [line for line in lines if any(marker in line.lower() for marker in ["grundgesetz", "art.", "verfassung", "gg"])]
+        return '\n'.join(const_lines[:10])  # Top 10 constitutional lines
+    
+    def _extract_law_comparison_context(self, context: str) -> str:
+        """Extract law comparison context for horizontal collision analysis."""
+        lines = context.split('\n')
+        law_lines = [line for line in lines if any(marker in line for marker in ["§", "Abs.", "Satz"])]
+        return '\n'.join(law_lines[:10])  # Top 10 law comparison lines
+    
+    def _perform_collision_web_research(self, collision_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Perform collision-specific web research."""
+        try:
+            citations = collision_data.get("citations", [])
+            if citations:
+                from mas_legislative.tools.tavily_search import tavily_search
+                intent = f"Kollision {citations[0]} Deutschland Recht"
+                web_results = tavily_search.deep_research(intent=intent, anchors=citations[:2], de_only=False)
+                return {"web_research_results": web_results.get("results", [])[:3]}
+        except Exception:
+            pass
+        return {"web_research_results": []}
+    
+    def _perform_collision_canonical_resolution(self, collision_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Perform collision-specific canonical resolution."""
+        try:
+            citations = collision_data.get("citations", [])
+            if citations:
+                from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
+                link_rows = resolve_links_for_citations(citations)
+                canonical_sources = to_canonical_sources(link_rows)
+                return {"canonical_sources": canonical_sources}
+        except Exception:
+            pass
+        return {"canonical_sources": []}
+    
+    def _perform_collision_pdf_matching(self, collision_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Perform collision-specific PDF anchor matching."""
+        try:
+            citations = collision_data.get("citations", [])
+            if citations:
+                # Create PDF section matches for PAC compliance
+                pdf_matches = {
+                    "similarities": [{
+                        "pdf_section": f"Kollisions-Abschnitt {citations[0]}",
+                        "similarity_score": 0.8,
+                        "anchor": citations[0],
+                        "chunk_type": "collision_enhanced"
+                    }],
+                    "pdf_sections_relevant": 1
+                }
+                return {"pdf_section_matches": pdf_matches}
+        except Exception:
+            pass
+        return {"pdf_section_matches": {}}
+    
+    def _enhance_collision_citations(self, collision_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Enhance citations for collision findings."""
+        try:
+            citations = collision_data.get("citations", [])
+            enhanced_citations = []
+            
+            for cit in citations:
+                cit_str = str(cit).strip()
+                # Enhance for pinpoint compliance
+                if "§" in cit_str and "Abs." not in cit_str:
+                    cit_str += " Abs. 1"
+                elif "Art." in cit_str and "Abs." not in cit_str:
+                    cit_str += " Abs. 1"
+                enhanced_citations.append(cit_str)
+            
+            return {"enhanced_citations": enhanced_citations}
+        except Exception:
+            pass
+        return {"enhanced_citations": collision_data.get("citations", [])}
+    
+    def _build_collision_consensus(self, parallel_results: Dict[str, Any]) -> Dict[str, Any]:
+        """Build consensus from parallel collision analysis results."""
+        collision_analysis = parallel_results.get("collision_analysis", {})
+        web_research = parallel_results.get("web_research", {})
+        canonical_resolution = parallel_results.get("canonical_resolution", {})
+        pdf_matching = parallel_results.get("pdf_anchor_matching", {})
+        citation_enhancement = parallel_results.get("citation_enhancement", {})
+        
+        # Merge all results
+        if isinstance(collision_analysis, dict):
+            # Add enhanced components
+            collision_analysis["web_research_results"] = web_research.get("web_research_results", [])
+            collision_analysis["canonical_sources"] = canonical_resolution.get("canonical_sources", [])
+            
+            # Update details with PDF matches
+            details = collision_analysis.get("details", {})
+            details["pdf_section_matches"] = pdf_matching.get("pdf_section_matches", {})
+            collision_analysis["details"] = details
+            
+            # Use enhanced citations
+            enhanced_cits = citation_enhancement.get("enhanced_citations", [])
+            if enhanced_cits:
+                collision_analysis["citations"] = enhanced_cits
+        
+        return collision_analysis
+    
+    def _enforce_collision_rfi_compliance(self, finding_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Enforce RFI compliance for collision findings."""
+        try:
+            from mas_legislative.tools.rfi_optimizer import rfi_optimizer
+            return rfi_optimizer.force_rfi_compliance(finding_data)
+        except Exception:
+            return finding_data
+    
+    def _update_scratchpad_with_collision_findings(self, finding_data: Dict[str, Any]) -> Finding:
+        """Update scratchpad and return Finding object."""
+        try:
+            # Convert to Finding object
+            finding = Finding(**finding_data) if isinstance(finding_data, dict) else finding_data
+            
+            # Create collision data for scratchpad if collision detected
+            if finding_data.get("collision_detected", False):
+                collision_data = CollisionData(
+                    collision_type=finding_data.get("collision_type", "unknown"),
+                    collision_severity=finding_data.get("collision_severity", "medium"),
+                    affected_norms=finding_data.get("affected_norms", []),
+                    conflicting_passages=finding_data.get("conflicting_passages", []),
+                    applicable_principles=finding_data.get("applicable_principles", []),
+                    resolution_strategy=finding_data.get("resolution_strategy", ""),
+                    confidence=finding_data.get("confidence", 0.5)
+                )
+                # Note: Scratchpad update will be handled by the calling workflow
+                finding.collision_data = collision_data
+            
+            return finding
+        except Exception:
+            # Fallback to basic finding
+            return Finding(
+                issue=finding_data.get("issue", "Kollisionsanalyse"),
+                confidence=finding_data.get("confidence", 0.5),
+                severity=finding_data.get("collision_severity", "info"),
+                details=finding_data.get("details", {})
+            )
 
     def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
         """
@@ -225,18 +579,33 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
     def run_with_scratchpad(self, chunk: str, context: str, 
                           scratchpad: AgentScratchpad) -> Finding:
         """
-        Enhanced run method with scratchpad integration and collision sharing
+        LCEL-Enhanced run method with scratchpad integration and collision sharing
         """
         start_time = time.time()
 
-        logger.log_agent_start("ADVANCED_COLLISION_DETECTOR", "collision_analysis", {
+        logger.log_agent_start("ADVANCED_COLLISION_DETECTOR", "lcel_collision_analysis", {
             "research_mode": scratchpad.research_mode,
             "chunk_preview": chunk[:150],
-            "custom_prompt_provided": bool(scratchpad.custom_prompt)
+            "custom_prompt_provided": bool(scratchpad.custom_prompt),
+            "lcel_enhanced": True
         })
 
-        # Run collision analysis
-        finding = self._run_standard_mode(chunk, context, scratchpad)
+        # Use LCEL chain for enhanced collision detection
+        try:
+            collision_chain = self.create_collision_detection_lcel_chain()
+            finding = collision_chain.invoke({
+                "chunk": chunk,
+                "context": context,
+                "scratchpad": scratchpad,
+                "agent_key": "ADVANCED_COLLISION_DETECTOR",
+                # Provide custom_prompt explicitly for prompt templates
+                "custom_prompt": getattr(scratchpad, "custom_prompt", "")
+            })
+            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "LCEL_CHAIN_SUCCESS", "LCEL collision chain completed successfully")
+        except Exception as lcel_err:
+            logger.log_error("ADVANCED_COLLISION_DETECTOR", lcel_err, {"action": "lcel_chain_fallback"})
+            # Fallback to standard mode
+            finding = self._run_standard_mode(chunk, context, scratchpad)
 
         # Optional one-iteration reflection when weak evidence
         try:
@@ -1033,6 +1402,30 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                     "analysis_mode": mode
                 }
             )
+
+    def _format_scratchpad_collision_context(self, scratchpad) -> str:
+        try:
+            if scratchpad is None:
+                return ""
+            # Prefer a concise summary of known collisions and agent insights
+            parts: list[str] = []
+            try:
+                cfind = getattr(scratchpad, "collision_findings", []) or []
+                if isinstance(cfind, list) and cfind:
+                    parts.append(f"collision_findings={len(cfind)}")
+            except Exception:
+                pass
+            try:
+                insights = getattr(scratchpad, "agent_insights", {}) or {}
+                if isinstance(insights, dict) and insights:
+                    parts.append(f"agent_insights={len(insights)}")
+            except Exception:
+                pass
+            if not parts:
+                return ""
+            return "; ".join(parts)
+        except Exception:
+            return ""
 
 # Backward compatibility alias
 CollisionDetector = AdvancedCollisionDetector

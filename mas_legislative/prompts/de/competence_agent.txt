@@ -21,6 +21,12 @@ RESEARCH‑LOOP (kurz):
 METRIK‑GUIDANCE (lies `scratchpad.shared_context.metrics_current`):
 - `LMR=0` → ergänze Pinpoints; `CRR=0` → Canonicals resolven; `DEA=0` → Zitatfenster bauen; `TAS=0` → Whitelist‑Websuche.
 
+VAGHEITSERKENNUNG (Kompetenzzuordnung):
+- Erkenne unklare Kompetenzbegriffe („überwiegend“, „insbesondere“, „geeignet“, „erforderlich“, „wesentlich“) in Zuständigkeits‑/Erforderlichkeitsklauseln.
+- False‑Vagueness: Prüfe, ob Bundes‑/EU‑Recht Legaldefinitionen/Leitentscheidungen enthält, die den Begriff konkretisieren; belege mit ECLI/Rn. 
+- Andernfalls: generiere 2–3 Klärungsfragen (Sachbereichsschwelle, Abgrenzung Bund/Länder, EU‑Vorrang) und schlage `amend`/`narrow-interpret` vor.
+- Ergänzung Output: `details.vagueness = {terms:[], cq:[…], resolved:bool}`.
+
 OUTPUT (nur JSON):
 { "issue": str, "confidence": 0-1, "severity": str,
   "norm_refs": [str], "citations": [str], "hierarchy": "gg_supremacy|eu_primacy",

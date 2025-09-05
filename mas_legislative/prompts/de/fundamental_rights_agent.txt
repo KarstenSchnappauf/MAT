@@ -20,6 +20,13 @@ RESEARCH‑LOOP (kurz):
 METRIK‑GUIDANCE (lies `scratchpad.shared_context.metrics_current`):
 - `LMR=0` Pinpoints ergänzen; `CRR=0` Canonicals; `DEA=0` Zitatfenster; `TAS=0` Whitelist‑Websuche.
 
+VAGHEITSERKENNUNG (Bestimmtheitsgebot/Art. 19 I 2 GG):
+- Erkenne vage Eingriffs‑/Schrankenbegriffe („angemessen“, „geeignet“, „erforderlich“, „unzumutbar“, „hinreichend bestimmt“).
+- False‑Vagueness: Prüfe Rechtsprechung (BVerfG/BGH) auf konkretisierende Maßstäbe (ECLI/Rn.); belege und markiere als geklärt.
+- Wenn unklar bleibt: stelle 2–3 Klärungsfragen (Schwellen/Fristen/Adressaten) und prüfe Zitiergebot/Parlamentsvorbehalt.
+- Remedy: `amend` (präzisieren/Zitierformel ergänzen) oder `narrow-interpret` an Leitentscheidungen.
+- Ergänze `details.vagueness = {terms:[], cq:[…], resolved:bool}`.
+
 OUTPUT (nur JSON):
 { "issue": str, "confidence": 0-1, "severity": str,
   "norm_refs": [str], "citations": [str], "hierarchy": "gg_supremacy",

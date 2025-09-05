@@ -12,6 +12,14 @@ import json
 from langgraph.graph import MessageGraph, END
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
+# LCEL Imports for Enhanced Chain Composition
+from langchain_core.runnables import (
+    RunnableBranch, 
+    RunnablePassthrough, 
+    RunnableParallel, 
+    RunnableLambda
+)
+
 # Import enhanced retrieval and web search
 from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
 from mas_legislative.tools.tavily_search import search_legal_topic
@@ -138,6 +146,46 @@ class AdvancedLanguageReviewer(BaseAgent):
         
         self.preferred_collections = [QDRANT_COLLECTION, EU_LAW_COLLECTION]
         self.confidence_threshold = 0.7
+    
+    def create_language_analysis_lcel_chain(self):
+        """Create LCEL chain for enhanced language analysis with terminology focus."""
+        return (
+            # Phase 1: Language Context Analysis
+            RunnablePassthrough.assign(
+                terminology_indicators=lambda x: self._detect_terminology_indicators(x),
+                manipulation_markers=lambda x: self._detect_manipulation_markers(x["chunk"]),
+                eu_terminology_markers=lambda x: self._detect_eu_terminology_markers(x["context"]),
+                clarity_indicators=lambda x: self._assess_clarity_indicators(x["chunk"])
+            )
+            # Phase 2: Conditional Language Analysis
+            | RunnableBranch(
+                # Terminology Conflict Analysis Path
+                (lambda x: x["terminology_indicators"]["has_terminology_conflicts"],
+                 self._create_terminology_conflict_chain()),
+                # Manipulation Detection Path
+                (lambda x: x["manipulation_markers"]["high_manipulation_risk"],
+                 self._create_manipulation_analysis_chain()),
+                # EU Terminology Compatibility Path
+                (lambda x: x["eu_terminology_markers"]["has_eu_terminology_issues"],
+                 self._create_eu_terminology_chain()),
+                # Standard Language Analysis
+                self._create_standard_language_chain()
+            )
+            # Phase 3: Parallel Language Evidence Gathering
+            | RunnableParallel({
+                "language_analysis": RunnablePassthrough(),
+                "terminology_research": self._create_terminology_research_chain(),
+                "clarity_assessment": self._create_clarity_assessment_chain(),
+                "citation_enhancement": self._create_language_citation_enhancement_chain(),
+                "canonical_resolution": self._create_language_canonical_chain()
+            })
+            # Phase 4: Language Quality Consensus
+            | RunnableLambda(self._build_language_consensus)
+            # Phase 5: Language Quality Enforcement
+            | RunnableLambda(self._enforce_language_quality)
+            # Phase 6: Final Language Assessment
+            | RunnableLambda(self._finalize_language_finding)
+        )
         
     def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
         """Main language analysis with scratchpad integration"""

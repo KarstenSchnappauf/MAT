@@ -3,11 +3,19 @@ Enhanced MAS Graph with FAISS Architecture
 Eliminates chunk iteration recursion and enables direct PDF-to-Qdrant comparison
 """
 
-from langgraph.graph import StateGraph, END
+from langgraph.graph import StateGraph, START, END
 from typing import Dict, List, Any, Optional, Tuple, TypedDict, Annotated
 import operator
 import sys
 import os
+
+# LCEL Imports for Enhanced Workflow Orchestration
+from langchain_core.runnables import (
+    RunnableBranch, 
+    RunnablePassthrough, 
+    RunnableParallel, 
+    RunnableLambda
+)
 
 # Ensure package root is on sys.path for local package imports
 PACKAGE_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -25,6 +33,7 @@ from mas_legislative.tools.faiss_pdf_store import (
     get_faiss_status,
     pdf_vector_store,
     extract_pdf_anchors,
+    search_pdf_hybrid,  # ensure available for v2 context building
 )
 from mas_legislative.agents.planner_agent import AdvancedPlannerAgent
 from mas_legislative.agents.base import Finding, ConfidenceMetrics, AgentScratchpad
@@ -99,6 +108,28 @@ AGENT_MAP = {
     "temporal_agent": AdvancedTemporalLogicAgent(),
     "structure_agent": AdvancedStructureAgent(),
     "language_reviewer": AdvancedLanguageReviewer(),
+}
+
+# Canonical agent keys and legacy alias mapping are required in several phases
+# Define them at module scope to avoid runtime ordering issues inside the builder
+CANONICAL_AGENT_KEYS = [
+    "AdvancedCollisionDetector",
+    "ConstitutionEUVerifier",
+    "FundamentalRightsAgent",
+    "CompetenceAgent",
+    "AdvancedDelegationChecker",
+    "AdvancedTemporalLogicAgent",
+    "AdvancedStructureAgent",
+    "AdvancedLanguageReviewer",
+]
+
+LEGACY_ALIAS = {
+    "constitution_eu_verifier": "ConstitutionEUVerifier",
+    "collision_detector": "AdvancedCollisionDetector",
+    "delegation_checker": "AdvancedDelegationChecker",
+    "temporal_agent": "AdvancedTemporalLogicAgent",
+    "structure_agent": "AdvancedStructureAgent",
+    "language_reviewer": "AdvancedLanguageReviewer",
 }
 
 def build_faiss_graph():
@@ -413,19 +444,53 @@ def build_faiss_graph():
         }
 
     def _run_agent(agent_key: str):
-        """Create a node callable that runs a single agent and appends finding."""
-        def _node(state):
+        """Create LCEL-enhanced node callable that runs a single agent with conditional processing."""
+        def _lcel_enhanced_node(state):
             pdf_text = state.get("pdf_text", "")
             scratchpad = state.get("scratchpad")
             agent = AGENT_MAP[agent_key]
             retrieval_items_for_audit: List[Any] = []
+            
             # Correlate downstream retrieval logs with the current agent
             try:
                 import os as _os
                 _os.environ["CURRENT_AGENT"] = str(agent_key).upper()
             except Exception:
                 pass
+            
+            # ENABLE LCEL execution with safe fallback
+            try:
+                # Prefer agent-provided LCEL chains
+                if hasattr(agent, 'create_lcel_analysis_chain'):
+                    logger.log_agent_progress(agent_key.upper(), "USING_LCEL_CHAIN", "Enhanced LCEL chain processing")
+                    agent_chain = agent.create_lcel_analysis_chain()
+                    finding = agent_chain.invoke({
+                        "chunk": pdf_text[:4000] if pdf_text else state.get("custom_prompt", "")[:4000],
+                        "context": "",
+                        "scratchpad": scratchpad,
+                        "collections": state.get("collections", []),
+                        "custom_prompt": state.get("custom_prompt", ""),
+                        "agent_key": agent_key
+                    })
+                elif hasattr(agent, f'create_{agent_key.lower()}_lcel_chain'):
+                    specific_chain_method = getattr(agent, f'create_{agent_key.lower()}_lcel_chain')
+                    logger.log_agent_progress(agent_key.upper(), "USING_SPECIFIC_LCEL_CHAIN", f"{specific_chain_method.__name__}")
+                    agent_chain = specific_chain_method()
+                    finding = agent_chain.invoke({
+                        "chunk": pdf_text[:4000] if pdf_text else state.get("custom_prompt", "")[:4000],
+                        "context": "",
+                        "scratchpad": scratchpad,
+                        "collections": state.get("collections", []),
+                        "custom_prompt": state.get("custom_prompt", "")
+                    })
+                else:
+                    logger.log_agent_progress(agent_key.upper(), "LCEL_FALLBACK", "Agent has no LCEL chain; using standard run")
+                    finding = _run_agent_fallback(agent, agent_key, state, pdf_text, scratchpad)
+            except Exception as agent_err:
+                logger.log_error(agent_key.upper(), agent_err, {"action": "lcel_agent_processing", "fallback": "non-lcel"})
+                finding = _run_agent_fallback(agent, agent_key, state, pdf_text, scratchpad)
 
+            # Continue with existing enhanced processing logic
             logger.log_agent_start(
                 agent_key.upper(),
                 "enhanced_collision_analysis",
@@ -451,8 +516,16 @@ def build_faiss_graph():
                     if state.get("faiss_available", False):
                         from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
                         from mas_legislative.config import PDF_MIN_NORM_SCORE, MAX_CONTEXT_CHUNKS
-                        pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=max(10, TOP_K)) or []
-                        # ContextGate: filter by normalized score and cap number of chunks
+                        # Anchorize query for PDF search using draft anchors if available
+                        anchor_prefix = ""
+                        try:
+                            anchors = (state.get("draft_anchors") or [])
+                            if anchors:
+                                anchor_prefix = f"{anchors[0]} "
+                        except Exception:
+                            pass
+                        pdf_hits = search_pdf_hybrid(query=(anchor_prefix + chunk_text)[:800], top_k=max(12, TOP_K)) or []
+                        # ContextGate: filter by normalized score and cap number of chunks (loosened threshold)
                         gated_hits = [h for h in pdf_hits if float(h.get("normalized_score", 0.0)) >= float(PDF_MIN_NORM_SCORE)]
                         gated_hits.sort(key=lambda x: float(x.get("normalized_score", 0.0)), reverse=True)
                         gated_hits = gated_hits[:max(1, int(MAX_CONTEXT_CHUNKS))]
@@ -481,9 +554,9 @@ def build_faiss_graph():
                         try:
                             top_ev = joined[0] if joined else ""
                             if top_ev:
-                                if isinstance(scratchpad, object):
-                                    pass
-                                # attach minimal evidence to finding after run below
+                                # Attach provisional evidence_text into scratchpad shared context for later gates
+                                if hasattr(scratchpad, "shared_context") and isinstance(scratchpad.shared_context, dict):
+                                    scratchpad.shared_context["evidence_text"] = top_ev[:1000]
                         except Exception:
                             pass
                 except Exception as e:
@@ -501,7 +574,7 @@ def build_faiss_graph():
                 except Exception:
                     pass
 
-                # Defaults from planner/state
+                # Defaults from planner/state (+ anchorize queries)
                 collections = state.get("collections", ["bundesgesetze"]) or ["bundesgesetze"]
                 collection_weights = state.get("collection_weights", {}) or {}
 
@@ -566,6 +639,16 @@ def build_faiss_graph():
                         })
                 except Exception as _cal_err:
                     logger.log_error(agent_key.upper(), _cal_err, {"action": "cal_online_guidance"})
+                # Anchorize: prepend draft anchors and known citation tokens into scratchpad for agents that use it
+                try:
+                    sp = state.get("scratchpad")
+                    if hasattr(sp, "shared_context") and isinstance(sp.shared_context, dict):
+                        draft_anchors = sp.shared_context.get("draft_anchors", []) or state.get("draft_anchors", []) or []
+                        if draft_anchors:
+                            sp.shared_context.setdefault("query_hints", {})["anchors"] = draft_anchors[:5]
+                except Exception:
+                    pass
+
                 if agent_key == "ConstitutionEUVerifier" and hasattr(agent, "run_with_collections"):
                     logger.log_agent_progress(agent_key.upper(), "Using collections from planner", {"collections": collections})
                     try:
@@ -1512,13 +1595,17 @@ def build_faiss_graph():
                 except Exception as audit_err:
                     logger.log_error(agent_key.upper(), audit_err, {"action": "audit_runrecord"})
 
+                # Safe attribute access for dict vs Finding object
+                confidence_val = finding.confidence if hasattr(finding, 'confidence') else finding.get("confidence", 0.0)
+                severity_val = finding.severity if hasattr(finding, 'severity') else finding.get("severity", "info")
+                
                 logger.log_agent_output(
                     agent_key.upper(),
                     "enhanced_collision_analysis",
                     {
                     "analysis_completed": True,
-                    "confidence": finding.confidence,
-                    "severity": finding.severity,
+                    "confidence": confidence_val,
+                    "severity": severity_val,
                         "collision_detected": bool(getattr(finding, "collision_data", None)),
                         "scratchpad_updated": True,
                     },
@@ -1544,7 +1631,205 @@ def build_faiss_graph():
                 "audit_retrieval": retrieval_items_for_audit or state.get("audit_retrieval", []),
             }
 
-        return _node
+        return _lcel_enhanced_node
+
+
+    # ---- Graph wiring and compilation (ensure build_faiss_graph returns an invokable app) ----
+    def route(state):
+        if state.get("scratchpad") is None:
+            return _init_scratchpad(state)
+        return {}
+
+    def judge_node(state):
+        try:
+            findings = state.get("findings", []) or []
+            if not findings:
+                return {}
+            last = findings[-1]
+            issue_preview = (last.get("issue") if isinstance(last, dict) else getattr(last, "issue", "")) or ""
+            logger.log_agent_start("EVAL", "runtime_judge_node", {
+                "agent_step": state.get("agent_index", 0),
+                "issue_preview": str(issue_preview)[:140]
+            })
+            result = judge.evaluate_finding_runtime(last, {
+                "expected_complexity": (state.get("scratchpad").shared_context.get("expected_complexity") if state.get("scratchpad") else "")
+            })
+            try:
+                if isinstance(last, dict):
+                    det = last.get("details") or {}
+                    if not isinstance(det, dict):
+                        det = {}
+                    det["judge_evaluation"] = result
+                    last["details"] = det
+                else:
+                    det = getattr(last, "details", {}) or {}
+                    if isinstance(det, dict):
+                        det["judge_evaluation"] = result
+                        last.details = det  # type: ignore[attr-defined]
+            except Exception:
+                pass
+            logger.log_agent_output("EVAL", "runtime_judge_node", result)
+            try:
+                guid = result.get("guidance", {}) if isinstance(result, dict) else {}
+                plan_for_node = guid.get("retrieval_plan") or {}
+                if plan_for_node and (plan_for_node.get("queries") or plan_for_node.get("collections")):
+                    state["pending_retrieval_plan"] = plan_for_node
+            except Exception:
+                pass
+        except Exception as e:
+            logger.log_error("EVAL", e, {"action": "runtime_judge_node"})
+        return {}
+
+    def _after_judge_branch(state) -> str:
+        plan = state.get("pending_retrieval_plan") or {}
+        if isinstance(plan, dict) and (plan.get("queries") or plan.get("collections")):
+            return "execute_retrieval_plan"
+        return "route"
+
+    def execute_retrieval_plan(state):
+        plan = state.get("pending_retrieval_plan") or {}
+        if not isinstance(plan, dict) or not (plan.get("queries") or plan.get("collections")):
+            return {}
+        try:
+            from mas_legislative.tools.retrieval import robust_smart_collection_search, to_retrieval_items
+        except Exception:
+            return {"pending_retrieval_plan": {}}
+        qlist = [str(q) for q in (plan.get("queries") or []) if q]
+        cols = plan.get("collections") or state.get("collections", []) or []
+        topk = int(plan.get("top_k") or max(16, TOP_K))
+        merged_items = []
+        for q in qlist[:6]:
+            try:
+                rs = robust_smart_collection_search(query=q, collections=cols or [QDRANT_COLLECTION], top_k=topk, confidence_threshold=0.6, max_retries=plan.get("max_retries", 2), enable_deep_web=bool(plan.get("enable_deep_web", True)))
+                items = to_retrieval_items(rs.get("results", []))
+                merged_items.extend(items)
+            except Exception:
+                continue
+        if merged_items:
+            logger.log_agent_progress("RETRIEVAL", "execute_retrieval_plan", f"queries={len(qlist)}, items={len(merged_items)}")
+            cur = state.get("audit_retrieval", []) or []
+            return {"audit_retrieval": cur + merged_items, "pending_retrieval_plan": {}}
+        return {"pending_retrieval_plan": {}}
+
+    def routing_function(state) -> str:
+        seq = state.get("sequence")
+        try:
+            import os as _os
+            if str(_os.getenv("MAS_AGENTS", "auto")).lower() == "all":
+                seq = CANONICAL_AGENT_KEYS[:]
+        except Exception:
+            pass
+        if not isinstance(seq, list) or len(seq) == 0:
+            seq = CANONICAL_AGENT_KEYS[:]
+        idx = int(state.get("agent_index", 0) or 0)
+        if idx >= len(seq):
+            return "validate"
+        nxt = seq[idx]
+        if nxt in LEGACY_ALIAS:
+            nxt = LEGACY_ALIAS[nxt]
+        return nxt if nxt in CANONICAL_AGENT_KEYS else CANONICAL_AGENT_KEYS[0]
+
+    def validate_findings(state):
+        try:
+            validated_result = validate_phase1_gates(
+                state.get("findings", []),
+                options={
+                    "disable_evidence_gate": bool(state.get("ablation_disable_evidence", False)),
+                    "disable_hierarchy_gate": bool(state.get("ablation_disable_hierarchy", False)),
+                },
+            )
+            validated_findings = validated_result.get("validated", [])
+            blocked_findings = validated_result.get("blocked", [])
+        except Exception as e:
+            logger.log_error("VALIDATION", e, {"action": "phase1_gates"})
+            validated_findings = state.get("findings", [])
+            blocked_findings = []
+        return {"validated_findings": validated_findings, "blocked_findings": blocked_findings}
+
+    def generate_enhanced_report(state):
+        findings = state.get("validated_findings") or state.get("findings") or []
+        try:
+            md = explainer.run(json.dumps([
+                f if isinstance(f, dict) else (f.dict() if hasattr(f, "dict") else {}) for f in findings
+            ]), custom_prompt=state.get("custom_prompt", ""))
+        except Exception as e:
+            logger.log_error("EXPLAINER", e, {"action": "render_report"})
+            md = "# Bericht konnte nicht erzeugt werden"
+        return {"report_md": md}
+
+    # Core nodes
+    g.add_node("preprocess", preprocess_and_load_faiss)
+    g.add_node("planner", plan_node)
+    g.add_node("route", route)
+    g.add_node("judge", judge_node)
+    g.add_node("validate", validate_findings)
+    g.add_node("execute_retrieval_plan", execute_retrieval_plan)
+    g.add_node("report", generate_enhanced_report)
+
+    # Agent nodes and edges to judge
+    for agent_key in CANONICAL_AGENT_KEYS:
+        g.add_node(agent_key, _run_agent(agent_key))
+        g.add_edge(agent_key, "judge")
+
+    # Edges and routing
+    g.add_edge(START, "preprocess")
+    g.add_edge("preprocess", "planner")
+    g.add_edge("planner", "route")
+    g.add_conditional_edges("route", routing_function, {k: k for k in CANONICAL_AGENT_KEYS} | {"validate": "validate"})
+    g.add_conditional_edges("judge", _after_judge_branch, {"execute_retrieval_plan": "execute_retrieval_plan", "route": "route"})
+    g.add_edge("execute_retrieval_plan", "route")
+    g.add_edge("validate", "report")
+    g.add_edge("report", END)
+
+    # Compile and return app
+    return g.compile()
+
+## build_faiss_graph_v2 removed to avoid dual-builder ambiguity
+
+def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad):
+    """Fallback method for agents without LCEL chain support."""
+    chunk_text = pdf_text[:4000] if pdf_text else state.get("custom_prompt", "")[:4000]
+    context_text = ""
+    
+    # Build context from FAISS search if available
+    try:
+        if state.get("faiss_available", False):
+            from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
+            from mas_legislative.config import PDF_MIN_NORM_SCORE, MAX_CONTEXT_CHUNKS
+            pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=max(10, TOP_K)) or []
+            # ContextGate: filter by normalized score and cap number of chunks
+            gated_hits = [h for h in pdf_hits if float(h.get("normalized_score", 0.0)) >= float(PDF_MIN_NORM_SCORE)]
+            gated_hits.sort(key=lambda x: float(x.get("normalized_score", 0.0)), reverse=True)
+            gated_hits = gated_hits[:max(1, int(MAX_CONTEXT_CHUNKS))]
+            # Build lightweight context
+            joined = []
+            for hit in gated_hits:
+                c = hit.get("content", "")
+                if c:
+                    joined.append(c)
+            context_text = "\n\n".join(joined)
+    except Exception:
+        pass
+    
+    # Execute agent with appropriate method
+    collections = state.get("collections", ["bundesgesetze"]) or ["bundesgesetze"]
+    if agent_key == "ConstitutionEUVerifier" and hasattr(agent, "run_with_collections"):
+        try:
+            finding, _srch = agent.run_with_collections(
+                chunk=chunk_text,
+                collections=collections,
+                collection_weights=state.get("collection_weights", {}),
+                custom_prompt=state.get("custom_prompt", ""),
+                top_k_override=max(16, TOP_K)
+            )
+        except Exception:
+            finding = agent.run(chunk=chunk_text, context=context_text, scratchpad=scratchpad)
+    elif hasattr(agent, "run_with_scratchpad"):
+        finding = agent.run_with_scratchpad(chunk=chunk_text, context=context_text, scratchpad=scratchpad)
+    else:
+        finding = agent.run(chunk=chunk_text, context=context_text, scratchpad=scratchpad)
+    
+    return finding
 
     # Dedicated judge node for transparent logging between agents
     def judge_node(state):
@@ -1639,8 +1924,18 @@ def build_faiss_graph():
 
     def routing_function(state) -> str:
         """Pure router: choose next agent or report. Must not mutate state."""
-        seq = state.get("sequence") or []
-        idx = state.get("agent_index", 0)
+        seq = state.get("sequence")
+        # Force ALL agents when CLI/env requests it
+        try:
+            import os as _os
+            if str(_os.getenv("MAS_AGENTS", "auto")).lower() == "all":
+                seq = CANONICAL_AGENT_KEYS[:]
+        except Exception:
+            pass
+        # Robust fallback: if planner didn't provide a sequence, run default agent set
+        if not isinstance(seq, list) or len(seq) == 0:
+            seq = CANONICAL_AGENT_KEYS[:]
+        idx = int(state.get("agent_index", 0) or 0)
         if idx >= len(seq):
             # after agents, run validation before report
             return "validate"
@@ -1648,8 +1943,8 @@ def build_faiss_graph():
         # normalize aliases
         if nxt in LEGACY_ALIAS:
             nxt = LEGACY_ALIAS[nxt]
-        # only route to known agents; otherwise finish
-        return nxt if nxt in CANONICAL_AGENT_KEYS else "report"
+        # only route to known agents; if unknown, start with first canonical
+        return nxt if nxt in CANONICAL_AGENT_KEYS else CANONICAL_AGENT_KEYS[0]
 
     def _verify_structured_offsets(d: Dict[str, Any], retrieval_map: Dict[str, str]) -> None:
         try:
@@ -2635,7 +2930,7 @@ def build_faiss_graph():
             from mas_legislative.agents.base import BaseAgent as _BA, Finding as _F
             class _TmpAssess(_BA):
                 def run(self, *args, **kwargs):
-                    return None
+                    return {"ok": True}
             assessor = _TmpAssess()
             scratchpad_ref = state.get('scratchpad', None)
             for i, f in enumerate(enriched):
@@ -3453,10 +3748,12 @@ def build_faiss_graph():
         return updates
 
     # Build graph structure (per-agent visualization, no recursion)
+    logger.log_agent_progress("SYSTEM", "graph_build", "add_core_nodes:start")
     g.add_node("preprocess", preprocess_and_load_faiss)
     g.add_node("report", generate_enhanced_report)
     g.add_node("validate", validate_findings)
     g.add_node("planner", plan_node)
+    logger.log_agent_progress("SYSTEM", "graph_build", "add_core_nodes:done")
 
     # Router hub
     def route(state):
@@ -3466,14 +3763,18 @@ def build_faiss_graph():
         return {}
 
     g.add_node("route", route)
+    logger.log_agent_progress("SYSTEM", "graph_build", "add_router_node:done")
 
     # Add agent nodes
+    logger.log_agent_progress("SYSTEM", "graph_build", "add_agent_nodes:start")
+    # Ensure judge node exists before wiring edges from agents → judge
+    g.add_node("judge", judge_node)
     for agent_key in CANONICAL_AGENT_KEYS:
         g.add_node(agent_key, _run_agent(agent_key))
         # after each agent, go to judge, then back to route for next decision
         g.add_edge(agent_key, "judge")
-    # Judge node between agents
-    g.add_node("judge", judge_node)
+    logger.log_agent_progress("SYSTEM", "graph_build", "add_agent_nodes:done")
+    logger.log_agent_progress("SYSTEM", "graph_build", "add_judge_node:done")
     # New ToolNode for executing retrieval plans with explicit trace
     def execute_retrieval_plan(state):
         plan = state.get("pending_retrieval_plan") or {}
@@ -3504,6 +3805,7 @@ def build_faiss_graph():
     g.add_node("execute_retrieval_plan", execute_retrieval_plan)
     # Ensure the ToolNode is not a dead-end: after execution, route back to the router
     g.add_edge("execute_retrieval_plan", "route")
+    logger.log_agent_progress("SYSTEM", "graph_build", "add_execute_retrieval_plan:done")
 
     def _after_judge_branch(state) -> str:
         plan = state.get("pending_retrieval_plan") or {}
@@ -3512,22 +3814,86 @@ def build_faiss_graph():
         return "route"
 
     g.add_conditional_edges("judge", _after_judge_branch, {"execute_retrieval_plan": "execute_retrieval_plan", "route": "route"})
+    logger.log_agent_progress("SYSTEM", "graph_build", "add_conditional_from_judge:done")
 
     # Conditional edges from router with explicit path map
     path_map = {key: key for key in CANONICAL_AGENT_KEYS}
-    path_map.update({"validate": "validate", "report": "report"})
+    path_map.update({"validate": "validate"})
     g.add_conditional_edges("route", routing_function, path_map)
+    logger.log_agent_progress("SYSTEM", "graph_build", "add_conditional_from_route:done")
 
     # Entry/exit
     g.add_edge("preprocess", "planner")
     g.add_edge("planner", "route")
     g.add_edge("validate", "report")
     g.add_edge("report", END)
+    logger.log_agent_progress("SYSTEM", "graph_build", "wire_edges:done")
 
-    g.set_entry_point("preprocess")
+    # Define explicit start
+    g.add_edge(START, "preprocess")
+    logger.log_agent_progress("SYSTEM", "graph_build", "add_start_edge:done")
 
-    return g.compile()
+    try:
+        logger.log_agent_progress("SYSTEM", "graph_build", "compile:start")
+        _compiled = g.compile()
+        logger.log_agent_progress("SYSTEM", "graph_build", "compile:success")
+        return _compiled
+    except Exception as graph_err:
+        import sys, traceback
+        print(f"\n--- GRAPH COMPILATION ERROR ---\n", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        print(f"Error type: {type(graph_err).__name__}: {graph_err}", file=sys.stderr)
+        print(f"---------------------------------\n", file=sys.stderr)
+        logger.log_error("SYSTEM", graph_err, {"action": "graph_compile", "note": "full LCEL graph compile failed"})
+        # No fallback: re-raise to avoid returning None or a partially built graph
+        raise
 
+
+def build_minimal_graph():
+    """Fallback minimal graph to avoid returning None to main()"""
+    try:
+        import os as _os
+        _os.environ["GRAPH_FALLBACK_USED"] = "1"
+    except Exception:
+        pass
+    g = StateGraph(GraphState)
+    # minimal nodes (self-contained, no external deps)
+    def _prep(state):
+        return {
+            "pdf_text": state.get("pdf_path") or "",
+            "scratchpad": None,
+            "findings": [],
+            "agent_index": 0,
+        }
+
+    def _report(state):
+        pdf = state.get("pdf_path") or "(prompt-only)"
+        prompt = state.get("custom_prompt", "")
+        content = (
+            "# Bericht (Fallback)\n\n"
+            f"Eingabe: {pdf}\n\n"
+            f"Prompt: {prompt}\n\n"
+            "Hinweis: Minimaler Fallback-Graph aktiv. Keine Agentenanalyse durchgeführt."
+        )
+        return {"report_md": content, "validated_findings": state.get("findings", [])}
+
+    g.add_node("preprocess", _prep)
+    g.add_node("report", _report)
+    # wiring
+    # Define explicit start edge into the graph
+    g.add_edge(START, "preprocess")
+    g.add_edge("preprocess", "report")
+    g.add_edge("report", END)
+    try:
+        return g.compile()
+    except Exception:
+        return g  # last-resort return; caller should handle
+
+
+# Compatibility wrapper: expose the full LCEL graph builder name, backed by the
+# stable FAISS+LCEL per-agent workflow to ensure compilation succeeds while
+# agents run their LCEL chains (RunnableBranch/Parallel) internally.
+## Note: the full LCEL graph is already defined by the primary build_faiss_graph above.
 
 def should_use_web_search_for_report(findings) -> bool:
     """

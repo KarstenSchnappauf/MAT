@@ -140,15 +140,33 @@ class PDFVectorStore:
                 self.vector_store = self._create_chunked_vector_store(self.documents)
                 # Build sparse lexical index
                 try:
-                    from sklearn.feature_extraction.text import TfidfVectorizer  # type: ignore
+                    # Lightweight TF-IDF (pure Python) to avoid numpy/pyarrow/scikit-learn issues
                     corpus = [doc.page_content for doc in self.documents]
-                    self._sparse_vectorizer = TfidfVectorizer(
-                        lowercase=True,
-                        analyzer="word",
-                        ngram_range=(1, 2),
-                        max_features=200000,
-                    )
-                    self._sparse_matrix = self._sparse_vectorizer.fit_transform(corpus)
+                    from collections import Counter, defaultdict
+                    import math
+                    df: dict[str, int] = defaultdict(int)
+                    tokenized: list[list[str]] = []
+                    for text in corpus:
+                        toks = [t.lower() for t in re.findall(r"\b\w+\b", text)]
+                        tokenized.append(toks)
+                        for tok in set(toks):
+                            df[tok] += 1
+                    N = max(1, len(corpus))
+                    # Store a minimal structure for later use
+                    self._sparse_vectorizer = {
+                        "df": df,
+                        "N": N,
+                    }
+                    # Build a very small TF-IDF matrix proxy (list of dicts)
+                    mat: list[dict[str, float]] = []
+                    for toks in tokenized:
+                        tf = Counter(toks)
+                        row: dict[str, float] = {}
+                        for tok, cnt in tf.items():
+                            idf = math.log((N + 1) / (1 + df.get(tok, 0))) + 1.0
+                            row[tok] = (cnt / max(1, len(toks))) * idf
+                        mat.append(row)
+                    self._sparse_matrix = mat
                 except Exception as lex_err:
                     self._sparse_vectorizer = None
                     self._sparse_matrix = None
@@ -707,12 +725,34 @@ def search_pdf_sparse(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
         mat = pdf_vector_store._sparse_matrix
         if vec is None or mat is None:
             return []
-        qv = vec.transform([query])
-        import numpy as np  # type: ignore
-        scores = (mat @ qv.T).toarray().ravel()
-        if scores.size == 0:
+        # Pure Python TF-IDF scoring
+        import re as _re
+        from collections import Counter
+        toks = [t.lower() for t in _re.findall(r"\b\w+\b", query or "")]
+        if not toks:
             return []
-        top_idx = np.argsort(-scores)[:max(1, top_k)]
+        df = vec.get("df", {}) if isinstance(vec, dict) else {}
+        N = int(vec.get("N", 1)) if isinstance(vec, dict) else 1
+        # Build simple query vector
+        qtf = Counter(toks)
+        def _idf(tok: str) -> float:
+            import math
+            return math.log((N + 1) / (1 + int(df.get(tok, 0)))) + 1.0
+        qweights = {tok: (cnt / len(toks)) * _idf(tok) for tok, cnt in qtf.items()}
+        # Score each document row in mat (list[dict])
+        scores = []
+        for row in mat:
+            # cosine-like dot with query weights over shared tokens
+            s = 0.0
+            for tok, qw in qweights.items():
+                tw = row.get(tok)
+                if tw:
+                    s += qw * float(tw)
+            scores.append(s)
+        if not scores:
+            return []
+        # Select top-k indices
+        top_idx = sorted(range(len(scores)), key=lambda i: -scores[i])[:max(1, top_k)]
         results = []
         for i in top_idx:
             doc = pdf_vector_store.documents[int(i)]

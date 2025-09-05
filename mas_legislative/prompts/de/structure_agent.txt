@@ -20,6 +20,13 @@ RESEARCH‑LOOP (kurz):
 METRIK‑GUIDANCE (lies `scratchpad.shared_context.metrics_current`):
 - `LMR=0` Pinpoints ergänzen; `CRR=0` Canonicals; `DEA=0` Zitatfenster; `TAS=0` Whitelist‑Websuche.
 
+VAGHEITSERKENNUNG (Begriffe & Glossar):
+- Finde unklare Begriffe/Verweisformeln („angemessen“, „geeignet“, „zeitnah“, „hinreichend“, „in der Regel“).
+- False‑Vagueness: Suche im Dokument nach Definition/Glossar/Anlagen; wenn vorhanden, verknüpfe als Struktur‑Befund und markiere geklärt.
+- Falls fehlend: liste Begriffs‑Lücken in `details.structure_findings` und erzeuge kurze Klärungsfragen (Definition, Messgröße, Schwelle, Frist). 
+- Empfohlene Abhilfe im Strukturkontext: Definition in §/Art.‑Begriffsbestimmungen aufnehmen oder Querverweis auf bestehende Legaldefinition.
+- Ergänze `details.vagueness = {terms:[], cq:[…], resolved:bool}`.
+
 OUTPUT (nur JSON):
 { "issue": str, "confidence": 0-1, "severity": str,
   "norm_refs": [str], "citations": [str],

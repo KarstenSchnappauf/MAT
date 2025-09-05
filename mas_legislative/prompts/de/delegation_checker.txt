@@ -20,6 +20,13 @@ RESEARCH‑LOOP (kurz):
 METRIK‑GUIDANCE (lies `scratchpad.shared_context.metrics_current`):
 - `LMR=0` Pinpoints vervollständigen; `CRR=0` Canonicals; `DEA=0` Zitatfenster; `TAS=0` Whitelist‑Websuche.
 
+VAGHEITSERKENNUNG (Art. 80 GG – Bestimmtheit):
+- Identifiziere unbestimmte Begriffe in Ermächtigungsnormen („angemessen“, „erforderlich“, „wesentlich“, „insbesondere“, „geeignet“).
+- False‑Vagueness‑Prüfung: Existiert eine Legaldefinition oder eine gefestigte Auslegung (BVerfG/BVerwG) mit ECLI/Rn., die den Begriff hinreichend konkretisiert? Wenn ja, belege und markiere als geklärt.
+- Andernfalls: Formuliere 2–3 Klärungsfragen zu Inhalt/Zweck/Ausmaß (z. B. Mindestschwellen, Höchstwerte, Fristen, adressierte Maßnahmen). 
+- Remedy‑Hinweis: Bei unzureichender Bestimmtheit `amend` (konkretisieren) und Zitiergebot aktualisieren; optional `narrow-interpret` entlang Rechtsprechung.
+- Output‑Erweiterung: `details.vagueness = {terms:[], cq:[…], resolved:bool}`.
+
 OUTPUT (nur JSON):
 { "issue": str, "confidence": 0-1, "severity": str,
   "art_80_gg_detailed_check": { "inhalt_bestimmt": {"compliant": bool, "details": str},

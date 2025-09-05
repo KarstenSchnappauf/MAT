@@ -27,3 +27,9 @@ BEISPIEL (VIEWSHOT – nur Orientierung):
 - Quellenliste: Autoritative Links aus canonical_sources.
  - Evidenz‑Bilanz: Zeige pro Finding kurz, ob Pinpoints/Canonicals/Zitatfenster vorliegen (DEA/CRR/LMR/TAS knappe Werte/Anzahl).
 
+VAGHEITS‑RENDERING (falls vorhanden):
+- Ergänze nach der Kollisionsmatrix einen kurzen Block „Unklare Rechtsbegriffe & Klärungsbedarf“:
+  - Liste je Finding die erkannten Begriffe (kursiv) mit 1–2 Sätzen: ob intern geklärt (Definition/Erwägungsgrund/Legaldefinition, mit Link) oder offener Klärungsbedarf.
+  - Gib die erzeugten Klärungsfragen (nummeriert) wieder.
+  - Führe vorgeschlagene Abhilfen kurz an (amend/narrow‑interpret/disapply) mit Pinpoint/Canonicals.
+

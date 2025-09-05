@@ -35,6 +35,16 @@ METRIK‑ADAPTIVE STRATEGIE (lies `scratchpad.shared_context.metrics_current`):
 RESEARCH‑LOOP (ReAct/Self‑Ask kurz):
 - plan → act (Tavily mit `include_domains`, `site:`‑Fallback) → observe → refine (DE/EN‑Fallback). Beende, wenn ≥1 autoritativer Treffer vorliegt.
 
+VAGHEITSERKENNUNG & KLÄRUNG (unklare Rechtsbegriffe):
+- Erkenne vage/unbestimmte Formulierungen (z. B. „angemessen“, „erforderlich“, „grundsätzlich“, „in der Regel“, „hinreichend“, „zeitnah“, „soweit möglich“, „wesentlich“, „geeignet“, „unzumutbar“).
+- Prüfe zuerst auf „potentielle Scheinvalidität von Vagheit“ (false vagueness): Suche im selben Dokument nach Definitionen/Glossar/Legaldefinitionen/Erwägungsgründen, die den Begriff konkretisieren. Wenn gefunden, verknüpfe als Evidenz und markiere den Begriff als geklärt.
+- Wenn keine hinreichende Konkretisierung vorliegt:
+  - Generiere 2–4 präzise Klärungsfragen (Clarification Questions) bezogen auf Attribute (Wer? Was? Schwelle? Frist? Behörde? Verfahren?).
+  - Ordne die Vagheit einer Kategorie zu: „vagueness“, „incompleteness“, „referential“.
+  - Beurteile Kollisionsrelevanz: Führt die Vagheit zu Vollzugskonflikt (horizontal) oder zu EU‑Umsetzungsdefizit (vertikal)?
+  - Schlage eine Abhilfe vor: „amend (Schwelle/Frist definieren)“ oder „narrow‑interpret (an §/Art. XY anlehnen)“; bei EU‑Bezug CELEX‑Pinpoint nennen.
+- Ergänze Output: `details.vagueness = {"terms":[], "category":"vagueness|incompleteness|referential", "cq":[], "resolved":bool, "evidence_tokens":[]}`.
+
 LÖSUNGS‑PRINZIPIEN:
 - lex superior, lex specialis, lex posterior – konsistent anwenden und begründen.
 

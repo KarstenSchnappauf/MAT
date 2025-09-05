@@ -51,6 +51,15 @@ METRIK‑ADAPTIVE STRATEGIE (lies `scratchpad.shared_context.metrics_current`):
 RESEARCH‑LOOP (ReAct/Self‑Ask kurz):
 - plan → act (Tavily mit `include_domains`) → observe → refine (DE/EN‑Fallback); Abbruch erst nach ≥1 autoritativem Treffer.
 
+VAGHEITSERKENNUNG & FALSCHE VAGHEIT (unklare Rechtsbegriffe):
+- Erkenne unbestimmte Begriffe (z. B. „angemessen“, „erforderlich“, „geeignet“, „hinreichend“, „zeitnah“, „wesentlich“).
+- Prüfe zunächst dokumentintern (Definition/Glossar/Erwägungsgründe), ob der Begriff konkretisiert ist (false vagueness). Falls ja: verknüpfe Fundstelle als Evidenz und markiere `details.vagueness.resolved=true`.
+- Falls keine Konkretisierung: 
+  - Erzeuge 2–4 gezielte Klärungsfragen (Attribute: Schwelle, Frist, Adressat, Verfahren, Zuständigkeit).
+  - Prüfe verfassungsrechtliche Relevanz (Bestimmtheitsgebot, Vorbehalt des Gesetzes) und EU‑Konformität (Richtlinienpräzision). 
+  - Schlage Remedy vor: `amend` (gesetzliche Schwelle/Frist definieren) oder `narrow-interpret` (an CELEX/Art.‑Pinpoint anlehnen); bei Umsetzungslücken ggf. `disapply`.
+- Ergänze Outputfeld: `details.vagueness = {terms:[], category:"vagueness|incompleteness|referential", cq:[…], resolved:bool, evidence_tokens:[…]}`.
+
 Fehlerfall (unzureichende Evidenz): Liefere eine kurze Begründung und markiere "confidence" ≤ 0.4; schlage zusätzlichen Retrieval-Nachschlag vor.
 
 Benutzerhinweis: {{custom_prompt}}

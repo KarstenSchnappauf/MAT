@@ -23,6 +23,14 @@ from mas_legislative.config import (
     COLLECTIVE_IMPROVEMENT_TRACKING
 )
 
+# LCEL Imports for Enhanced Chain Composition
+from langchain_core.runnables import (
+    RunnableBranch, 
+    RunnablePassthrough, 
+    RunnableParallel, 
+    RunnableLambda
+)
+
 class CrossAgentLearner(BaseAgent):
     """
     Cross-Agent Learning Agent that coordinates learning between specialized agents.
@@ -455,17 +463,113 @@ class CrossAgentLearner(BaseAgent):
         return patterns
 
     def build_router_guidance(self, context: Dict[str, Any]) -> Dict[str, Any]:
-        """Derive router-level guidance from live metrics and context.
-
-        Input context keys (best-effort):
-          - metrics_current: RFI components {PAC,HMQ,LMR,CRR,DEA,TAS,HY}
-          - collections: planned collections
-          - validated_findings: list of findings (optional)
-        Output fields:
-          - status: "ok" | "insufficient_data"
-          - reasons: list[str]
-          - actions: {increase_top_k, require_canonical, require_dual_evidence, require_pinpoint, enable_deep_web, de_only}
-        """
+        """LCEL-Enhanced router guidance with intelligent decision making."""
+        try:
+            guidance_chain = self.create_router_guidance_lcel_chain()
+            return guidance_chain.invoke(context)
+        except Exception:
+            # Fallback to original implementation
+            return self._build_router_guidance_fallback(context)
+    
+    def create_router_guidance_lcel_chain(self):
+        """Create LCEL chain for intelligent router guidance generation."""
+        return (
+            # Phase 1: Metrics Analysis and Context Assessment
+            RunnablePassthrough.assign(
+                rfi_analysis=lambda x: self._analyze_rfi_components(x.get("metrics_current", {})),
+                agent_performance=lambda x: self._analyze_agent_performance_history(),
+                complexity_assessment=lambda x: self._assess_system_complexity(x),
+                pattern_insights=lambda x: self._extract_pattern_insights()
+            )
+            # Phase 2: Conditional Guidance Generation
+            | RunnableBranch(
+                # Critical RFI gaps - force optimization
+                (lambda x: x["rfi_analysis"]["has_critical_gaps"], 
+                 self._create_critical_rfi_guidance_chain()),
+                # Performance issues - adjust strategy
+                (lambda x: x["agent_performance"]["needs_improvement"],
+                 self._create_performance_improvement_guidance_chain()),
+                # Pattern-based optimization
+                (lambda x: x["pattern_insights"]["optimization_available"],
+                 self._create_pattern_optimization_guidance_chain()),
+                # Standard guidance
+                self._create_standard_guidance_chain()
+            )
+            # Phase 3: Action Planning and Validation
+            | RunnableLambda(self._finalize_router_guidance)
+        )
+    
+    def _analyze_rfi_components(self, metrics: Dict[str, Any]) -> Dict[str, Any]:
+        """Analyze RFI components for guidance generation."""
+        pac = float(metrics.get("PAC", 0.0) or 0.0)
+        hmq = float(metrics.get("HMQ", 0.0) or 0.0)
+        lmr = float(metrics.get("LMR", 0.0) or 0.0)
+        crr = float(metrics.get("CRR", 0.0) or 0.0)
+        dea = float(metrics.get("DEA", 0.0) or 0.0)
+        tas = float(metrics.get("TAS", 0.0) or 0.0)
+        hy = float(metrics.get("HY", 0.0) or 0.0)
+        
+        critical_gaps = []
+        if tas == 0.0:
+            critical_gaps.append("TAS")
+        if crr == 0.0:
+            critical_gaps.append("CRR")
+        if dea == 0.0:
+            critical_gaps.append("DEA")
+        if lmr == 0.0:
+            critical_gaps.append("LMR")
+        
+        return {
+            "has_critical_gaps": len(critical_gaps) > 0,
+            "critical_gaps": critical_gaps,
+            "component_scores": {
+                "PAC": pac, "HMQ": hmq, "LMR": lmr, "CRR": crr, "DEA": dea, "TAS": tas, "HY": hy
+            },
+            "overall_rfi_health": sum([pac*0.25, hmq*0.20, lmr*0.15, crr*0.10, dea*0.10, tas*0.10, hy*0.10])
+        }
+    
+    def _create_critical_rfi_guidance_chain(self):
+        """Create guidance chain for critical RFI gaps."""
+        return RunnableLambda(self._generate_critical_rfi_actions)
+    
+    def _create_performance_improvement_guidance_chain(self):
+        """Create guidance chain for performance improvement."""
+        return RunnableLambda(self._generate_performance_improvement_actions)
+    
+    def _create_pattern_optimization_guidance_chain(self):
+        """Create guidance chain for pattern-based optimization."""
+        return RunnableLambda(self._generate_pattern_optimization_actions)
+    
+    def _create_standard_guidance_chain(self):
+        """Create standard guidance chain."""
+        return RunnableLambda(self._generate_standard_actions)
+    
+    def _generate_critical_rfi_actions(self, analysis: Dict[str, Any]) -> Dict[str, Any]:
+        """Generate actions for critical RFI gaps."""
+        rfi_analysis = analysis.get("rfi_analysis", {})
+        critical_gaps = rfi_analysis.get("critical_gaps", [])
+        
+        actions = {
+            "increase_top_k": False,
+            "require_canonical": "CRR" in critical_gaps,
+            "require_dual_evidence": "DEA" in critical_gaps,
+            "require_pinpoint": "LMR" in critical_gaps,
+            "enable_deep_web": "TAS" in critical_gaps,
+            "de_only": False,
+        }
+        
+        reasons = [f"{gap.lower()}_critical" for gap in critical_gaps]
+        
+        return {
+            "status": "insufficient_data",
+            "reasons": reasons,
+            "actions": actions,
+            "priority": "critical",
+            "guidance_type": "rfi_optimization"
+        }
+    
+    def _build_router_guidance_fallback(self, context: Dict[str, Any]) -> Dict[str, Any]:
+        """Fallback router guidance implementation."""
         reasons: List[str] = []
         actions: Dict[str, Any] = {
             "increase_top_k": False,

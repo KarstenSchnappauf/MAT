@@ -61,7 +61,7 @@ CANONICAL_STRICT = int(os.getenv("CANONICAL_STRICT", "1"))
 REQUIRE_ECLI_RN = int(os.getenv("REQUIRE_ECLI_RN", "1"))
 
 # Retrieval
-TOP_K = 12
+TOP_K = int(os.getenv("TOP_K", "16"))
 CONFIDENCE_LOW = 0.6
 CONFIDENCE_WARN = 0.75
 
@@ -182,7 +182,7 @@ CHUNK_OVERLAP = 50
 # - PDF_MIN_NORM_SCORE: minimal normalized score (0..1) a PDF chunk must have to be included in agent context
 # - MAX_CONTEXT_CHUNKS: maximum number of PDF chunks to concatenate into the agent context
 # - CONSENSUS_CONFIDENCE_BOOST: additive boost (0..1) applied to confidence when multiple agents agree
-PDF_MIN_NORM_SCORE = float(os.getenv("PDF_MIN_NORM_SCORE", "0.55"))
+PDF_MIN_NORM_SCORE = float(os.getenv("PDF_MIN_NORM_SCORE", "0.45"))
 MAX_CONTEXT_CHUNKS = int(os.getenv("MAX_CONTEXT_CHUNKS", "6"))
 CONSENSUS_CONFIDENCE_BOOST = float(os.getenv("CONSENSUS_CONFIDENCE_BOOST", "0.1"))
 

@@ -12,3 +12,12 @@ timestamp,pdf_path,report_path,PAC,HMQ,LMR,CRR,DEA,TAS,HY,RR,RFI
 2025-09-04T19:02:48,/Users/karsten/MAT_Testing/Gesetze/RefE_Digitalisierung_Zwangsvollstreckung.pdf,/Users/karsten/MAT/reports/DigiZwangvHyDe5d.md,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.25
 2025-09-04T19:49:05,/Users/karsten/MAT_Testing/Gesetze/RefE_Digitalisierung_Zwangsvollstreckung.pdf,/Users/karsten/MAT/reports/DigiZwangvHyDe5d.md,1.0,0.0,1.0,0.0,1.0,1.0,0.0,0.0,0.6
 2025-09-04T20:44:02,/Users/karsten/MAT_Testing/Gesetze/RefE_Digitalisierung_Zwangsvollstreckung.pdf,/Users/karsten/MAT/reports/DigiZwangvHyDe5d.md,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0
+2025-09-05T12:55:15,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_a.md,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0
+2025-09-05T12:57:08,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_RFI_FULL.md,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0
+2025-09-05T13:02:26,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_a.md,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0
+2025-09-05T13:04:55,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_ROUTER_TEST.md,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0
+2025-09-05T13:29:51,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_a.md,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0
+2025-09-05T14:54:32,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_a.md,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0
+2025-09-05T16:27:50,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_a.md,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0
+2025-09-05T17:52:03,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_a.md,0.0,0.0,0.1959,0.2145,0.0,0.0,0.0,0.0,0.0508
+2025-09-05T21:11:36,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_a.md,0.0,0.0,0.6738,0.6588,0.0,0.2959,0.0,0.0,0.1965

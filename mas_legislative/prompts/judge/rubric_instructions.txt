@@ -23,3 +23,12 @@ Regel: Vergib Punkte nur, wenn Aussage durch Spans/Zitate gedeckt ist. Keine neu
 
 
 {{as_of_date}}
+
+VAGHEITS‑RUBRIK (zusätzliche Prüfungen & Guidance):
+- Prüfe pro Finding, ob unklare Rechtsbegriffe markiert wurden und ob eine dokumentinterne Klärung (Definition/Glossar/Erwägungsgründe/Leitentscheidungen mit ECLI/Rn.) nachgewiesen ist.
+- Wenn Begriffe unklar bleiben: verlange 2–4 gezielte Klärungsfragen (Attribute: Schwelle, Frist, Adressat, Verfahren, Zuständigkeit) und eine Remedy‑Empfehlung (amend/narrow‑interpret/disapply) mit Pinpoint/Canonicals.
+- Guidance setzen:
+  - guidance.require_vagueness_checks=true
+  - guidance.require_cq=true
+  - guidance.require_remedy=true
+- Positiv bewerten, wenn false‑vagueness korrekt erkannt und mit belastbarer Evidenz belegt ist; negativ, wenn Vagheit ignoriert wird, obwohl sie kollisions‑/grundrechts‑/delegationsrelevant ist.

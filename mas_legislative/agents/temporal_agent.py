@@ -12,6 +12,14 @@ import json
 from langgraph.graph import MessageGraph, END
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
+# LCEL Imports for Enhanced Chain Composition
+from langchain_core.runnables import (
+    RunnableBranch, 
+    RunnablePassthrough, 
+    RunnableParallel, 
+    RunnableLambda
+)
+
 # Import enhanced retrieval and web search
 from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
 from mas_legislative.tools.tavily_search import search_legal_topic
@@ -129,6 +137,93 @@ class AdvancedTemporalLogicAgent(BaseAgent):
         
         self.preferred_collections = [QDRANT_COLLECTION, EU_LAW_COLLECTION]
         self.confidence_threshold = 0.7
+    
+    def create_temporal_analysis_lcel_chain(self):
+        """Create LCEL chain for enhanced temporal analysis with lex posterior focus."""
+        return (
+            # Phase 1: Temporal Context Analysis
+            RunnablePassthrough.assign(
+                temporal_indicators=lambda x: self._detect_temporal_indicators(x),
+                lex_posterior_markers=lambda x: self._detect_lex_posterior_markers(x["chunk"]),
+                eu_timeline_markers=lambda x: self._detect_eu_timeline_markers(x["context"]),
+                transition_markers=lambda x: self._detect_transition_markers(x["chunk"])
+            )
+            # Phase 2: Conditional Temporal Analysis
+            | RunnableBranch(
+                # Lex Posterior Analysis Path
+                (lambda x: x["lex_posterior_markers"]["has_temporal_conflicts"],
+                 self._create_lex_posterior_chain()),
+                # EU Timeline Analysis Path
+                (lambda x: x["eu_timeline_markers"]["has_eu_deadlines"],
+                 self._create_eu_timeline_chain()),
+                # Transition Analysis Path
+                (lambda x: x["transition_markers"]["has_transition_issues"],
+                 self._create_transition_analysis_chain()),
+                # Standard Temporal Analysis
+                self._create_standard_temporal_chain()
+            )
+            # Phase 3: Parallel Temporal Evidence Gathering
+            | RunnableParallel({
+                "temporal_analysis": RunnablePassthrough(),
+                "timeline_research": self._create_timeline_research_chain(),
+                "precedent_research": self._create_temporal_precedent_chain(),
+                "citation_enhancement": self._create_temporal_citation_enhancement_chain(),
+                "canonical_resolution": self._create_temporal_canonical_chain()
+            })
+            # Phase 4: Temporal Consensus Building
+            | RunnableLambda(self._build_temporal_consensus)
+            # Phase 5: Temporal Validity Enforcement
+            | RunnableLambda(self._enforce_temporal_validity)
+            # Phase 6: Final Temporal Assessment
+            | RunnableLambda(self._finalize_temporal_finding)
+        )
+    
+    def _detect_temporal_indicators(self, x: Dict[str, Any]) -> Dict[str, bool]:
+        """Detect temporal-related indicators."""
+        chunk = x.get("chunk", "").lower()
+        context = x.get("context", "").lower()
+        combined = f"{chunk} {context}"
+        
+        return {
+            "has_dates": bool(re.search(r"\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{2}-\d{2}", combined)),
+            "has_deadlines": any(term in combined for term in ["frist", "deadline", "bis zum", "spätestens"]),
+            "has_transition": any(term in combined for term in ["übergang", "inkrafttreten", "geltung"]),
+            "has_temporal_conflicts": any(term in combined for term in ["lex posterior", "zeitkonflikt", "widerspruch"]),
+            "has_eu_implementation": any(term in combined for term in ["umsetzung", "implementierung", "richtlinie"])
+        }
+    
+    def _detect_lex_posterior_markers(self, chunk: str) -> Dict[str, bool]:
+        """Detect lex posterior specific markers."""
+        chunk_lower = chunk.lower()
+        
+        return {
+            "has_temporal_conflicts": "lex posterior" in chunk_lower or "zeitkonflikt" in chunk_lower,
+            "has_newer_law": any(term in chunk_lower for term in ["neuer", "später", "jünger"]),
+            "has_older_law": any(term in chunk_lower for term in ["älter", "früher", "bisherig"]),
+            "has_amendment": "änderung" in chunk_lower or "novelle" in chunk_lower
+        }
+    
+    def _detect_eu_timeline_markers(self, context: str) -> Dict[str, bool]:
+        """Detect EU timeline markers."""
+        context_lower = context.lower()
+        
+        return {
+            "has_eu_deadlines": any(term in context_lower for term in ["umsetzungsfrist", "implementierung", "bis zum"]),
+            "has_directive_timeline": "richtlinie" in context_lower and any(term in context_lower for term in ["frist", "deadline"]),
+            "has_regulation_timeline": "verordnung" in context_lower and "geltung" in context_lower
+        }
+    
+    def _create_lex_posterior_chain(self):
+        """Create lex posterior analysis chain."""
+        lex_posterior_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: LEX POSTERIOR\nFokussiere auf zeitliche Normenkollisionen, Vorrang des späteren Gesetzes, Übergangsregelungen."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nAnalysiere lex posterior Konflikte systematisch.")
+        ])
+        return (
+            lex_posterior_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_temporal_response(x.content, "lex_posterior"))
+        )
         
     def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
         """Main temporal analysis with scratchpad integration"""

@@ -1,7 +1,15 @@
 from typing import List, Any, Dict
 
+# LCEL Imports for Enhanced Chain Composition
+from langchain_core.runnables import (
+    RunnableBranch, 
+    RunnablePassthrough, 
+    RunnableParallel, 
+    RunnableLambda
+)
+
 from .base import BaseAgent
-from tools import eval_lcgs
+from mas_legislative.tools import eval_lcgs
 from mas_legislative.utils.logger import logger
 import re
 from urllib.parse import urlparse
@@ -24,6 +32,44 @@ class EvalAgent(BaseAgent):
             "ob Dual‑Evidence vorhanden ist (EVIDENCE_SNIPPET mit [vorher/Ziel/nachher] oder ganzer Paragraph) und ob autoritative Links (gesetze‑im‑internet/EUR‑Lex/Curia/BVerfG) gesetzt wurden."
         )
         self.model_name = "eval-local"
+    
+    def create_evaluation_lcel_chain(self):
+        """Create LCEL chain for enhanced evaluation with conditional assessment."""
+        return (
+            # Phase 1: Evaluation Context Analysis
+            RunnablePassthrough.assign(
+                finding_quality_indicators=lambda x: self._assess_finding_quality_indicators(x["finding"]),
+                evidence_completeness=lambda x: self._assess_evidence_completeness(x["finding"]),
+                rfi_compliance_status=lambda x: self._assess_rfi_compliance_status(x["finding"]),
+                citation_quality=lambda x: self._assess_citation_quality(x["finding"])
+            )
+            # Phase 2: Conditional Evaluation Strategy
+            | RunnableBranch(
+                # Critical Issues - Detailed Analysis Path
+                (lambda x: x["finding_quality_indicators"]["has_critical_issues"],
+                 self._create_critical_evaluation_chain()),
+                # Evidence Issues - Evidence-Focused Path
+                (lambda x: not x["evidence_completeness"]["evidence_complete"],
+                 self._create_evidence_focused_evaluation_chain()),
+                # RFI Issues - RFI-Focused Path
+                (lambda x: x["rfi_compliance_status"]["rfi_score"] < 0.7,
+                 self._create_rfi_focused_evaluation_chain()),
+                # Standard Evaluation Path
+                self._create_standard_evaluation_chain()
+            )
+            # Phase 3: Parallel Evaluation Assessment
+            | RunnableParallel({
+                "runtime_evaluation": RunnablePassthrough(),
+                "quality_metrics": self._create_quality_metrics_chain(),
+                "compliance_check": self._create_compliance_check_chain(),
+                "improvement_guidance": self._create_improvement_guidance_chain(),
+                "confidence_calibration": self._create_confidence_calibration_chain()
+            })
+            # Phase 4: Evaluation Consensus Building
+            | RunnableLambda(self._build_evaluation_consensus)
+            # Phase 5: Final Evaluation Decision
+            | RunnableLambda(self._make_final_evaluation_decision)
+        )
 
     def run(self, *args, **kwargs) -> Dict[str, Any]:
         """No-op runner. Use run_content_only or run_from_two_sets."""
