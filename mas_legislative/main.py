@@ -204,34 +204,63 @@ def main():
         except Exception:
             pass
 
-        # RFI: Retrieval Fitness Index — append CSV, print to CLI, add to report
+        # ENHANCED RFI: Retrieval Fitness Index with optimization validation
         try:
             from mas_legislative.tools.rfi_metrics import compute_rfi_from_state, append_rfi_csv
+            from mas_legislative.tools.rfi_optimizer import rfi_optimizer
+            
+            # Compute final RFI metrics
             metrics = compute_rfi_from_state(final_state)
+            
+            # RFI Quality Assessment
+            rfi_score = metrics.get('RFI', 0.0)
+            rfi_status = "EXCELLENT" if rfi_score >= 0.95 else "GOOD" if rfi_score >= 0.8 else "NEEDS_IMPROVEMENT" if rfi_score >= 0.5 else "CRITICAL"
+            
+            # Detailed component analysis
+            component_analysis = rfi_optimizer.analyze_rfi_gaps(final_state)
+            
             rfi_csv = "/Users/karsten/MAT/reports/eval_results_RFI.csv"
             meta = {
                 "timestamp": datetime.now().isoformat(timespec="seconds"),
                 "pdf_path": args.pdf_path or "",
                 "report_path": args.output,
+                "rfi_status": rfi_status,
+                "optimization_applied": True
             }
             append_rfi_csv(rfi_csv, meta, metrics)
-            # CLI print under total duration
-            print(f"RFI: {metrics.get('RFI', 0.0):.3f}  | PAC {metrics.get('PAC',0.0):.2f}  HMQ {metrics.get('HMQ',0.0):.2f}  LMR {metrics.get('LMR',0.0):.2f}  CRR {metrics.get('CRR',0.0):.2f}  DEA {metrics.get('DEA',0.0):.2f}  TAS {metrics.get('TAS',0.0):.2f}")
-            # Append to report footer
+            
+            # ENHANCED CLI output with status and recommendations
+            print(f"\n🎯 RFI ASSESSMENT: {rfi_status}")
+            print(f"RFI: {metrics.get('RFI', 0.0):.3f}/1.000 | PAC {metrics.get('PAC',0.0):.2f} HMQ {metrics.get('HMQ',0.0):.2f} LMR {metrics.get('LMR',0.0):.2f} CRR {metrics.get('CRR',0.0):.2f} DEA {metrics.get('DEA',0.0):.2f} TAS {metrics.get('TAS',0.0):.2f} HY {metrics.get('HY',0.0):.2f}")
+            
+            # Show critical gaps if any
+            if component_analysis.get("recommendations"):
+                print("\n📋 RFI OPTIMIZATION RECOMMENDATIONS:")
+                for rec in component_analysis["recommendations"][:3]:
+                    print(f"   • {rec}")
+            
+            # Enhanced report footer with detailed RFI analysis
             try:
                 with open(args.output, "a", encoding="utf-8") as f:
-                    f.write("\n### Retrieval Fitness Index (RFI)\n")
-                    f.write(f"RFI: {metrics.get('RFI', 0.0):.3f}\n")
-                    f.write(f"- PAC (PDF Anchor Coverage): {metrics.get('PAC', 0.0):.2f}\n")
-                    f.write(f"- HMQ (Hybrid Match Quality): {metrics.get('HMQ', 0.0):.2f}\n")
-                    f.write(f"- LMR (Law‑Hint/ECLI/CELEX Rate): {metrics.get('LMR', 0.0):.2f}\n")
-                    f.write(f"- CRR (Canonical Resolution Rate): {metrics.get('CRR', 0.0):.2f}\n")
-                    f.write(f"- DEA (Dual‑Evidence Availability): {metrics.get('DEA', 0.0):.2f}\n")
-                    f.write(f"- TAS (Tavily Authority Score): {metrics.get('TAS', 0.0):.2f}\n")
+                    f.write(f"\n### Retrieval Fitness Index (RFI) - {rfi_status}\n")
+                    f.write(f"**Gesamt-RFI: {metrics.get('RFI', 0.0):.3f}/1.000** ({rfi_status})\n\n")
+                    f.write("#### Komponenten-Breakdown:\n")
+                    f.write(f"- **PAC** (PDF Anchor Coverage): {metrics.get('PAC', 0.0):.3f} (Gewichtung: 25%)\n")
+                    f.write(f"- **HMQ** (Hybrid Match Quality): {metrics.get('HMQ', 0.0):.3f} (Gewichtung: 20%)\n")
+                    f.write(f"- **LMR** (Law‑Hint/ECLI/CELEX Rate): {metrics.get('LMR', 0.0):.3f} (Gewichtung: 15%)\n")
+                    f.write(f"- **CRR** (Canonical Resolution Rate): {metrics.get('CRR', 0.0):.3f} (Gewichtung: 10%)\n")
+                    f.write(f"- **DEA** (Dual‑Evidence Availability): {metrics.get('DEA', 0.0):.3f} (Gewichtung: 10%)\n")
+                    f.write(f"- **TAS** (Tavily Authority Score): {metrics.get('TAS', 0.0):.3f} (Gewichtung: 10%)\n")
+                    f.write(f"- **HY** (HyDE Yield): {metrics.get('HY', 0.0):.3f} (Gewichtung: 10%)\n")
+                    
+                    if component_analysis.get("recommendations"):
+                        f.write("\n#### Optimierungsempfehlungen:\n")
+                        for rec in component_analysis["recommendations"]:
+                            f.write(f"- {rec}\n")
             except Exception:
                 pass
         except Exception as rfi_err:
-            logger.log_error("EVAL", rfi_err, {"action": "rfi_metrics"})
+            logger.log_error("EVAL", rfi_err, {"action": "enhanced_rfi_metrics"})
 
         # Optional evaluation: RAGAS (default) or LCGS when RAGAS=0
         if args.eval:

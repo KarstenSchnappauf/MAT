@@ -72,47 +72,48 @@ ENABLE_RERANKER = int(os.getenv("ENABLE_RERANKER", "1"))
 RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-large")
 RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "50"))
 
-# HyDE (Hypothetical Document Embeddings) — controlled, conservative usage
-# - ENABLE_HYDE: master toggle
+# HyDE (Hypothetical Document Embeddings) — ENHANCED for maximum RFI
+# - ENABLE_HYDE: master toggle (FORCED ON for RFI)
 # - HYDE_MODEL: compact model to synthesize a short hypothetical passage (kept out of evidence/report)
 # - HYDE_MAX_TOKENS: short snippet; we only need a dense vector signal
-# - HYDE_TRIGGER_BARE_ANCHOR_ONLY: 1 => trigger only on bare anchors lacking law hints/ECLI/CELEX
+# - HYDE_TRIGGER_BARE_ANCHOR_ONLY: 0 => trigger for ALL legal queries (enhanced for HY)
 # - HYDE_BLEND_ALPHA: weight for HyDE vector when blending with original query embedding (0..1)
-# - HYDE_ALLOW_GENERAL: allow HyDE for very short, general queries (default off for safety)
+# - HYDE_ALLOW_GENERAL: allow HyDE for general queries (ENABLED for maximum HY coverage)
 ENABLE_HYDE = int(os.getenv("ENABLE_HYDE", "1"))
 HYDE_MODEL = os.getenv("HYDE_MODEL", "o3-mini")
 HYDE_MAX_TOKENS = int(os.getenv("HYDE_MAX_TOKENS", "120"))
-HYDE_TRIGGER_BARE_ANCHOR_ONLY = int(os.getenv("HYDE_TRIGGER_BARE_ANCHOR_ONLY", "1"))
+HYDE_TRIGGER_BARE_ANCHOR_ONLY = int(os.getenv("HYDE_TRIGGER_BARE_ANCHOR_ONLY", "0"))  # Changed from 1 to 0
 HYDE_BLEND_ALPHA = float(os.getenv("HYDE_BLEND_ALPHA", "0.7"))
-HYDE_ALLOW_GENERAL = int(os.getenv("HYDE_ALLOW_GENERAL", "0"))
+HYDE_ALLOW_GENERAL = int(os.getenv("HYDE_ALLOW_GENERAL", "1"))  # Changed from 0 to 1
 
 # Retrieval mode profiles (standard vs detailed)
 # Can be switched via env MAS_RETRIEVAL_MODE or CLI --mode
-DEFAULT_RETRIEVAL_MODE = os.getenv("MAS_RETRIEVAL_MODE", "standard").lower()
+# DEFAULT CHANGED TO "detailed" for maximum RFI performance
+DEFAULT_RETRIEVAL_MODE = os.getenv("MAS_RETRIEVAL_MODE", "detailed").lower()
 
 # Profiles are intentionally compact and centrally consumed by retrieval layer and FAISS PDF search
 RETRIEVAL_PROFILES = {
     "standard": {
-        "top_k_per_collection": 8,
-        "hybrid_prefetch_multiplier": 1,
+        "top_k_per_collection": 12,        # Increased from 8 for better HMQ
+        "hybrid_prefetch_multiplier": 2,   # Increased from 1 for better candidate pool
         "enable_reranker": True,           # always on (per user requirement)
-        "reranker_topn": 12,
-        "enable_dense_cosine_rescore": False,
-        "rerank_passes": 1,
-        "max_retries": 1,
-        "enable_deep_web": False,
-        "pdf_top_k": 6,
+        "reranker_topn": 20,              # Increased from 12 for better reranking
+        "enable_dense_cosine_rescore": True,  # Enabled for better scoring
+        "rerank_passes": 2,               # Increased from 1 for better quality
+        "max_retries": 2,                 # Increased from 1 for robustness
+        "enable_deep_web": True,          # Enabled for TAS support
+        "pdf_top_k": 10,                  # Increased from 6 for better PAC
     },
     "detailed": {
-        "top_k_per_collection": 20,
-        "hybrid_prefetch_multiplier": 2,
-        "enable_reranker": True,           # always on (per user requirement)
-        "reranker_topn": 60,
+        "top_k_per_collection": 25,       # Increased from 20 for maximum coverage
+        "hybrid_prefetch_multiplier": 3,  # Increased from 2 for best candidate pool
+        "enable_reranker": True,          # always on (per user requirement)
+        "reranker_topn": 80,             # Increased from 60 for maximum reranking
         "enable_dense_cosine_rescore": True,
-        "rerank_passes": 1,
-        "max_retries": 2,
+        "rerank_passes": 3,              # Increased from 1 for maximum quality
+        "max_retries": 3,                # Increased from 2 for maximum robustness
         "enable_deep_web": True,
-        "pdf_top_k": 14,
+        "pdf_top_k": 20,                 # Increased from 14 for maximum PAC
     },
 }
 

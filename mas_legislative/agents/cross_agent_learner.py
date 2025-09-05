@@ -371,7 +371,20 @@ class CrossAgentLearner(BaseAgent):
     def detect_system_patterns(self) -> Dict[str, Any]:
         """Detect system-wide patterns and insights."""
         if not self.learning_memory["agent_performance"]:
-            return {"status": "insufficient_data"}
+            # Provide specific insufficiency reasons for audit/debugging
+            return {
+                "status": "insufficient_data",
+                "reasons": [
+                    "no_agent_performance_records",
+                    "insufficient_authoritative_web_hits",
+                    "no_validated_findings_or_empty",
+                ],
+                "hints": [
+                    "ensure web_research_results/TAS>0 before learner",
+                    "increase authoritative web hits (eur-lex/curia/bverfg/juris)",
+                    "populate validated_findings via gates before CAL",
+                ],
+            }
         
         patterns = {
             "top_performing_agents": [],
@@ -440,6 +453,53 @@ class CrossAgentLearner(BaseAgent):
         })
         
         return patterns
+
+    def build_router_guidance(self, context: Dict[str, Any]) -> Dict[str, Any]:
+        """Derive router-level guidance from live metrics and context.
+
+        Input context keys (best-effort):
+          - metrics_current: RFI components {PAC,HMQ,LMR,CRR,DEA,TAS,HY}
+          - collections: planned collections
+          - validated_findings: list of findings (optional)
+        Output fields:
+          - status: "ok" | "insufficient_data"
+          - reasons: list[str]
+          - actions: {increase_top_k, require_canonical, require_dual_evidence, require_pinpoint, enable_deep_web, de_only}
+        """
+        reasons: List[str] = []
+        actions: Dict[str, Any] = {
+            "increase_top_k": False,
+            "require_canonical": False,
+            "require_dual_evidence": False,
+            "require_pinpoint": False,
+            "enable_deep_web": False,
+            "de_only": False,
+        }
+        try:
+            metrics = (context or {}).get("metrics_current", {}) or {}
+            pac = float(metrics.get("PAC", 0.0) or 0.0)
+            hmq = float(metrics.get("HMQ", 0.0) or 0.0)
+            lmr = float(metrics.get("LMR", 0.0) or 0.0)
+            crr = float(metrics.get("CRR", 0.0) or 0.0)
+            dea = float(metrics.get("DEA", 0.0) or 0.0)
+            tas = float(metrics.get("TAS", 0.0) or 0.0)
+            # Insufficiency reasons
+            if tas == 0.0:
+                reasons.append("tas_zero"); actions["enable_deep_web"] = True
+            if crr == 0.0:
+                reasons.append("crr_zero"); actions["require_canonical"] = True
+            if dea == 0.0:
+                reasons.append("dea_zero"); actions["require_dual_evidence"] = True
+            if lmr == 0.0:
+                reasons.append("lmr_zero"); actions["require_pinpoint"] = True
+            if pac < 0.2:
+                reasons.append("pac_low"); actions["increase_top_k"] = True
+            if hmq < 0.3:
+                reasons.append("hmq_low"); actions["increase_top_k"] = True
+            status = "ok" if not reasons else "insufficient_data"
+            return {"status": status, "reasons": reasons, "actions": actions}
+        except Exception:
+            return {"status": "ok", "reasons": [], "actions": actions}
     
     def share_strategies(self, target_agent: str, context: Dict[str, Any]) -> Dict[str, Any]:
         """

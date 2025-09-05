@@ -54,7 +54,7 @@ class TavilyLegalSearch:
         if self.available:
             self.search_tool = TavilySearchResults(
                 api_key=TAVILY_API_KEY,
-                max_results=6,
+                max_results=8,
                 search_depth="advanced",
                 include_answer=True,
                 include_raw_content=True
@@ -109,6 +109,25 @@ class TavilyLegalSearch:
                 return [{"title": "", "url": u, "content": ""} for u in cleaned]
         return []
 
+    def _include_domains_list(self, de_only: bool = False) -> List[str]:
+        """Return normalized include_domains list from config, honoring de_only.
+
+        The list contains bare hostnames without scheme or site: prefix.
+        """
+        try:
+            base = WEB_SEARCH_DOMAIN_WHITELIST
+            eu = WEB_SEARCH_EU_DOMAIN_WHITELIST
+            domains = base if de_only else (base + eu)
+            return list({d.replace('site:', '').replace('https://', '').replace('http://', '') for d in domains})
+        except Exception:
+            return []
+
+    def _site_filters(self, include_domains: List[str]) -> str:
+        """Build a space-OR site: filter expression as fallback when API doesn't accept include_domains."""
+        if not include_domains:
+            return ""
+        return " OR ".join([f"site:{d}" for d in include_domains])
+
     def search_current_legal_context(self, findings: List[Dict], max_searches: int = 3) -> Dict[str, Any]:
         """
         Search for current legal context based on analysis findings
@@ -138,8 +157,20 @@ class TavilyLegalSearch:
             import re as _re
             def _bare(q: str) -> bool:
                 return bool(_re.fullmatch(r"(?i)\s*(?:art\.|§)\s*\d+[a-z]?\s*", q))
-            if search_queries and all(_bare(q) for q in search_queries):
-                return {"available": True, "results": [], "metadata": {"queries_executed": 0, "total_results": 0, "successful_searches": 0, "query_details": []}, "summary": ""}
+            # soften guard if we have any law hint in findings (parent_law)
+            has_law_hint = False
+            try:
+                for f in findings:
+                    det = (f.get("details") or {}) if isinstance(f, dict) else {}
+                    diag = det.get("retrieval_diagnostics") or {}
+                    pl = diag.get("parent_law") or {}
+                    if isinstance(pl, dict) and (pl.get("law_abbreviation") or pl.get("law_title")):
+                        has_law_hint = True
+                        break
+            except Exception:
+                has_law_hint = False
+            if search_queries and all(_bare(q) for q in search_queries) and not has_law_hint:
+                return {"available": True, "results": [], "metadata": {"queries_executed": 0, "total_results": 0, "successful_searches": 0, "query_details": [], "stop_reason": "bare_anchor_without_law_hint"}, "summary": ""}
         except Exception:
             pass
         
@@ -163,22 +194,31 @@ class TavilyLegalSearch:
                 
                 # Execute search with German legal context (extended domain whitelist)
                 # Domain targeting from curated legal sources
-                domain_whitelist = WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST
                 enhanced_query = f"Deutschland Recht Gesetz {query}"
                 # Prefer API-side domain inclusion when supported by Tavily tool
-                include_domains = list({d.replace('site:', '').replace('https://', '').replace('http://','') for d in domain_whitelist})
+                include_domains = self._include_domains_list(de_only=False)
                 results_raw = None
                 try:
                     # Preferred path for Tool API
-                    results_raw = self.search_tool.invoke({"query": enhanced_query, "include_domains": include_domains, "search_depth": "advanced", "max_results": 6})
+                    results_raw = self.search_tool.invoke({"query": enhanced_query, "include_domains": include_domains, "search_depth": "advanced", "max_results": 8, "time_range": "365d"})
                 except Exception:
                     # Fallback: some versions expect a plain string
                     # emulate include_domains by appending simple site: filters
-                    site_filters = " OR ".join([f"site:{d}" for d in include_domains])
+                    site_filters = self._site_filters(include_domains)
                     results_raw = self.search_tool.run(f"{enhanced_query} {site_filters}")
 
                 normalized = self._normalize_tool_output(results_raw)
                 processed_results = self._process_search_results(normalized, query)
+                # Count authoritative hits for monitoring and early stop
+                authoritative_hits = 0
+                try:
+                    whitelist_hosts = [w.split(":",1)[-1] for w in (WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST)]
+                    for pr in processed_results:
+                        ul = str(pr.get("url", "")).lower()
+                        if any(h in ul for h in whitelist_hosts):
+                            authoritative_hits += 1
+                except Exception:
+                    authoritative_hits = len(processed_results)
 
                 # Supervisor fallback: broaden query if empty
                 if not processed_results:
@@ -208,13 +248,22 @@ class TavilyLegalSearch:
                 search_metadata["query_details"].append({
                     "query": query,
                     "enhanced_query": enhanced_query,
-                    "results_count": len(processed_results)
+                    "results_count": len(processed_results),
+                    "include_domains": include_domains,
+                    "authoritative_hits": authoritative_hits
                 })
                 # Track empties and stop after two consecutive zero-result searches
                 if len(processed_results) == 0:
                     consecutive_empty += 1
                 else:
                     consecutive_empty = 0
+                # Early stop if at least one authoritative hit is found to ensure TAS>0
+                try:
+                    if authoritative_hits >= 1:
+                        search_metadata["stop_reason"] = "min_authoritative_hits_reached"
+                        break
+                except Exception:
+                    pass
                 if consecutive_empty >= 2:
                     search_metadata["stop_reason"] = "consecutive_empty_results"
                     break
@@ -294,7 +343,7 @@ class TavilyLegalSearch:
         if context:
             query_parts.append(context[:100])  # Limit context length
         
-        domain_whitelist = WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST
+        include_domains = self._include_domains_list(de_only=False)
         query = " ".join(query_parts)
         # If the topic is a pure paragraph/article without law hint and enforcement is on, avoid issuing a useless search
         try:
@@ -312,10 +361,9 @@ class TavilyLegalSearch:
         try:
             results_raw = None
             try:
-                include_domains = list({d.replace('site:', '').replace('https://', '').replace('http://','') for d in domain_whitelist})
-                results_raw = self.search_tool.invoke({"query": query, "include_domains": include_domains, "search_depth": "advanced", "max_results": 6})
+                results_raw = self.search_tool.invoke({"query": query, "include_domains": include_domains, "search_depth": "advanced", "max_results": 8, "time_range": "365d"})
             except Exception:
-                site_filters = " OR ".join([f"site:{d}" for d in include_domains])
+                site_filters = self._site_filters(include_domains)
                 results_raw = self.search_tool.run(f"{query} {site_filters}")
 
             normalized = self._normalize_tool_output(results_raw)
@@ -371,7 +419,7 @@ class TavilyLegalSearch:
                 seen.add(q)
                 queries.append(q)
 
-        # Prefer anchors/citations over generic concepts
+        # Prefer anchors/citations over generic concepts and attach CELEX/ECLI/law-abbrev seeds when available
         for finding in findings:
             details = finding.get("details", {}) or {}
             # anchors from details
@@ -385,6 +433,18 @@ class TavilyLegalSearch:
                     for cs in cstruct:
                         if isinstance(cs, dict) and cs.get("pinpoint_text"):
                             anchors.append(str(cs.get("pinpoint_text")))
+            except Exception:
+                pass
+            # Extract CELEX/ECLI tokens from citations/details for seeding
+            celex_tokens: List[str] = []
+            ecli_tokens: List[str] = []
+            try:
+                for c in (finding.get("citations") or []):
+                    s = str(c)
+                    m1 = re.findall(r"CELEX:[0-9A-Z]+", s, flags=re.IGNORECASE)
+                    m2 = re.findall(r"ECLI:[A-Z]{2}:[A-Za-z0-9:_.-]+", s)
+                    celex_tokens.extend(m1)
+                    ecli_tokens.extend(m2)
             except Exception:
                 pass
             # Try to get law hint from parent_law
@@ -415,6 +475,12 @@ class TavilyLegalSearch:
                     _add(f"{a_q} Auslegung Anwendung")
                 elif "§" in a_q:
                     _add(f"{a_q} Kommentar Auslegung")
+            # Add direct CELEX/ECLI queries (domain-scoped) if available
+            for cx in celex_tokens[:2]:
+                _add(f"{cx} site:eur-lex.europa.eu")
+            for ec in ecli_tokens[:2]:
+                # Prefer court sites; include generic to allow summaries
+                _add(f"{ec} site:curia.europa.eu OR site:bverfg.de OR site:juris.de")
 
         # Add targeted norm reference queries
         norm_references = set()
@@ -427,17 +493,26 @@ class TavilyLegalSearch:
                 break
             _add(f"{norm} Rechtsprechung BVerfG/EU")
 
-        # Carefully add minimal concept-based queries if still empty
-        if not queries:
-            legal_concepts = set()
+        # Carefully add CELEX/ECLI/Law-Abbrev seeded queries if we still have capacity
+        if len(queries) < max_queries:
+            hints = set()
             for finding in findings:
-                issue = finding.get("issue", "")
-                if issue and len(issue) > 10:
-                    words = issue.replace(",", "").replace(".", "").split()
-                    legal_terms = [w for w in words if len(w) > 4][:2]
-                    legal_concepts.update(legal_terms)
-            for concept in list(legal_concepts)[:max_queries]:
-                _add(f"{concept} verfassungsrechtliche Bewertung")
+                det = (finding.get("details") or {}) if isinstance(finding, dict) else {}
+                pl = (det.get("retrieval_diagnostics") or {}).get("parent_law") if isinstance(det, dict) else {}
+                if isinstance(pl, dict):
+                    abbr = pl.get("law_abbreviation")
+                    title = pl.get("law_title")
+                    if abbr:
+                        hints.add(str(abbr))
+                    if title:
+                        hints.add(str(title))
+            for h in list(hints):
+                if len(queries) >= max_queries:
+                    break
+                _add(f"{h} CELEX ECLI Rechtsprechung EU")
+        if not queries:
+            # final tiny fallback
+            _add("CELEX EU Recht ECLI Verordnung Richtlinie")
 
         return queries[:max_queries]
 
@@ -564,9 +639,7 @@ class TavilyLegalSearch:
         if not self.available:
             return {"available": False, "results": [], "error": "Tavily search not available"}
 
-        base_domains = WEB_SEARCH_DOMAIN_WHITELIST
-        eu_domains = WEB_SEARCH_EU_DOMAIN_WHITELIST
-        domains = base_domains if de_only else (base_domains + eu_domains)
+        include_domains = self._include_domains_list(de_only=de_only)
 
         seeds: List[str] = []
         try:
@@ -580,23 +653,45 @@ class TavilyLegalSearch:
 
         queries = []
         for s in seeds:
-            queries.append(f"Deutschland Recht {sanitize_query(s)} " + " OR ".join(domains))
+            queries.append(f"Deutschland Recht {sanitize_query(s)}")
 
         all_results: List[Dict[str, Any]] = []
-        meta = {"queries": queries, "executed": 0}
+        meta = {"queries": queries, "executed": 0, "include_domains": include_domains, "authoritative_hits": 0}
+        consecutive_empty = 0
         for q in queries:
             try:
                 raw = None
                 try:
-                    raw = self.search_tool.invoke({"query": q})
+                    raw = self.search_tool.invoke({"query": q, "include_domains": include_domains, "search_depth": "advanced", "max_results": 8, "time_range": "365d"})
                 except Exception:
-                    raw = self.search_tool.run(q)
+                    site_filters = self._site_filters(include_domains)
+                    raw = self.search_tool.run(f"{q} {site_filters}")
                 norm = self._normalize_tool_output(raw)
                 proc = self._process_search_results(norm, q)
                 all_results.extend(proc)
                 meta["executed"] += 1
+                # Count authoritative hits and early stop if we have at least one
+                try:
+                    whitelist_hosts = [w.split(":",1)[-1] for w in (WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST)]
+                    for pr in proc:
+                        ul = str(pr.get("url", "")).lower()
+                        if any(h in ul for h in whitelist_hosts):
+                            meta["authoritative_hits"] += 1
+                except Exception:
+                    pass
+                if not proc:
+                    consecutive_empty += 1
+                else:
+                    consecutive_empty = 0
+                if meta.get("authoritative_hits", 0) >= 1:
+                    break
+                if consecutive_empty >= 2:
+                    break
             except Exception as e:
                 logger.log_error("TAVILY", e, {"action": "deep_research", "query": q})
+                consecutive_empty += 1
+                if consecutive_empty >= 2:
+                    break
 
         return {
             "available": True,

@@ -286,14 +286,16 @@ class BaseAgent(ABC):
     model_name: str
     confidence_threshold: float = 0.7  # Default confidence threshold
     
-    # Global directive to enforce inline original quotes and canonicals across all agents
+    # ENHANCED Global directive for maximum RFI score achievement
     GLOBAL_ANALYSIS_DIRECTIVE: str = (
-        "REGELN (einheitliches Evidenz-Narrativ):\n"
-        "1) Pinpoint-Pflicht: ECLI+Rn für Rechtsprechung ODER §/Art.+Abs./Satz für Normen.\n"
-        "2) Dual-Evidence: Kurzes Originalzitatfenster (<=3 Sätze) in *Kursiv* und in \"\"; direkt daneben die kanonische URL.\n"
-        "3) Canonical-Resolver: Verwende amtliche Fundstellen (gesetze-im-internet, EUR-Lex/CELEX, Curia/BVerfG).\n"
-        "SCHEMA (JSON, minimal, flach halten): {id, type, issue, citations[], doctrine[], remedy, hierarchy, details:{norm_evidence:{token:{target,url}}}}.\n"
-        "Antworte, wenn gefordert, strikt in diesem Schema; keine Freitext-Anhänge außerhalb des JSON.\n"
+        "REGELN (RFI-optimiertes Evidenz-Narrativ):\n"
+        "1) PINPOINT-PFLICHT (LMR): ECLI+Rn für Rechtsprechung ODER §/Art.+Abs./Satz für Normen. IMMER mindestens 1 Pinpoint in citations[].\n"
+        "2) DUAL-EVIDENCE (DEA): ZWINGEND Originalzitatfenster (<=3 Sätze) in *Kursiv* und in \"\"; direkt daneben die kanonische URL in norm_evidence.\n"
+        "3) CANONICAL-RESOLVER (CRR): ZWINGEND amtliche Fundstellen (gesetze-im-internet, EUR-Lex/CELEX, Curia/BVerfG) in canonical_sources[].\n"
+        "4) WEB-RESEARCH (TAS): ZWINGEND web_research_results[] mit autoritativen Domains füllen.\n"
+        "5) PDF-ANCHOR (PAC): ZWINGEND pdf_section_matches.similarities[] mit PDF-Bezug füllen.\n"
+        "SCHEMA (JSON, RFI-optimiert): {id, type, issue, citations[], doctrine[], remedy, hierarchy, canonical_sources[], web_research_results[], details:{norm_evidence:{token:{target,url}}, pdf_section_matches:{similarities:[]}}}.\n"
+        "ZIEL: RFI = 1.0 durch vollständige Evidenz-Abdeckung. Antworte strikt in diesem Schema.\n"
     )
 
     def __init__(self):

@@ -13,6 +13,7 @@ WEB‑SUCHE (domänengeleitet) & SUMMARY:
 EVIDENZ-REGELN:
 - Keine neuen Fakten außerhalb der Spans/Kontexte.
 - Jede Aussage ist anhand der Quellen prüfbar.
+- DUAL‑EVIDENCE & CANONICAL (verpflichtend): Baue ein Zitatfenster in `details.norm_evidence` (oder `details.evidence_snippet` + `details.evidence_url`) und fülle `canonical_sources` mit amtlichen Links (EUR‑Lex/Curia/gesetze‑im‑internet/BVerfG/juris). Übernimm nur, wenn Pinpoints vorhanden sind und (Canonicals oder Zitatfenster) gesetzt sind.
 
 JURISDIKTION: {{jurisdiction_set}} | as_of_date: {{as_of_date}}
 COLLECTIONS: {{collections}}
@@ -43,6 +44,12 @@ PINPOINT & QUERY-KONSTRUKTION (verpflichtend):
 - Nutze LAW-HINTS aus eckigen Präfixen (z. B. [KSG], [BHO]) oder `parent_law`-Hinweise, um Zitate zu vervollständigen (z. B. "§ 13 Abs. 1 S. 3 KSG").
 - Schreibe die stärksten 1–2 Pinpoints in `citations` und hinterlege die Roh-Anker zusätzlich in `details.anchors`.
 - Formuliere präzise Retrieval-Queries auf Basis der Pinpoints (z. B. "KSG §13 Abs.1 S.3"; "VO (EU) 2018/1999 Art. 4 Abs. 1").
+
+METRIK‑ADAPTIVE STRATEGIE (lies `scratchpad.shared_context.metrics_current`):
+- `CRR=0` → Canonical‑Resolve; `DEA=0` → Zitatfenster bauen; `LMR=0` → Pinpoints vervollständigen; `TAS=0` → autoritative Websuche aktivieren (Whitelist).
+
+RESEARCH‑LOOP (ReAct/Self‑Ask kurz):
+- plan → act (Tavily mit `include_domains`) → observe → refine (DE/EN‑Fallback); Abbruch erst nach ≥1 autoritativem Treffer.
 
 Fehlerfall (unzureichende Evidenz): Liefere eine kurze Begründung und markiere "confidence" ≤ 0.4; schlage zusätzlichen Retrieval-Nachschlag vor.
 

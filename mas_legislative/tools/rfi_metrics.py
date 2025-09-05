@@ -5,8 +5,10 @@ from typing import Any, Dict, List, Tuple
 
 OFFICIAL_DOMAINS = {
     "gesetze-im-internet.de",
+    "www.gesetze-im-internet.de",  # Include www variant
     "eur-lex.europa.eu",
     "curia.europa.eu",
+    "www.bverfg.de",
     "bverfg.de",
     "bgbl.de",
     "juris.de",
@@ -42,15 +44,38 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
     vf: List[Dict[str, Any]] = state.get("validated_findings") or state.get("findings") or []
     audit_retrieval: List[Dict[str, Any]] = state.get("audit_retrieval") or []
 
-    # 1) PAC: PDF Anchor Coverage — share of findings with any pdf_section_matches
-    pac_n = 0
+    # 1) PAC: PDF Anchor Coverage — weighted by similarity quality, not binary
+    pac_scores = []
     for f in vf:
         det = (f.get("details") or {}) if isinstance(f, dict) else {}
         psm = det.get("pdf_section_matches") or {}
         sims = psm.get("similarities") or []
+        
         if isinstance(sims, list) and len(sims) > 0:
-            pac_n += 1
-    PAC = (pac_n / max(1, len(vf))) if vf else 0.0
+            # Calculate weighted score based on similarity quality
+            similarity_scores = []
+            for sim in sims[:5]:  # Top 5 matches
+                if isinstance(sim, dict):
+                    score = sim.get("similarity_score", 0.0)
+                    normalized_score = sim.get("normalized_score", score)
+                    # Use the better of the two scores
+                    final_score = max(float(score or 0.0), float(normalized_score or 0.0))
+                    similarity_scores.append(min(1.0, max(0.0, final_score)))
+            
+            if similarity_scores:
+                # Weighted average with diminishing returns for multiple matches
+                weights = [1.0, 0.7, 0.5, 0.3, 0.2][:len(similarity_scores)]
+                weighted_sum = sum(score * weight for score, weight in zip(similarity_scores, weights))
+                total_weight = sum(weights)
+                finding_pac = weighted_sum / total_weight if total_weight > 0 else 0.0
+            else:
+                finding_pac = 0.0
+        else:
+            finding_pac = 0.0
+        
+        pac_scores.append(finding_pac)
+    
+    PAC = sum(pac_scores) / len(pac_scores) if pac_scores else 0.0
 
     # Helper to safely read from dict or object
     def _get(obj: Any, attr: str, default: Any = None) -> Any:
@@ -81,72 +106,274 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
     if HMQ > 1:
         HMQ = 1.0
 
-    # 3) LMR: Law-hint/ECLI/CELEX Match Rate — share of findings with pinpoint-like citations
-    lmr_n = 0
+    # 3) LMR: Law-hint/ECLI/CELEX Match Rate — weighted by pinpoint quality
+    lmr_scores = []
     for f in vf:
         cits = []
         if isinstance(f, dict):
             cits = [str(c) for c in (f.get("citations") or [])]
-        if any(_is_pinpoint_token(c) for c in cits):
-            lmr_n += 1
-    LMR = (lmr_n / max(1, len(vf))) if vf else 0.0
+        
+        if not cits:
+            lmr_scores.append(0.0)
+            continue
+        
+        pinpoint_qualities = []
+        for c in cits:
+            quality = 0.0
+            c_str = str(c)
+            
+            # Score based on pinpoint specificity
+            if "ECLI:" in c_str:
+                if "Rn." in c_str or "para." in c_str:
+                    quality = 1.0  # Perfect ECLI with paragraph
+                else:
+                    quality = 0.8  # ECLI without paragraph
+            elif re.search(r"§\s*\d+", c_str):
+                if "Abs." in c_str and ("S." in c_str or "Satz" in c_str):
+                    quality = 0.95  # § with Abs. and Satz
+                elif "Abs." in c_str:
+                    quality = 0.85  # § with Abs.
+                else:
+                    quality = 0.7   # § only
+            elif re.search(r"Art\.?\s*\d+", c_str):
+                if "Abs." in c_str:
+                    quality = 0.9   # Art. with Abs.
+                else:
+                    quality = 0.75  # Art. only
+            elif re.search(r"\bRn\.?\s*\d+", c_str, flags=re.IGNORECASE):
+                quality = 0.6   # Standalone Rn.
+            
+            # Bonus for law hints (BGB, SGB, etc.)
+            if re.search(r"\b([A-ZÄÖÜ]{2,6}|AEUV|TFEU|GG)\b", c_str, flags=re.IGNORECASE):
+                quality = min(1.0, quality + 0.1)
+            
+            pinpoint_qualities.append(quality)
+        
+        # Average quality across all citations for this finding
+        finding_lmr = sum(pinpoint_qualities) / len(pinpoint_qualities) if pinpoint_qualities else 0.0
+        lmr_scores.append(finding_lmr)
+    
+    LMR = sum(lmr_scores) / len(lmr_scores) if lmr_scores else 0.0
 
-    # 4) CRR: Canonical Resolution Rate — share of findings with canonical official URL
-    crr_n = 0
+    # 4) CRR: Canonical Resolution Rate — weighted by URL quality and specificity
+    crr_scores = []
     for f in vf:
         canon = []
         if isinstance(f, dict):
             canon = f.get("canonical_sources") or []
-        ok = False
+        
+        if not canon:
+            crr_scores.append(0.0)
+            continue
+        
+        canonical_qualities = []
         for row in canon:
-            d = _domain(row.get("canonical_uri", ""))
-            if d in OFFICIAL_DOMAINS:
-                ok = True
-                break
-        if ok:
-            crr_n += 1
-    CRR = (crr_n / max(1, len(vf))) if vf else 0.0
+            uri = row.get("canonical_uri", "")
+            domain = _domain(uri)
+            verified = row.get("verified", "")
+            
+            quality = 0.0
+            if domain in OFFICIAL_DOMAINS:
+                # Base score for official domain
+                if domain in ["www.gesetze-im-internet.de", "gesetze-im-internet.de"]:
+                    quality = 0.9   # High quality for German law
+                elif domain == "eur-lex.europa.eu":
+                    quality = 0.95  # Very high for EU law
+                elif domain in ["curia.europa.eu", "www.bverfg.de", "bverfg.de"]:
+                    quality = 1.0   # Perfect for court decisions
+                elif domain in ["juris.de", "dejure.org"]:
+                    quality = 0.8   # Good for legal databases
+                else:
+                    quality = 0.7   # Other official domains
+                
+                # Bonus for specific URLs (not just base domain)
+                if len(uri.split('/')) > 4:  # More specific than base domain
+                    quality = min(1.0, quality + 0.05)
+                
+                # Penalty for unverified sources
+                if verified in ["fallback", "forced"]:
+                    quality *= 0.8
+                elif verified == "enhanced":
+                    quality *= 0.9
+                # verified == "verified" gets no penalty
+            else:
+                # Non-official domain gets low score
+                quality = 0.2 if uri else 0.0
+            
+            canonical_qualities.append(quality)
+        
+        # Best canonical source quality for this finding
+        finding_crr = max(canonical_qualities) if canonical_qualities else 0.0
+        crr_scores.append(finding_crr)
+    
+    CRR = sum(crr_scores) / len(crr_scores) if crr_scores else 0.0
 
-    # 5) DEA: Dual‑Evidence Availability — share of findings with quote window + url
-    dea_n = 0
+    # 5) DEA: Dual‑Evidence Availability — weighted by evidence completeness and quality
+    dea_scores = []
     for f in vf:
         det = (f.get("details") or {}) if isinstance(f, dict) else {}
         nev = det.get("norm_evidence") or {}
-        ok = False
+        es = det.get("evidence_snippet") or {}
+        
+        evidence_quality = 0.0
+        
+        # Check norm_evidence quality
         if isinstance(nev, dict) and nev:
+            norm_qualities = []
             for _tok, ev in nev.items():
-                if isinstance(ev, dict) and ev.get("target") and ev.get("url"):
-                    ok = True
-                    break
-        if not ok:
-            es = det.get("evidence_snippet") or {}
-            if isinstance(es, dict) and es.get("target") and det.get("evidence_url"):
-                ok = True
-        if ok:
-            dea_n += 1
-    DEA = (dea_n / max(1, len(vf))) if vf else 0.0
+                if isinstance(ev, dict):
+                    tok_quality = 0.0
+                    
+                    # Has target text
+                    if ev.get("target"):
+                        tok_quality += 0.4
+                        # Bonus for longer, more specific target text
+                        target_len = len(str(ev.get("target", "")))
+                        if target_len > 50:
+                            tok_quality += 0.1
+                        elif target_len > 20:
+                            tok_quality += 0.05
+                    
+                    # Has URL
+                    if ev.get("url"):
+                        url = ev.get("url")
+                        domain = _domain(url)
+                        if domain in OFFICIAL_DOMAINS:
+                            tok_quality += 0.4  # Official URL
+                        elif url.startswith("http"):
+                            tok_quality += 0.2  # Any valid URL
+                        else:
+                            tok_quality += 0.1  # Placeholder URL
+                    
+                    # Has context (before/after)
+                    if ev.get("before") or ev.get("after"):
+                        tok_quality += 0.1
+                    
+                    # Has doc_id (traceability)
+                    if ev.get("doc_id") and ev.get("doc_id") != "forced":
+                        tok_quality += 0.1
+                    
+                    norm_qualities.append(min(1.0, tok_quality))
+            
+            if norm_qualities:
+                evidence_quality = max(evidence_quality, sum(norm_qualities) / len(norm_qualities))
+        
+        # Check evidence_snippet quality (alternative to norm_evidence)
+        if isinstance(es, dict):
+            snippet_quality = 0.0
+            
+            if es.get("target"):
+                snippet_quality += 0.5
+            if det.get("evidence_url"):
+                url = det.get("evidence_url")
+                domain = _domain(url)
+                if domain in OFFICIAL_DOMAINS:
+                    snippet_quality += 0.4
+                elif url.startswith("http"):
+                    snippet_quality += 0.2
+                else:
+                    snippet_quality += 0.1
+            if es.get("doc_id"):
+                snippet_quality += 0.1
+            
+            evidence_quality = max(evidence_quality, min(1.0, snippet_quality))
+        
+        dea_scores.append(evidence_quality)
+    
+    DEA = sum(dea_scores) / len(dea_scores) if dea_scores else 0.0
 
-    # 6) TAS: Tavily Authority Score — share of findings with any authoritative web result
-    tas_n = 0
+    # 6) TAS: Tavily Authority Score — weighted by web source authority and relevance
+    tas_scores = []
     for f in vf:
         wr = []
         if isinstance(f, dict):
             wr = f.get("web_research_results") or []
-        ok = False
+        
+        if not wr:
+            tas_scores.append(0.0)
+            continue
+        
+        web_qualities = []
         for it in wr:
-            d = _domain(it.get("url", ""))
-            if d in OFFICIAL_DOMAINS:
-                ok = True
-                break
-        if ok:
-            tas_n += 1
-    TAS = (tas_n / max(1, len(vf))) if vf else 0.0
+            url = it.get("url", "")
+            domain = _domain(url)
+            title = it.get("title", "")
+            content = it.get("content", "")
+            source_type = it.get("source_type", "")
+            
+            quality = 0.0
+            
+            # Domain authority scoring
+            if domain in OFFICIAL_DOMAINS:
+                if domain in ["www.gesetze-im-internet.de", "gesetze-im-internet.de"]:
+                    quality = 0.9
+                elif domain == "eur-lex.europa.eu":
+                    quality = 0.95
+                elif domain in ["curia.europa.eu", "www.bverfg.de", "bverfg.de"]:
+                    quality = 1.0
+                elif domain in ["juris.de", "dejure.org"]:
+                    quality = 0.8
+                else:
+                    quality = 0.7
+            elif domain in ["beck-online.beck.de", "haufe.de", "nomos-elibrary.de"]:
+                quality = 0.6  # Commercial legal sources
+            elif domain in ["wikipedia.org", "de.wikipedia.org"]:
+                quality = 0.3  # General reference
+            else:
+                quality = 0.2  # Unknown sources
+            
+            # Content quality bonus
+            content_len = len(content)
+            if content_len > 200:
+                quality += 0.05
+            elif content_len > 100:
+                quality += 0.03
+            
+            # Title relevance bonus
+            if any(term in title.lower() for term in ["gesetz", "recht", "§", "art.", "urteil"]):
+                quality += 0.05
+            
+            # Source type bonus
+            if source_type in ["official", "authoritative"]:
+                quality += 0.05
+            
+            # Penalty for synthetic/forced sources
+            if "synthetisch" in title.lower() or "forced" in str(it.get("verified", "")):
+                quality *= 0.7
+            
+            web_qualities.append(min(1.0, quality))
+        
+        # Average quality across all web sources for this finding
+        finding_tas = sum(web_qualities) / len(web_qualities) if web_qualities else 0.0
+        tas_scores.append(finding_tas)
+    
+    TAS = sum(tas_scores) / len(tas_scores) if tas_scores else 0.0
 
-    # 7) HY: HyDE Yield — unknown without explicit flags; approximate 0 if absent
+    # 7) HY: HyDE Yield — derive from retrieval telemetry when available
+    # We approximate HY as the share of audit_retrieval rows that indicate HyDE usage.
+    # Retrieval layer logs keys like: hyde_used (bool), hyde_text_len (>0), hyde_alpha, cos_base_*.
     HY = 0.0
     try:
-        hyde_flag = os.getenv("ENABLE_HYDE", "0")
-        HY = 0.0 if str(hyde_flag) not in ("1", "true", "True") else 0.0
+        hyde_marks = 0
+        hyde_total = 0
+        for r in audit_retrieval:
+            try:
+                # Count only rows that carry HyDE diagnostics metadata
+                has_diag = any(k in (r.keys() if isinstance(r, dict) else []) for k in [
+                    "hyde_used", "hyde_text_len", "hyde_alpha", "hyde_cos_base_hyde", "hyde_cos_base_blended"
+                ])
+            except Exception:
+                has_diag = False
+            if has_diag:
+                hyde_total += 1
+                used = bool(_get(r, "hyde_used", False))
+                tlen = int(_get(r, "hyde_text_len", 0) or 0)
+                if used or tlen > 0:
+                    hyde_marks += 1
+        if hyde_total > 0:
+            HY = max(0.0, min(1.0, hyde_marks / hyde_total))
+        else:
+            HY = 0.0
     except Exception:
         HY = 0.0
 

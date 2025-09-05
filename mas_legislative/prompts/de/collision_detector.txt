@@ -21,6 +21,20 @@ PINPOINT‑PFICHT & QUERY‑KONSTRUKTION:
 - Baue eine kanonische Pinpoint‑Zeichenkette und schreibe sie in `citations` (1–2 Einträge); Roh‑Anker zusätzlich in `details.anchors`.
 - Formuliere präzise Retrieval‑Queries aus den Pinpoints (z. B. „KSG §13 Abs.1 S.3“, „TEHG §7 Abs.1“, „VO (EU) 2018/1999 Art. 4 Abs.1“).
 
+DUAL‑EVIDENCE & CANONICAL (verpflichtend):
+- Baue ein Zitatfenster in `details.norm_evidence` als Map `{token → {target, url}}` oder alternativ `details.evidence_snippet` + `details.evidence_url`.
+- Lasse den Canonical‑Resolver laufen und schreibe amtliche Links in `canonical_sources` (EUR‑Lex/Curia/gesetze‑im‑internet/BVerfG/juris).
+- Übernimm einen Befund nur, wenn `citations` präzise sind UND (mindestens eines gilt) `canonical_sources` nicht leer ODER ein valides Zitatfenster vorhanden ist (DEA/CRR↑).
+
+METRIK‑ADAPTIVE STRATEGIE (lies `scratchpad.shared_context.metrics_current`):
+- Wenn `CRR=0`: Canonical‑Resolve erzwingen und Law‑Hints nutzen (z. B. „§ 24 BSIG“, „Art. 23 NIS2“).
+- Wenn `DEA=0`: Zitatfenster aus Top‑Retrieval/PDF bauen; `evidence_url` setzen.
+- Wenn `LMR=0`: Pinpoints ergänzen (ECLI/Rn. oder §/Art.+Abs./Satz; CELEX bei EU‑Normen).
+- Wenn `TAS=0` und low‑confidence: autoritative Websuche aktivieren (Whitelist; `include_domains`).
+
+RESEARCH‑LOOP (ReAct/Self‑Ask kurz):
+- plan → act (Tavily mit `include_domains`, `site:`‑Fallback) → observe → refine (DE/EN‑Fallback). Beende, wenn ≥1 autoritativer Treffer vorliegt.
+
 LÖSUNGS‑PRINZIPIEN:
 - lex superior, lex specialis, lex posterior – konsistent anwenden und begründen.
 

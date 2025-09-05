@@ -10,6 +10,7 @@ from mas_legislative.tools.retrieval import robust_smart_collection_search, QDRA
 from mas_legislative.tools.tavily_search import tavily_search
 from mas_legislative.utils.logger import logger
 from langgraph.graph import MessageGraph, END
+from mas_legislative.utils.prompt_loader import load_prompt
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
 
@@ -34,7 +35,9 @@ class CompetenceAgent(BaseAgent):
             else:
                 self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
 
-        self.system_prompt = (
+        # Load externalized prompt if available
+        _pb = load_prompt("competence_agent", lang="de")
+        self.system_prompt = _pb.text if _pb else (
             "Du prüfst die Gesetzgebungskompetenz und die Kompetenzabgrenzung (Bund/Länder/EU). "
             "Beziehe insbesondere Art. 30 GG, Art. 70–74 GG (konkurrierende Gesetzgebung, Erforderlichkeitsklausel Art. 72 GG), "
             "Art. 23 GG (EU) und einschlägige EU-Kompetenzregime ein. Prüfe Bedarfsgesetzgebung, Sachnähe und Kompetenzkollisionen.\n\n"

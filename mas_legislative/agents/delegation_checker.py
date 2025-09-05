@@ -17,6 +17,7 @@ from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLL
 from mas_legislative.tools.tavily_search import search_legal_topic
 from mas_legislative.utils.logger import logger
 from mas_legislative.tools.json_sanitizer import sanitize_jsonish
+from mas_legislative.utils.prompt_loader import load_prompt
 
 class AdvancedDelegationChecker(BaseAgent):
     """
@@ -40,7 +41,8 @@ class AdvancedDelegationChecker(BaseAgent):
         except Exception:
             self.o3_model = ChatOpenAI(model=_model, temperature=1, openai_api_key=OPENAI_API_KEY)
         
-        self.system_prompt_standard = (
+        _pb = load_prompt("delegation_checker", lang="de")
+        self.system_prompt_standard = _pb.text if _pb else (
             "Du bist ein spezialisierter Delegationsprüfer für deutsche und EU-Rechtsanalyse mit "
             "KOLLISIONS-AWARENESS. Prüfe SYSTEMATISCH:\n\n"
             

@@ -11,6 +11,7 @@ from mas_legislative.tools.retrieval import robust_smart_collection_search, QDRA
 from mas_legislative.tools.tavily_search import tavily_search
 from mas_legislative.utils.logger import logger
 from langgraph.graph import MessageGraph, END
+from mas_legislative.utils.prompt_loader import load_prompt
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
 
@@ -35,7 +36,8 @@ class FundamentalRightsAgent(BaseAgent):
             else:
                 self.llm = ChatOpenAI(model=self.model_name, temperature=AGENT_TEMPERATURE, openai_api_key=OPENAI_API_KEY)
 
-        self.system_prompt = (
+        _pb = load_prompt("fundamental_rights_agent", lang="de")
+        self.system_prompt = _pb.text if _pb else (
             "Du prüfst wie ein Senat des BVerfG die Grundrechtskonformität eines Entwurfs. "
             "Arbeite entlang der klassischen Prüfungsstruktur (Schutzbereich – Eingriff – verfassungsrechtliche Rechtfertigung) "
             "und der Verhältnismäßigkeit (Zweck, Geeignetheit, Erforderlichkeit, Angemessenheit). "

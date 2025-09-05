@@ -684,6 +684,62 @@ The MAS Legislative system employs a sophisticated **3-stage workflow** with **7
 
 ### 🤖 **Comprehensive Agent Ecosystem**
 
+#### Updated agent catalog (Prompts & Tasks, aktueller Stand)
+- **Geltende System‑Prompts (DE, verdichtet)**: Alle Analyse‑Agenten erzwingen Pinpoints (Art./§/Abs./Satz; ECLI/Rn./CELEX), Dual‑Evidence (Zitatfenster) und Canonicals (amtliche Links). Queries sind anchor‑first; Websuche ist whitelist‑basiert (EUR‑Lex, Curia, BVerfG/juris, gesetze‑im‑internet) und nur metriken‑gesteuert. Jeder Agent unterstützt eine kurze ReAct/Self‑Ask‑Schleife und nutzt `scratchpad.shared_context.metrics_current` für Reparaturen (CRR/DEA/LMR/TAS).
+- **Begründung (APA, kurz)**: Cross‑Encoder‑Reranking steigert Top‑K‑Präzision (Nogueira & Cho, 2019; Thakur et al., 2021). Evidence‑Level‑Darstellung (Zitatfenster+Canonicals) erhöht Nachprüfbarkeit (Park et al., 2025). Korrektive Retrieval‑Schleifen erhöhen Faktentreue (Asai et al., 2023). Report‑Treue wird über RAGAS gemessen (Es et al., 2024).
+
+- **AdvancedPlannerAgent (O3)**
+  - Aufgaben: Sequenz planen, `collections` und Gewichte setzen, Retrieval‑Profil (standard/detailed) wählen, `custom_prompt` weiterreichen.
+  - Prompt‑Kerne: deterministische Weights; zentrale Reflection‑Steuerung; Plan nachvollziehbar loggen.
+  - Outputs: `sequence`, `collection_weights`, `planning_reasoning`.
+
+- **CollisionDetector (Core)**
+  - Aufgaben: Erstprüfung auf vertical/horizontal/cross‑system; Prinzipien lex superior/specialis/posterior; Basisbefunde.
+  - Prompt‑Kerne: Pinpoint‑Pflicht; `details.norm_evidence` oder `(evidence_snippet, evidence_url)`; Canonicals; whitelist‑Websuche bei Low‑Conf.
+  - Outputs: `collision_detected`, `collision_type`, `citations`, `norm_refs`, `applicable_principles`, `details.anchors`.
+
+- **ConstitutionEUVerifier (GG/EU)**
+  - Aufgaben: GG‑Konformität (Art. 1–146), EU‑Konformität (RL/VO), `hierarchy` und `remedy` setzen; EU‑Retry bei Indikatoren.
+  - Prompt‑Kerne: Canonicals (EUR‑Lex/Curia/BVerfG/gesetze‑im‑internet); Zitatfenster; eval‑Scope‑Hinweis bei BVerfG‑Gold.
+  - Outputs: `constitutional_analysis`, `eu_law_analysis`, `hierarchy`, `remedy`, `citations`.
+
+- **DelegationChecker (Art. 80 GG)**
+  - Aufgaben: Inhalt/Zweck/Ausmaß; Zitiergebot; Ermächtigungsadressat; EU‑Delegation vs. nationale Ermächtigung.
+  - Prompt‑Kerne: strukturierte Checks; Canonicals; Zitatfenster; metriken‑geführte Reparaturen.
+  - Outputs: `art_80_gg_detailed_check`, `zitiergebot_analysis`, `ermächtigungsadressat_analysis`, `citations`.
+
+- **TemporalLogicAgent (Temporal/Intertemporal)**
+  - Aufgaben: lex posterior; Übergangs‑/Inkrafttreten; EU‑Umsetzungsfristen; Temporal‑Validität.
+  - Prompt‑Kerne: anchor‑aware; Canonicals; Zitatfenster; mit Kollisionspfad verzahnt.
+  - Outputs: `timeframe`, `temporal_assessment`, `citations`.
+
+- **StructureAgent (Systematik/Verweislogik)**
+  - Aufgaben: Strukturkonsistenz, Kettenverweise, Definitionslücken; `gap_signals` emittieren.
+  - Prompt‑Kerne: Pinpoints; Canonicals; Zitatfenster; whitelist‑Vergleiche.
+  - Outputs: `structure_findings`, `citations`, `details.anchors`.
+
+- **LanguageReviewer (Terminologie/Manipulation)**
+  - Aufgaben: Terminologie‑Konsistenz, Übersetzungsnähe (EU→DE), definitorische Konflikte; `details.manipulation_flags`, `manipulation_score`.
+  - Prompt‑Kerne: definitorische Pinpoints; Zitatfenster; Canonicals; Heuristiken für emotive Sprache.
+  - Outputs: `language_issues`, `gap_signals`, `citations`.
+
+- **FundamentalRightsAgent (Art. 1–19 GG)**
+  - Aufgaben: Schutzbereich → Eingriff → Rechtfertigung; Verhältnismäßigkeit; Art. 19 I 2 GG; Wesentlichkeit; `hierarchy=gg_supremacy`.
+  - Prompt‑Kerne: Pinpoints; Canonicals; Zitatfenster; kompakte, gerichtstaugliche Begründungen.
+  - Outputs: `grundrechte_check`, `citations`, `hierarchy`, `remedy`.
+
+- **CompetenceAgent (Bund/Länder/EU)**
+  - Aufgaben: Art. 30, 70–74 GG (Art. 72), Art. 23 GG/EU‑Kompetenz; `hierarchy`/`remedy` setzen.
+  - Prompt‑Kerne: Pinpoints; Canonicals; Zitatfenster; EU‑Bias bei Indikatoren.
+  - Outputs: `competence_check`, `citations`, `hierarchy`, `remedy`.
+
+- **ExplainerAgent (Report)**
+  - Aufgaben: Validierte Befunde als MD/PDF; Evidence‑Rendering (Zitatfenster+Canonicals) und kurze Evidenz‑Noten je Befund.
+  - Prompt‑Kerne: keine neuen Fakten; jede Aussage mit Zitation; eval‑Hinweis (RAGAS/LCGS) wenn aktiv.
+  - Outputs: Executive‑Summary, Matrix, Detailanalyse mit Zitaten/Canonicals, Quellenliste.
+
+- **Referenzen (APA, Auswahl)**: Nogueira & Cho (2019); Thakur et al. (2021); Asai et al. (2023); Es et al. (2024); Park et al. (2025).
+
 #### 🎯 **AdvancedPlannerAgent** (O3-Enhanced Orchestrator)
 - **O3-Powered Planning**: Intelligent agent sequencing based on document analysis
 - **Collection Selection**: Automatic choice between `bundesgesetze` and `eu_law` collections
@@ -2785,3 +2841,21 @@ APA‑Quellen:
 - OpenAI. (2024). Chain‑of‑Verification. https://openai.com/research
 - Nogueira, R., & Cho, K. (2019). Passage re‑ranking with BERT. arXiv:1901.04085. https://arxiv.org/abs/1901.04085
 - Thakur, N., Reimers, N., Daxenberger, J., & Gurevych, I. (2021). BEIR. arXiv:2104.08663. https://arxiv.org/abs/2104.08663
+
+### Agentic Deep Research (ReAct / Self‑Ask / Self‑RAG) – Implementiert
+
+Was wurde ergänzt:
+- LangGraph‑Mehrschritt‑Schleife: initiale Websuche → Kritik/Refine (Law‑Hint) → gezielte EU‑Nachsuche. Ergebnisse werden direkt am Finding unter `web_research_results` abgelegt (vor RFI), damit **TAS** sichtbar wird.
+- Query‑Strategie: Self‑Ask‑artige Unterfragen und ReAct‑Zyklen (plan→act→observe→refine) mit DE/EN‑Fallback; `include_domains` plus `site:`‑Fallback; `max_results=8`, `search_depth="advanced"`, `time_range="365d"`.
+- CELEX/ECLI/Law‑Abbrev‑Seeds: Falls Anker fehlen, werden Queries mit CELEX/ECLI und Gesetzes‑Abkürzung/-Titel synthetisiert (EU‑Fokus), um kanonische Treffer zu fördern.
+- Monitoring: Pro Query werden `include_domains`, finaler Query‑String, Trefferanzahl und autoritative Treffer gezählt; früher Stopp nach ≥1 autoritativem Treffer.
+
+Warum (APA):
+- Yao, S., et al. (2022). ReAct: Synergizing reasoning and acting in language models. arXiv:2210.03629. https://arxiv.org/abs/2210.03629 — Iterative plan‑act‑observe‑refine erhöht zielgerichtete Recherche.
+- Press, O., et al. (2022). Self‑Ask with search. arXiv:2210.03350. https://arxiv.org/abs/2210.03350 — Query‑Dekomposition verbessert Trefferqualität.
+- Asai, A., et al. (2023). Self‑RAG. arXiv:2310.11511. https://arxiv.org/abs/2310.11511 — Generate→Critique→Retrieve steigert Faktentreue, wenn Evidenz wächst.
+- LangChain. (2024). Open Deep Research (agentic patterns). https://blog.langchain.com/open-deep-research/ — Best Practices für agentische Mehrschritt‑Websuche.
+- Tavily. (2024). Tavily Search API Documentation. https://docs.tavily.com/welcome — `include_domains`, Advanced‑Suche, Zeitfilter.
+
+Erwartete Wirkung (RFI):
+- **TAS** > 0 durch garantierte autoritative Treffer; **CRR/DEA** profitieren indirekt durch zitierfähige URLs; „insufficient_data“ verringert sich durch Refine/Nachsuche.

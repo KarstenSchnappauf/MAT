@@ -25,4 +25,5 @@ BEISPIEL (VIEWSHOT – nur Orientierung):
 - Kollisionsmatrix: Zeile „horizontal | lex_specialis | KSG ↔ TEHG“.
 - Analyse: Aussage + Zitatbeleg, z. B. „§ 4 Abs. 1 KSG … (Link)“.
 - Quellenliste: Autoritative Links aus canonical_sources.
+ - Evidenz‑Bilanz: Zeige pro Finding kurz, ob Pinpoints/Canonicals/Zitatfenster vorliegen (DEA/CRR/LMR/TAS knappe Werte/Anzahl).
 
