@@ -72,6 +72,29 @@ ENABLE_RERANKER = int(os.getenv("ENABLE_RERANKER", "1"))
 RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-large")
 RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "50"))
 
+# Optional advanced retrieval arms (hybrid enhancements)
+ENABLE_SPLADE = int(os.getenv("ENABLE_SPLADE", "1"))  # lexical expansion (SPLADE-like)
+SPLADE_EXPANSION_STRENGTH = float(os.getenv("SPLADE_EXPANSION_STRENGTH", "0.3"))
+ENABLE_COLBERT = int(os.getenv("ENABLE_COLBERT", "1"))  # late-interaction rerank (ColBERT-like)
+COLBERT_TOPN = int(os.getenv("COLBERT_TOPN", "100"))
+
+# Optional layout-aware PDF anchoring (layoutlm-like)
+ENABLE_LAYOUTLM = int(os.getenv("ENABLE_LAYOUTLM", "0"))
+LAYOUTLM_SENTENCE_WINDOW = int(os.getenv("LAYOUTLM_SENTENCE_WINDOW", "1"))  # before/after window for evidence
+
+# ------------------------------
+# Intent-aware Query Planner
+# ------------------------------
+ENABLE_QUERY_PLANNER = int(os.getenv("ENABLE_QUERY_PLANNER", "1"))
+QUERY_LOW_SCORE_TAU = float(os.getenv("QUERY_LOW_SCORE_TAU", "0.25"))  # reformulate if top normalized < tau
+ENABLE_RECITAL_ANNEX_HOPS = int(os.getenv("ENABLE_RECITAL_ANNEX_HOPS", "1"))
+ENABLE_EUROVOC_EXPANSION = int(os.getenv("ENABLE_EUROVOC_EXPANSION", "1"))
+EUROVOC_MAX_TERMS = int(os.getenv("EUROVOC_MAX_TERMS", "6"))
+ENABLE_ONTOLOGY_HEURISTICS = int(os.getenv("ENABLE_ONTOLOGY_HEURISTICS", "1"))  # LKIF/LegalRuleML-like rules
+ENABLE_DOCTRINE_SEEDS = int(os.getenv("ENABLE_DOCTRINE_SEEDS", "1"))
+ENABLE_INTENT_MONITORING = int(os.getenv("ENABLE_INTENT_MONITORING", "1"))
+INTENT_REFORMULATION_MAX = int(os.getenv("INTENT_REFORMULATION_MAX", "2"))
+
 # HyDE (Hypothetical Document Embeddings) — ENHANCED for maximum RFI
 # - ENABLE_HYDE: master toggle (FORCED ON for RFI)
 # - HYDE_MODEL: compact model to synthesize a short hypothetical passage (kept out of evidence/report)
@@ -100,7 +123,7 @@ RETRIEVAL_PROFILES = {
         "reranker_topn": 20,              # Increased from 12 for better reranking
         "enable_dense_cosine_rescore": True,  # Enabled for better scoring
         "rerank_passes": 2,               # Increased from 1 for better quality
-        "max_retries": 2,                 # Increased from 1 for robustness
+        "max_retries": 3,                 # Increased for robustness
         "enable_deep_web": True,          # Enabled for TAS support
         "pdf_top_k": 10,                  # Increased from 6 for better PAC
     },
@@ -111,7 +134,7 @@ RETRIEVAL_PROFILES = {
         "reranker_topn": 80,             # Increased from 60 for maximum reranking
         "enable_dense_cosine_rescore": True,
         "rerank_passes": 3,              # Increased from 1 for maximum quality
-        "max_retries": 3,                # Increased from 2 for maximum robustness
+        "max_retries": 4,                # Increased for maximum robustness
         "enable_deep_web": True,
         "pdf_top_k": 20,                 # Increased from 14 for maximum PAC
     },

@@ -21,11 +21,47 @@ from typing import Union, Dict, Any, List
 import numpy as np
 import requests
 import re
+import math
+def calibrate_scores_per_query(results: List[Dict]) -> List[Dict]:
+    """Min-max normalize per-query 'score' → 'normalized_score' and update weighted_score if present.
+    Leaves inputs untouched on errors.
+    """
+    try:
+        vals = [float(r.get("score", 0.0) or 0.0) for r in results if isinstance(r, dict)]
+        if not vals:
+            return results
+        lo, hi = min(vals), max(vals)
+        rng = (hi - lo) or 1.0
+        out = []
+        for r in results:
+            if not isinstance(r, dict):
+                out.append(r); continue
+            sc = float(r.get("score", 0.0) or 0.0)
+            ns = (sc - lo) / rng
+            r = dict(r)
+            r["normalized_score"] = ns
+            if "weighted_score" in r and isinstance(r["weighted_score"], (int, float)):
+                # keep weighted_score but ensure monotone alignment
+                r["weighted_score"] = max(float(r.get("weighted_score", 0.0) or 0.0), ns)
+            out.append(r)
+        return out
+    except Exception:
+        return results
+
+
+def ensure_law_hint(query: str) -> str:
+    """Ensure queries contain a law hint if they look like bare anchors.
+    Thin wrapper around _ensure_law_qualified, exposed for reuse.
+    """
+    try:
+        return _ensure_law_qualified(query)
+    except Exception:
+        return query
 
 # Create OpenAI client
 client_openai = openai.OpenAI(api_key=OPENAI_API_KEY)
 
-client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
+client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=25.0)
 
 # EU Law collection name
 EU_LAW_COLLECTION = "eu_law"
@@ -34,6 +70,9 @@ enc = tiktoken.get_encoding("cl100k_base")
 
 # Optional Cross-Encoder / BGE reranker (lazy import)
 _reranker = None
+
+# Optional ColBERT-like late interaction (placeholder hook)
+_colbert = None
 
 # Performance tracking for adaptive retrieval
 _retrieval_performance = {
@@ -57,6 +96,33 @@ def _looks_like_bare_anchor(text: str) -> bool:
         return has_anchor and not has_hint
     except Exception:
         return False
+
+def _pdf_law_hint_from_env() -> str:
+    """Best-effort law hint (e.g., KSG) inferred from CURRENT_PDF_PATH.
+
+    Prefer simple filename heuristics to avoid slow I/O. This is only used to
+    qualify otherwise bare anchors and to bias filtering against cross-law drift.
+    """
+    try:
+        pdf_path = os.getenv("CURRENT_PDF_PATH", "") or ""
+        if not pdf_path:
+            return ""
+        base_lower = os.path.basename(pdf_path).lower()
+        # Known common German law abbreviations we might encounter in filenames
+        known = [
+            ("ksg", "KSG"), ("behg", "BEHG"), ("bsig", "BSIG"), ("bgb", "BGB"),
+            ("gg", "GG"), ("gwb", "GWB"), ("vgv", "VgV"), ("tehg", "TEHG"),
+        ]
+        for key, abbr in known:
+            if key in base_lower:
+                return abbr
+        # Fallback: take first 2-6 letter uppercase sequence from basename
+        m = re.search(r"([A-ZÄÖÜ]{2,6})", os.path.basename(pdf_path))
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return ""
 
 def _should_use_hyde(query: str) -> bool:
     # Global force switch
@@ -128,10 +194,16 @@ def _generate_hyde_passage(query: str, law_hint: str = "") -> str:
         text = (resp.choices[0].message.content or "").strip()
         # Trim overly long text and sanitize
         text = re.sub(r"\s+", " ", text)[:HYDE_MAX_TOKENS]
+        if not text:
+            # Deterministic fallback template to avoid empty HyDE payloads
+            anchor = "§ 1" if not law_hint else f"§ 1 {law_hint}"
+            text = f"{anchor}: Allgemeine Bestimmungen zur näheren Ausgestaltung der Anforderungen."
         return text
     except Exception as e:
         logger.log_error("RETRIEVAL", e, {"action": "hyde_generation_failed", "model": HYDE_MODEL})
-        return ""
+        # Deterministic fallback
+        anchor = "§ 1" if not law_hint else f"§ 1 {law_hint}"
+        return f"{anchor}: Allgemeine Bestimmungen zur näheren Ausgestaltung der Anforderungen."
 
 def _blend_dense_vectors(base_vec: List[float], hyde_vec: List[float], alpha: float = None) -> List[float]:
     """Convex blend of base and HyDE vectors with normalization."""
@@ -292,6 +364,12 @@ def _select_retrieval_strategy(query_type: str, collections: List[str],
 def _infer_law_hint_from_context(query: str, retrieved_context: Optional[List[Dict]] = None) -> str:
     """Infer a law hint (e.g., KSG, VermAnlG, AEUV) from context or the query itself."""
     import re as _re
+    # 0) Prefer explicit hint derived from the input PDF to avoid cross-law drift
+    pdf_hint = _pdf_law_hint_from_env()
+    if pdf_hint:
+        # If query is a bare anchor or lacks any explicit hint, lock to PDF hint
+        if _looks_like_bare_anchor(query) or not _re.search(r"\b([A-ZÄÖÜ]{2,6})\b", query):
+            return pdf_hint
     # 1) Try to read explicit abbreviations from context payload
     if retrieved_context:
         for r in retrieved_context[:5]:
@@ -306,6 +384,9 @@ def _infer_law_hint_from_context(query: str, retrieved_context: Optional[List[Di
     m = _re.search(r"\b([A-ZÄÖÜ]{2,6})\b", query)
     if m:
         return m.group(1)
+    # 3) Last resort: use PDF hint even if not bare anchor
+    if pdf_hint:
+        return pdf_hint
     return ""
 
 
@@ -375,12 +456,14 @@ def _expand_query_intelligently(query: str, query_type: str,
         # Best-effort: try to access a global-like "CURRENT_SHARED_CONTEXT" if logger exposes one
         shared_ctx = getattr(logger, "CURRENT_SHARED_CONTEXT", {}) or {}
         draft_anchors = shared_ctx.get("draft_anchors", []) if isinstance(shared_ctx, dict) else []
+        # Only use seeds when a reliable law hint is available (prefer PDF hint)
+        pdf_hint = _pdf_law_hint_from_env()
         for a in (draft_anchors or [])[:3]:
             if isinstance(a, str) and len(a) <= 32:
-                # qualify anchors with inferred law hint when available
-                lh = _infer_law_hint_from_context(query, retrieved_context)
-                seed = f"{a} {lh}".strip() if lh else a
-                expanded_queries.insert(0, seed)
+                lh = pdf_hint or _infer_law_hint_from_context(query, retrieved_context)
+                if lh:
+                    seed = f"{a} {lh}".strip()
+                    expanded_queries.insert(0, seed)
     except Exception:
         pass
 
@@ -399,6 +482,7 @@ def _get_reranker():
     if _reranker is not None:
         return _reranker
     if not ENABLE_RERANKER:
+        logger.log_agent_progress("RETRIEVAL", "Reranker disabled by config; falling back to score-sorted results")
         return None
     try:
         # Prefer FlagEmbedding BGE reranker
@@ -422,6 +506,7 @@ def _get_reranker():
             return _reranker
         except Exception as e2:
             logger.log_error("RETRIEVAL", e2, {"action": "load_reranker_failed", "model": RERANKER_MODEL})
+            logger.log_agent_progress("RETRIEVAL", "No reranker available; using original scores only (HMQ may degrade)")
             _reranker = None
             return None
 
@@ -477,6 +562,30 @@ def _apply_reranker(query: str, results: List[Dict], top_k: int = 20) -> List[Di
         logger.error(f"Reranking failed: {str(e)}, returning original results")
         return results[:top_k]
 
+
+def _apply_colbert_late_interaction(query: str, results: List[Dict], top_k: int) -> List[Dict]:
+    """Optional ColBERT-like late interaction reranking.
+    Placeholder: uses content/query embeddings cosine as proxy to simulate late interaction.
+    """
+    try:
+        from mas_legislative.config import ENABLE_COLBERT, COLBERT_TOPN
+        if int(ENABLE_COLBERT) != 1:
+            return results[:top_k]
+        topn = max(top_k, int(COLBERT_TOPN))
+        from mas_legislative.tools.retrieval import embed_text as _emb
+        qv = np.array(_emb(query), dtype=np.float32)
+        def _cos(a, b):
+            na = float(np.linalg.norm(a) + 1e-8); nb = float(np.linalg.norm(b) + 1e-8)
+            return float(np.dot(a, b) / (na * nb))
+        scored = []
+        for r in results[:topn]:
+            cv = np.array(_emb(r.get("content", "")[:800] or ""), dtype=np.float32)
+            scored.append((r, _cos(qv, cv)))
+        scored.sort(key=lambda x: x[1], reverse=True)
+        return [r for r, _ in scored[:top_k]]
+    except Exception:
+        return results[:top_k]
+
 def _current_agent_tag() -> str:
     try:
         import os
@@ -515,7 +624,9 @@ def _ensure_law_qualified(query: str) -> str:
         q = query or ""
         # looks like a bare anchor and lacks any qualifier token
         if _re.match(r"^\s*(?:Art\.|§)\s*\d+", q, flags=_re.IGNORECASE) and not _re.search(r"(\b[A-ZÄÖÜ]{2,6}\b|AEUV|TFEU|CELEX:|ECLI:|VO\s*\(EU\)|RL\s*\(EU\))", q, flags=_re.IGNORECASE):
-            # remain generic: do not inject specific law names; callers may add hints when available
+            pdf_hint = _pdf_law_hint_from_env()
+            if pdf_hint:
+                return f"{q.strip()} {pdf_hint}"
             return q
         return q
     except Exception:
@@ -694,7 +805,7 @@ def _enrich_bundes_metadata(collection_name: str, payload: Dict[str, Any]) -> Di
     })
     return enriched
 
-def dual_collection_search(query: str, collections: List[str] = None, top_k: int = TOP_K, collection_weights: Dict[str, float] = None) -> List[Dict]:
+def dual_collection_search(query: str, collections: List[str] = None, top_k: int = TOP_K, collection_weights: Dict[str, float] = None, *, payload_filter: Any = None) -> List[Dict]:
     """
     Advanced dual collection search with intelligent result fusion
     
@@ -741,7 +852,7 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
             logger.log_agent_progress("RETRIEVAL", f"Searching collection: {collection}")
             
             # Get results from this collection
-            collection_results = _search_single_collection(clean_q, collection, top_k)
+            collection_results = _search_single_collection(clean_q, collection, top_k, payload_filter=payload_filter)
             
             # Add collection metadata and apply weighting
             weight = collection_weights.get(collection, 1.0)
@@ -801,8 +912,18 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
         try:
             import re as _re
             def _has_law_hint(q: str) -> str:
+                # Prefer PDF-derived hint; otherwise ignore noisy tokens
+                pdf_hint = _pdf_law_hint_from_env()
+                if pdf_hint:
+                    return pdf_hint
                 m = _re.search(r"\b([A-ZÄÖÜ]{2,6})\b", q)
-                return m.group(1) if m else ""
+                if m:
+                    token = m.group(1)
+                    # Ignore generic tokens that are not law abbreviations for DE laws
+                    if token in {"EU", "VO", "RL", "AEUV", "TFEU"}:
+                        return ""
+                    return token
+                return ""
             def _has_celex(q: str) -> str:
                 m = _re.search(r"CELEX:([0-9A-Z]+)", q, flags=_re.IGNORECASE)
                 return m.group(1) if m else ""
@@ -814,8 +935,11 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
                 meta = r.get('metadata', {}) or {}
                 parent = r.get('parent_law', {}) or {}
                 ok = True
-                if NEGATIVE_BOILERPLATE and _re.search(r"Ein Service|Bundesministerium der Justiz|Gesetze im Internet", txt):
-                    ok = False
+                if NEGATIVE_BOILERPLATE:
+                    # Only drop boilerplate if chunk is a header-like segment
+                    is_header = (meta.get("chunk_type") == "header") or bool(_re.search(r"^\s*(?:Titel|Inhalt|Stand)\b", txt[:60]))
+                    if is_header and _re.search(r"Ein Service|Bundesministerium der Justiz|Gesetze im Internet", txt):
+                        ok = False
                 if law_hint and r.get('collection_type') == 'bundesgesetze':
                     if (parent.get('law_abbreviation') or meta.get('law_abbreviation') or '').upper() != law_hint.upper():
                         ok = False
@@ -839,7 +963,7 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
         except Exception as _e:
             pass
 
-    # Sort by weighted score, then optional cross-encoder reranking
+    # Sort by weighted score
     all_results.sort(key=lambda x: x['weighted_score'], reverse=True)
     try:
         rerank_passes = int(prof.get("rerank_passes", 1))
@@ -847,6 +971,13 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
         rerank_passes = 1
     for _ in range(max(1, rerank_passes)):
         all_results = _apply_reranker(clean_q, all_results)
+    # Optional ColBERT-like late interaction rerank
+    try:
+        from mas_legislative.config import ENABLE_COLBERT
+        if int(ENABLE_COLBERT) == 1:
+            all_results = _apply_colbert_late_interaction(clean_q, all_results, top_k=max(20, top_k))
+    except Exception:
+        pass
     final_results = all_results[:top_k]
 
     # Log comprehensive results
@@ -885,6 +1016,11 @@ def to_retrieval_items(results: List[Dict]) -> List[RetrievalItem]:
     items: List[RetrievalItem] = []
     from datetime import datetime as _dt
     iso_now = _dt.now().isoformat()
+    # Calibrate per-query scores before converting
+    try:
+        results = calibrate_scores_per_query(results)
+    except Exception:
+        pass
     for i, r in enumerate(results):
         doc_id = str(r.get("id", ""))
         collection = r.get("collection_type") or r.get("source_collection") or "bundesgesetze"
@@ -936,11 +1072,17 @@ def to_retrieval_items(results: List[Dict]) -> List[RetrievalItem]:
             parent_law=r.get("parent_law", {}),
             evidence_spans=[],
             retrieved_at=iso_now,
+            # Enhanced fields for RFI telemetry
+            normalized_score=float(r.get("normalized_score", r.get("weighted_score", r.get("score", 0.0))) or 0.0),
+            weighted_score=float(r.get("weighted_score", r.get("score", 0.0)) or 0.0),
+            hyde_used=bool(r.get("hyde_used", False)),
+            hyde_text_len=int(r.get("hyde_text_len", 0) or 0),
+            hyde_alpha=float(r.get("hyde_alpha", HYDE_BLEND_ALPHA) or HYDE_BLEND_ALPHA),
         )
         items.append(item)
     return items
 
-def _search_single_collection(query: str, collection_name: str, top_k: int) -> List[Dict]:
+def _search_single_collection(query: str, collection_name: str, top_k: int, payload_filter: Any = None) -> List[Dict]:
     """Search a single collection with proper hybrid search (fixed scoring issues)"""
     # Clarify: we generate an embedding for the query (not the whole collection)
     logger.log_agent_progress("RETRIEVAL", f"Generating query embedding for {collection_name}")
@@ -1094,6 +1236,7 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
                     query=FusionQuery(fusion=Fusion.RRF),
                     limit=top_k,
                     with_payload=True,
+                    query_filter=payload_filter,
                 )
                 hits = result.points
                 fusion_method = "hybrid_rrf_native"
@@ -1127,6 +1270,7 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
                         query_vector=dense_vec,
                         limit=top_k * 2,
                         with_payload=True,
+                        query_filter=payload_filter,
                     )
                     
                     # IMPORTANT: use NamedSparseVector for sparse search to satisfy pydantic schema
@@ -1135,6 +1279,7 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
                         query_vector=rest.NamedSparseVector(name="lexical", vector=rest.SparseVector(indices=sparse_indices, values=sparse_values)),
                         limit=top_k * 2,
                         with_payload=True,
+                        query_filter=payload_filter,
                     )
                     
                     # Combine results with weighted scoring
@@ -1184,22 +1329,56 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
                         "fusion_method": "weighted_average_fallback",
                         "fallback": "dense_only"
                     })
-                    # Final fallback to dense-only
-                    hits = client.search(
-                        collection_name=collection_name,
-                        query_vector=dense_vec,
-                        limit=top_k,
-                        with_payload=True,
-                    )
+                    # Final fallback to dense-only (with a minimal retry guard)
+                    def _qdrant_search_safe(*, vec_key: str, vec_val, limit: int) -> list:
+                        attempts = 0
+                        last_exc = None
+                        while attempts < 2:
+                            try:
+                                return client.search(
+                                    collection_name=collection_name,
+                                    **{vec_key: vec_val},
+                                    limit=limit,
+                                    with_payload=True,
+                                    query_filter=payload_filter,
+                                )
+                            except Exception as _err:
+                                last_exc = _err
+                                attempts += 1
+                                try:
+                                    import time as _t
+                                    _t.sleep(0.4 * attempts)
+                                except Exception:
+                                    pass
+                        raise last_exc
+
+                    hits = _qdrant_search_safe(vec_key="query_vector", vec_val=dense_vec, limit=top_k)
                     fusion_method = "dense_only_final_fallback"
         else:
-            # Fallback to dense-only if no sparse vector
-            hits = client.search(
-                collection_name=collection_name,
-                query_vector=dense_vec,
-                limit=top_k,
-                with_payload=True,
-            )
+            # Fallback to dense-only if no sparse vector (with minimal retry guard)
+            def _qdrant_search_safe(*, vec_key: str, vec_val, limit: int) -> list:
+                attempts = 0
+                last_exc = None
+                while attempts < 2:
+                    try:
+                        return client.search(
+                            collection_name=collection_name,
+                            **{vec_key: vec_val},
+                            limit=limit,
+                            with_payload=True,
+                            query_filter=payload_filter,
+                        )
+                    except Exception as _err:
+                        last_exc = _err
+                        attempts += 1
+                        try:
+                            import time as _t
+                            _t.sleep(0.4 * attempts)
+                        except Exception:
+                            pass
+                raise last_exc
+
+            hits = _qdrant_search_safe(vec_key="query_vector", vec_val=dense_vec, limit=top_k)
             fusion_method = "dense_only_fallback"
             
             logger.log_agent_reasoning("RETRIEVAL", 
@@ -1239,14 +1418,31 @@ def _search_single_collection(query: str, collection_name: str, top_k: int) -> L
             "fallback_action": "dense_only_search"
         })
         
-        # Fallback to dense-only search
+        # Fallback to dense-only search (with minimal retry guard)
         search_type = "dense_fallback"
-        hits = client.search(
-            collection_name=collection_name,
-            query_vector=dense_vec,
-            limit=top_k,
-            with_payload=True,
-        )
+        def _qdrant_search_safe(*, vec_key: str, vec_val, limit: int) -> list:
+            attempts = 0
+            last_exc = None
+            while attempts < 2:
+                try:
+                    return client.search(
+                        collection_name=collection_name,
+                        **{vec_key: vec_val},
+                        limit=limit,
+                        with_payload=True,
+                        query_filter=payload_filter,
+                    )
+                except Exception as _err:
+                    last_exc = _err
+                    attempts += 1
+                    try:
+                        import time as _t
+                        _t.sleep(0.4 * attempts)
+                    except Exception:
+                        pass
+            raise last_exc
+
+        hits = _qdrant_search_safe(vec_key="query_vector", vec_val=dense_vec, limit=top_k)
         
         # DEBUG: Log fallback scores
         fallback_scores = [h.score for h in hits]
@@ -1399,7 +1595,7 @@ def hybrid_search(query:str, top_k:int=TOP_K) -> List[Dict]:
     return dual_collection_search(clean_q, [QDRANT_COLLECTION], top_k)
 
 def smart_collection_search(query: str, collections: List[str], top_k: int = TOP_K, 
-                           confidence_threshold: float = 0.7) -> Dict[str, Any]:
+                           confidence_threshold: float = 0.7, *, payload_filter: Any = None) -> Dict[str, Any]:
     """
     Intelligent collection search with confidence assessment
     
@@ -1442,7 +1638,7 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
     except Exception:
         pass
     # Search all collections
-    all_results = dual_collection_search(clean_q, collections, top_k, collection_weights=weights)
+    all_results = dual_collection_search(clean_q, collections, top_k, collection_weights=weights, payload_filter=payload_filter)
     
     # Assess confidence based on score distribution and collection diversity
     confidence_metrics = _assess_search_confidence(all_results, collections)
@@ -1703,6 +1899,7 @@ def robust_smart_collection_search(
     confidence_threshold: float = 0.7,
     max_retries: int = 2,
     enable_deep_web: bool = True,
+    payload_filter: Any = None,
 ) -> Dict[str, Any]:
     """
     Retry-aware retrieval with query variants, adaptive weights/top_k, and optional deep web fallback.
@@ -1730,7 +1927,7 @@ def robust_smart_collection_search(
     best: Dict[str, Any] = {"results": [], "confidence_metrics": {"overall_confidence": 0.0}}
 
     # Initial attempt using existing smart search
-    initial = smart_collection_search(query, collections, top_k, confidence_threshold)
+    initial = smart_collection_search(query, collections, top_k, confidence_threshold, payload_filter=payload_filter)
     attempts.append({"query": query, "confidence": initial["confidence_metrics"].get("overall_confidence", 0.0), "results": len(initial.get("results", []))})
     best = initial
     if initial["confidence_metrics"].get("overall_confidence", 0.0) >= confidence_threshold:
@@ -1769,7 +1966,7 @@ def robust_smart_collection_search(
 
             # Prefetch more than we need, then rerank
             prefetch_k = max(1, int(cur_top_k * hybrid_prefetch_multiplier))
-            raw = dual_collection_search(q, collections, prefetch_k, collection_weights=weights)
+            raw = dual_collection_search(q, collections, prefetch_k, collection_weights=weights, payload_filter=payload_filter)
             if not raw:
                 raise RuntimeError("empty_results")
 

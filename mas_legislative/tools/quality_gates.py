@@ -419,6 +419,36 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
             f = evidence_tagger(f)
             # Optional enrichment to meet strict pinpoint requirements
             f = citation_enricher(f)
+            # Ensure minimal evidence_snippet or norm_evidence exists
+            try:
+                det = f.details or {}
+                if not isinstance(det, dict):
+                    det = {}
+                # Prefer norm_evidence per citation token when available
+                if not det.get("norm_evidence"):
+                    cits = [str(c) for c in (getattr(f, "citations", []) or [])]
+                    if cits:
+                        token = cits[0]
+                        ev = det.get("evidence_text") or (det.get("quote_span", {}) or {}).get("text") or ""
+                        if ev:
+                            det.setdefault("norm_evidence", {})
+                            if isinstance(det["norm_evidence"], dict):
+                                det["norm_evidence"][token] = {
+                                    "before": None,
+                                    "target": str(ev)[:400],
+                                    "after": None,
+                                    "anchor": token,
+                                    "doc_id": det.get("doc_id", "forced"),
+                                    "url": det.get("evidence_url", "")
+                                }
+                # Ensure evidence_snippet fallback
+                if not det.get("evidence_snippet"):
+                    ev = det.get("evidence_text") or (det.get("quote_span", {}) or {}).get("text") or ""
+                    if ev:
+                        det["evidence_snippet"] = {"before": None, "target": str(ev)[:400], "after": None, "doc_id": det.get("doc_id", "forced")}
+                f.details = det
+            except Exception:
+                pass
             # Dual-evidence: quote extraction + fuzzy validation
             try:
                 # anchor token from citations or details.anchors

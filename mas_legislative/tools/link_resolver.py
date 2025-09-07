@@ -81,6 +81,15 @@ def _ksg_paragraph_link(par_num: str) -> Tuple[str, str]:
     return primary, secondary
 
 
+def _head_ok(url: str, timeout: float = 3.0) -> bool:
+    try:
+        import requests
+        r = requests.head(url, timeout=timeout, allow_redirects=True)
+        return 200 <= r.status_code < 400
+    except Exception:
+        return False
+
+
 def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
     """
     Resolve authoritative links for each citation token.
@@ -118,6 +127,9 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
             else:
                 primary = f"https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=ecli:{t}"
                 secondary = "https://eur-lex.europa.eu/"
+            # HEAD check for stability; if fails, swap
+            if not _head_ok(primary) and _head_ok(secondary):
+                primary, secondary = secondary, primary
             results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
             continue
 
@@ -284,6 +296,13 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
                 primary = "https://www.gesetze-im-internet.de/"
                 secondary = "https://www.gesetze-im-internet.de/"
             verified = "approx"
+
+        # HEAD verification: if primary fails and secondary passes, swap
+        try:
+            if primary and not _head_ok(primary) and secondary and _head_ok(secondary):
+                primary, secondary = secondary, primary
+        except Exception:
+            pass
 
         results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": verified})
 

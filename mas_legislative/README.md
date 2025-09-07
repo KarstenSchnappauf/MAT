@@ -217,6 +217,35 @@ Guarantees and contracts:
 
 Sequence: Collision → Judge → Router → Support agents → Validation → Explainer.
 
+### Unklare Rechtsbegriffe (Vagheitsmanagement)
+
+Alle relevanten Agenten erkennen und behandeln ab sofort unklare Rechtsbegriffe („Vagheit“) konsistent und quellenbasiert:
+
+- Erkennen (agent‑weit): typische Marker wie „angemessen“, „erforderlich“, „geeignet“, „hinreichend“, „zeitnah“, „wesentlich“, „in der Regel“, „unzumutbar“.
+- False‑Vagueness‑Prüfung: dokument‑interne Konkretisierung via Legaldefinition/Glossar/Erwägungsgründe; alternativ gefestigte Rechtsprechung (ECLI/Rn.). Wird eine tragfähige Konkretisierung gefunden, wird sie als Evidenz verknüpft und der Begriff als geklärt markiert (`resolved=true`).
+- Offene Vagheit: 
+  - Generiere 2–4 präzise Clarification Questions (Attribute: Schwelle, Frist, Adressat, Verfahren, Zuständigkeit),
+  - Kategorisiere ("vagueness", "incompleteness", "referential"),
+  - Schlage Abhilfe vor: `amend` (konkretisieren), `narrow-interpret` (an Norm/CELEX/ECLI anlehnen) oder ausnahmsweise `disapply` (zwingender EU‑Vorrang).
+- Output‑Schema (vereinheitlicht): `details.vagueness = {terms:[…], category, cq:[…], resolved:bool, evidence_tokens:[…]}`.
+
+Agent‑spezifische Anwendung:
+- CollisionDetector: bewertet Vagheit auf Kollisionsrelevanz (horizontal/vertikal); erzeugt CQs und Abhilfevorschläge mit Pinpoints.
+- Constitution/EU Verifier: Bestimmtheitsgebot/Vorbehalt des Gesetzes sowie EU‑Umsetzungspräzision; CELEX‑gestützte Narrow‑Interpretation.
+- DelegationChecker: Art. 80 GG – Inhalt/Zweck/Ausmaß; false vagueness via BVerfG/BVerwG; Remedy inkl. Zitiergebot.
+- StructureAgent: Begriffe/Glossar/Anlagen; Definitionslücken + CQs; Empfehlung zur Aufnahme in Begriffsbestimmungen.
+- CompetenceAgent: unklare Kompetenzklauseln (Art. 70–74 GG/Art. 23 GG) erkennen; Abgrenzungs‑CQs; Remedies.
+- FundamentalRightsAgent: Bestimmtheitsgebot und Art. 19 Abs. 1 S. 2 GG; Leitentscheidungen als Konkretisierung.
+- Explainer/Report: eigener Block „Unklare Rechtsbegriffe & Klärungsbedarf“ (erkannte Begriffe, interne Auflösung mit Links, offene CQs, vorgeschlagene Abhilfen).
+- Judge/Rubric: erzwingt Vagheits‑Check, CQs und Remedy‑Vorschlag; belohnt korrekt erkannte false vagueness mit belastbarer Evidenz.
+
+Wissenschaftliche Begründung (APA):
+- Bundesministerium der Justiz. (2022). Handbuch der Rechtsförmlichkeit (3. Aufl.). https://www.bmj.de/SharedDocs/Publikationen/DE/Handbuch_der_Rechtsfoermlichkeit.html
+- Hart, H. L. A. (2012). The Concept of Law (3rd ed.). Oxford University Press.
+- Lebanoff, L., & Liu, F. (2018). Automatic detection of vague words and sentences in privacy policies. In Proceedings of EMNLP (pp. 2780–2790). https://aclanthology.org/D18-1387.pdf
+- Lian, X., Huang, D., Li, X., Zhao, Z., Fan, Z., & Li, M. (2023). Really Vague? Automatically identify the potential false vagueness within the context of documents. Mathematics, 11(10), 2334. https://doi.org/10.3390/math11102334
+- Singhal, A., Jain, C., Anish, P. R., Chakraborty, A., & Ghaisas, S. (2024). Generating clarification questions for disambiguating contracts. In Proceedings of LREC‑COLING 2024 (pp. 7627–7637). https://aclanthology.org/2024.lrec-main.672.pdf
+
 ---
 
 ### Evidence & Citation Policy (quotes, canonicals, pinpoints)
@@ -1272,6 +1301,74 @@ Explainer generates the report; web context is added on demand (`should_use_web_
 
 
 
+
+## 🔍 Audit Framework (Comprehensive, LangChain‑integrated)
+
+### Zielsetzung
+- **Transparenz & Nachvollziehbarkeit**: Lückenloser Audit‑Trail für jede Agentenentscheidung und jeden rechtlichen Befund.
+- **Provenienz**: Zuordnung jeder inhaltlichen Aussage zu verantwortlichem Agent und Quelle (Norm/Urteil, Canonicals, PDF‑Anchor).
+- **Reproduzierbarkeit**: Versionskontrolle der Prompts pro Agent und Lauf.
+- **Compliance**: Artefakt „Compliance Report“ mit Kennzahlen zu Zitier‑ und Evidenzstandards.
+
+### Implementierte Bausteine
+- **LangChain Callback‑Logging**: `LangChainAuditCallbackHandler` zeichnet `llm_start/llm_end`, `chain_start/chain_end`, `tool_start/tool_end`, `*_error` auf und schreibt Events als JSONL über `utils.runlog.append_audit_event` in dieselbe Audit‑Datei.
+  - Aktivierung automatisch über `workflow.invoke(..., config={"callbacks": [handler]})` in `main.py`.
+- **RunRecord + Provenienz**: Für jeden Agentenschritt wird ein `RunRecord` geschrieben (Query‑Vorschau, Retrieval‑Items, Finding, Meta). Zusätzlich werden Provenienz‑Einträge gesetzt:
+  - `RunRecord.record_provenance("finding", AGENT_NAME)` → verantwortlicher Agent
+  - Ergänzende Event‑Zeilen: `{ "type": "claim_provenance", "agent": ..., "field_path": ... }`
+- **Prompt‑Versionierung**: Pro Agentenschritt werden Prompt‑Metadaten erfasst und auditiert:
+  - `utils.prompt_loader.get_prompt_info(agent)` → `prompt_hash`, `prompt_files`, Parameter
+  - Speicherung im `RunRecord.quality_tags` sowie als Event via `AuditManager.record_prompt_version()`
+- **Compliance‑Reporting**: Nach Workflow‑Ende wird ein JSON‑Artefakt erzeugt (`AuditManager.generate_compliance_report(...)`):
+  - Kennzahlen: `pinpoint_rate`, `dual_evidence_rate`, `canonical_binding_rate`, plus Gesamtzahl Zitate
+  - Pfad wird als Audit‑Event (`{"type": "artifact", "kind": "compliance_report", "path": ...}`) geloggt
+
+### Dateipfade & Konfiguration
+- **Audit‑JSONL**: `reports/audit_YYYYMMDD.jsonl` (pro Tag), via `utils.runlog.get_default_audit_path()`
+- **Schalter**: `--audit {none,light,full}` oder `MAS_AUDIT_LOG_LEVEL` (default: `light`)
+- **LangSmith/Tracing**: Optional; wird bei Inreachbarkeit automatisch deaktiviert
+
+### Beispiel: CLI‑Aufruf (vollständiges Auditing)
+```bash
+python -m mas_legislative.main \
+  "/path/to/gesetz.pdf" \
+  --prompt "Analysiere Kollisionen und Lücken" \
+  -o "/Users/karsten/MAT/reports/analysis.md" \
+  --audit full --agents all --mode detailed --pdf
+```
+
+### JSONL‑Formate (kompakt)
+- **RunRecord (Auszug):**
+```json
+{
+  "query": "...",
+  "retrieval": [ {"doc_id": "...", "collection": "eu_law", "evidence_spans": [...] } ],
+  "finding": {"issue": "...", "citations": ["CELEX:... Art. 23 Abs. 1"], "canonical_sources": [...]},
+  "meta": {"index_version": "...", "as_of_date": "...", "agents_enabled": ["..."]},
+  "quality_tags": ["prompt_hash:abcdef123456"],
+  "provenance": [ {"field_path": "finding", "agent": "ADVANCEDCOLLISIONDETECTOR"} ]
+}
+```
+- **Callback‑Event:**
+```json
+{ "type": "llm_start", "name": "gpt-5", "prompts": ["..."], "timestamp": "..." }
+```
+- **Prompt‑Version‑Event:**
+```json
+{ "type": "prompt_version", "agent": "CONSTITUTION_EU_VERIFIER", "prompt_hash": "abcdef123456", "prompt_files": "..." }
+```
+- **Compliance‑Artefakt:**
+```json
+{ "type": "artifact", "kind": "compliance_report", "path": "/Users/karsten/MAT/reports/compliance_2025....json" }
+```
+
+### Warum das Audit‑Framework? (wissenschaftliche Einordnung)
+- **Halluzinationsreduktion & Prüfbarkeit**: Chain‑of‑Verification senkt Halluzinationen und erhöht Erklärbarkeit; unser Callback‑/Provenienz‑Audit macht Prüfketten nachvollziehbar (Dhuliawala et al., 2023).
+- **Rechts‑Retrieval‑Qualität**: LRAGE betont evidenzbasierte Bewertung und Metriken für juristische RAG‑Systeme; unser Compliance‑Report spiegelt diese Prinzipien in operativen Kennzahlen (Park et al., 2025).
+
+Referenzen (APA):
+- Dhuliawala, S., Komeili, M., Xu, J., Raileanu, R., Li, X., Celikyilmaz, A., & Weston, J. (2023). Chain‑of‑Verification Reduces Hallucination in Large Language Models. arXiv:2309.11495. `https://arxiv.org/abs/2309.11495`
+- Park, M., Oh, H., Choi, E., & Hwang, W. (2025). LRAGE: Legal Retrieval Augmented Generation Evaluation Tool. arXiv:2504.01840. `https://arxiv.org/abs/2504.01840`
 
 ## 🧠 **Confidence Assessment & Quality Assurance**
 
@@ -3070,6 +3167,48 @@ Literatur (APA):
 - Thakur, N., Reimers, N., Daxenberger, J., & Gurevych, I. (2021). BEIR: A heterogeneous benchmark for zero‑shot evaluation. arXiv:2104.08663. https://arxiv.org/abs/2104.08663
 - Rashkin, H., et al. (2023). Measuring Attributable to Identified Sources. Computational Linguistics. https://doi.org/10.1162/coli_a_00467
 - Park, M., Oh, H., Choi, E., & Hwang, W. (2025). LRAGE: Legal Retrieval Augmented Generation Evaluation Tool. arXiv:2504.01840. https://arxiv.org/abs/2504.01840
+
+## Intent‑aware Query‑Planung und juristisches Wissen (neu)
+
+Wir ergänzen einen leichten, regelbasierten Query‑Planner vor der Retriieval‑Stufe, um die Agenten gezielt zu besseren Queries zu führen:
+
+- Intent‑Routing: anchor (Pinpoint), doctrine (Prinzipien), scope (Adressaten/zeitlich), citation‑repair, vertical/horizontal conflict. Pro Intent werden feste Query‑Schablonen mit Law‑Hint/ECLI/CELEX und As‑Of‑Datum genutzt (vgl. Self‑Ask/Decompose‑then‑Retrieve und ReAct‑Stile).
+- EuroVoc‑Expansion: Tokens werden auf EuroVoc‑Deskriptoren gemappt; Synonyme/engere/weitere Begriffe (DE/EN) werden hinzugefügt; CELEX/ECLI dienen als harte Filter.
+- Recital/Annex‑Hops: Bei EU‑Normen werden automatisch Queries zu „Erwägungsgründen“ und „Anlagen“ erzeugt (Art.→Erwägungsgrund→Annex), um Lücken/Kollisionen zu finden.
+- Ontologie‑Heuristiken: LKIF‑Core/LegalRuleML‑Muster (Norm→Definition→Ausnahme; „i.V.m.“; lex specialis/posterior) als regelhafte Query‑Features.
+- Kontrollierte Vokabulare: EuroVoc, CELEX/ECLI‑Pattern, amtliche Abkürzungen (KSG, BGB, GG) werden normalisiert; daraus werden Qdrant‑Payload‑Filter (parent_law.law_abbreviation, celex) abgeleitet.
+- Doctrinen‑Seeds: Kuratierte Seeds (Anwendungsvorrang, praktische Konkordanz, Art. 80 GG) speisen doctrinal‑Queries zur Prüfung vertikaler/horizontaler Konflikte.
+
+Aktivierung/Flags:
+- ENABLE_QUERY_PLANNER=1, ENABLE_EUROVOC_EXPANSION=1, ENABLE_RECITAL_ANNEX_HOPS=1, ENABLE_ONTOLOGY_HEURISTICS=1, INTENT_REFORMULATION_MAX=2.
+
+APA‑Zitationen:
+- Huang, Y., et al. (2022). LayoutLMv3: Pre‑training for Document AI with Unified Text and Image Masking. arXiv:2204.08387.
+- Gao, L., Ma, X., Lin, J., & Callan, J. (2022). HyDE. arXiv:2212.10496.
+- Asai, A., et al. (2023). Self‑RAG: Learning to Retrieve, Generate, and Critique. arXiv:2310.11511.
+- Chalkidis, I., et al. (2021). LexGLUE: A Benchmark Dataset for Legal Language Understanding in English. arXiv:2110.00976.
+- Chalkidis, I., et al. (2019). Legal‑BERT: The Muppets straight out of Law School. arXiv:2010.02559.
+- Santhanam, S., et al. (2021). ColBERTv2: Effective and Efficient Retrieval via Lightweight Late Interaction. arXiv:2112.01488.
+- FlagEmbedding Team. (2023). BGE Reranker. GitHub/Model Card.
+- Publications Office of the EU. EuroVoc Thesaurus. https://eurovoc.europa.eu/
+- EU Publications Office. ECLI/ELI/CELEX specifications. https://op.europa.eu/
+
+
+Zusätzliche Maßnahmen (RFI‑Komponenten) und Quellen:
+- PAC: Layout‑aware Anchoring (LayoutLMv3‑Hook) + deterministische Evidence‑Fenster (vor/target/nach) mit Fuzzy‑Validierung (Levenshtein). Optional GROBID‑Parsing für Zitations/Section. (Huang et al., 2022; GROBID)
+- HMQ: SPLADE‑ähnliche lexikale Expansion + Cross‑Encoder/BGE‑Reranker (TopN↑) + optional ColBERT‑ähnliche späte Interaktion; Query‑lokale Score‑Normierung vor Logging. (Nogueira & Cho, 2019; Thakur et al., 2021; Khattab & Zaharia, 2020)
+- LMR: Law‑Hint‑Enrichment (Bare‑Anchors → „§ 2 KAGB“), ECLI/CELEX‑Normalisierung per Regex/Lookups. (ECLI‑Spec; EUR‑Lex CELEX)
+- CRR: Canonical‑Resolver mit HEAD‑Check (200) und Publisher‑Mapping; Spiegel/Kommentare werden herabgestuft, nicht geblockt. (EUR‑Lex/ECLI)
+- DEA: Self‑RAG/CoVe‑Schleife erzwingt Pinpoint + Zitatfenster + URL; Übernahme nur bei Evidenz‑Zuwachs. (Asai et al., 2023)
+- TAS: Whitelist‑Domains erweitert/gewichtet; Query‑Dekomposition (Norm+Kontext) und strikte Domain‑Deduplizierung.
+- HY: Gezieltes HyDE‑Triggering bei Anker‑Queries; Blend‑Alpha (0.5–0.7) validiert; Yield nur bei ΔRecall‑Gewinn. (Gao et al., 2022)
+- Monitoring/Eval: Neben RFI werden Top‑k Normalized‑Scores, Pinpoint‑Rate, Canonical‑Coverage, Evidence‑Presence getrackt; RAGAS (Faithfulness/Coverage) parallel geführt. (Es et al., 2024)
+
+Ergänzende Literatur (APA):
+- Huang, Y., et al. (2022). LayoutLMv3: Pre‑training for Document AI with Unified Text and Image Masking. arXiv:2204.08387. https://arxiv.org/abs/2204.08387
+- Lopez, P., & Romary, L. (2009–2024). GROBID. https://grobid.readthedocs.io
+- Santhanam, S., et al. (2021–2022). SPLADE v2 / SPLADE++. arXiv:2109.10086; arXiv:2205.04733
+- Khattab, O., & Zaharia, M. (2020/2021). ColBERT / ColBERTv2. arXiv:2004.12832
 
 ---
 

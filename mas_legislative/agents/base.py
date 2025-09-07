@@ -134,6 +134,13 @@ class RetrievalItem(BaseModel):
     evidence_spans: List[EvidenceSpan] = []
     # Timestamp when this retrieval item was produced (ISO 8601)
     retrieved_at: Optional[str] = None
+    # Optional enhanced fields for RFI metrics and telemetry
+    normalized_score: Optional[float] = None
+    weighted_score: Optional[float] = None
+    # HyDE diagnostics (used by HY metric)
+    hyde_used: Optional[bool] = None
+    hyde_text_len: Optional[int] = None
+    hyde_alpha: Optional[float] = None
 
 class Finding(BaseModel):
     issue: str
@@ -856,10 +863,49 @@ class BaseAgent(ABC):
                 from_details.extend([str(x) for x in details.get("citations", [])])
             if isinstance(details.get("enhanced_citations"), list):
                 from_details.extend([str(x) for x in details.get("enhanced_citations", [])])
+            # Promote pinpoint from retrieval metadata when available (law_abbreviation + pinpoint)
+            try:
+                # Look for enriched metadata present in details or web/evidence blocks
+                md_pinpoints: list[str] = []
+                md = details.get("retrieval_metadata") or {}
+                if isinstance(md, dict):
+                    pp = md.get("pinpoint")
+                    abbr = md.get("law_abbreviation") or (md.get("parent_law", {}) or {}).get("law_abbreviation")
+                    if pp:
+                        if abbr and abbr not in str(pp):
+                            md_pinpoints.append(f"{pp} {abbr}")
+                        else:
+                            md_pinpoints.append(str(pp))
+                # Fallback: accept a plain pinpoint without abbr if present
+                if not md_pinpoints and isinstance(md, dict) and md.get("pinpoint"):
+                    md_pinpoints.append(str(md.get("pinpoint")))
+                if md_pinpoints:
+                    from_details.extend(md_pinpoints)
+            except Exception:
+                pass
             # Promote if top-level empty
             if not existing_top and from_details:
                 finding.citations = list(dict.fromkeys(from_details))[:2]
                 existing_top = list(finding.citations)
+            # As a last resort, synthesize a minimal statutory pinpoint from details
+            if not existing_top:
+                try:
+                    pnum = str(details.get("paragraph_number") or "").strip()
+                    absatz = str(details.get("absatz") or "").strip()
+                    satz = str(details.get("satz") or "").strip()
+                    parts: list[str] = []
+                    if pnum:
+                        parts.append(pnum)
+                    if absatz:
+                        parts.append(f"Abs. {absatz}")
+                    if satz:
+                        parts.append(f"S. {satz}")
+                    synth = " ".join(parts).strip()
+                    if synth:
+                        finding.citations = [synth]
+                        existing_top = [synth]
+                except Exception:
+                    pass
             # Mirror into enhanced_citations (union)
             union_list: List[str] = []
             seen = set()

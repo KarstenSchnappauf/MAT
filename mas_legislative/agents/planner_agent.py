@@ -179,24 +179,26 @@ class AdvancedPlannerAgent(BaseAgent):
                 complexity = self._assess_complexity(task, "", custom_prompt)
 
             # Respect scope strictly: user prompt can explicitly forbid EU scope regardless of preview
-            if custom_prompt:
-                txt_prompt = (custom_prompt or "").lower()
-                # Hard deny markers: force national-only even if preview mentions EU
-                deny_eu_markers = [
-                    "nur bundesgesetz", "nur bundesgesetze", "nur deutsches recht", "ohne eu",
-                    "kein eu", "keine eu-normen", "nur nationale normen", "nur deutsches bundesgesetz"
-                ]
-                if any(m in txt_prompt for m in deny_eu_markers):
-                    collections = [c for c in (collections or []) if c != "eu_law"] or ["bundesgesetze"]
-                else:
-                    # Include EU only if explicit markers in prompt OR preview
-                    txt = f"{custom_prompt} {document_preview or ''}".lower()
-                    eu_markers = ["richtlinie (eu)", "verordnung (eu)", "eur-lex", "celex", "aeuv", "tfeu", "eugh", "union law", "directive ", "regulation (eu)"]
-                    if any(m in txt for m in eu_markers):
-                        if "eu_law" not in collections:
-                            collections.append("eu_law")
-                    else:
-                        collections = [c for c in collections if c != "eu_law"] or ["bundesgesetze"]
+            # Enhanced detection: consider task + custom_prompt + document_preview for inclusion
+            txt_prompt = (custom_prompt or "").lower()
+            # Hard deny markers: force national-only even if preview mentions EU
+            deny_eu_markers = [
+                "nur bundesgesetz", "nur bundesgesetze", "nur deutsches recht", "ohne eu",
+                "kein eu", "keine eu-normen", "nur nationale normen", "nur deutsches bundesgesetz"
+            ]
+            combined_text = f"{task} {document_preview or ''} {custom_prompt or ''}".lower()
+            eu_markers = [
+                "eur-lex", "celex", "aeuv", "tfeu", "eugh", "ecli", "union law", "eu-recht", "eu recht",
+                "richtlinie", "verordnung", "directive", "regulation", "eu-norm", "eu norm", "grch", "grundrechtecharta"
+            ]
+            if any(m in txt_prompt for m in deny_eu_markers):
+                collections = [c for c in (collections or []) if c != "eu_law"] or ["bundesgesetze"]
+            else:
+                # If EU is indicated anywhere in task/prompt/preview, ensure eu_law is included,
+                # but do NOT remove eu_law unless explicitly denied.
+                if any(m in combined_text for m in eu_markers):
+                    if "eu_law" not in collections:
+                        collections.append("eu_law")
             if not collections:
                 collections = ["bundesgesetze"]
             # Determine research mode based on complexity
@@ -259,6 +261,20 @@ class AdvancedPlannerAgent(BaseAgent):
                     "expected_complexity": planning_result.get("expected_complexity", complexity),
                     "collection_weights": _pin_weights(planning_result.get("collections", collections))
                 }
+                # Ensure EU verifier is present when EU context is detected
+                eu_context_text = f"{task} {document_preview or ''} {custom_prompt or ''}".lower()
+                eu_triggers = [
+                    "eur-lex", "celex", "aeuv", "tfeu", "eugh", "ecli", "union law", "eu-recht", "eu recht",
+                    "richtlinie", "verordnung", "directive", "regulation", "eu-norm", "eu norm", "grch", "grundrechtecharta"
+                ]
+                eu_context = ("eu_law" in result["collections"]) or any(t in eu_context_text for t in eu_triggers)
+                if eu_context and "ConstitutionEUVerifier" not in result["agent_sequence"]:
+                    seq = result["agent_sequence"]
+                    try:
+                        i = seq.index("AdvancedCollisionDetector")
+                        result["agent_sequence"] = seq[:i+1] + ["ConstitutionEUVerifier"] + seq[i+1:]
+                    except ValueError:
+                        result["agent_sequence"].insert(0, "ConstitutionEUVerifier")
                 # Heuristics: include FundamentalRightsAgent whenever "grundrecht", "freiheit", "informationelle Selbstbestimmung", "zitiergebot" present
                 full_text = f"{task} {document_preview or ''} {custom_prompt or ''}".lower()
                 gr_triggers = ["grundrecht", "freiheit", "informationelle selbstbestimmung", "art. 1", "art. 2", "art. 5", "art. 10", "art. 12", "art. 13", "art. 14", "zitiergebot", "verhältnismäßig", "parlamentsvorbehalt", "wesentlichkeit"]

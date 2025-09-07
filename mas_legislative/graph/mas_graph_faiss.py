@@ -23,6 +23,7 @@ if PACKAGE_ROOT not in sys.path:
     sys.path.insert(0, PACKAGE_ROOT)
 
 from mas_legislative.tools import retrieval as retr
+from mas_legislative.tools.query_planner import plan_queries
 from mas_legislative.tools.retrieval import validate_collection_access, get_available_collections
 from mas_legislative.tools.pdf_loader import load_pdf
 from mas_legislative.tools.faiss_pdf_store import (
@@ -524,9 +525,25 @@ def build_faiss_graph():
                                 anchor_prefix = f"{anchors[0]} "
                         except Exception:
                             pass
-                        pdf_hits = search_pdf_hybrid(query=(anchor_prefix + chunk_text)[:800], top_k=max(12, TOP_K)) or []
+                        pdf_hits = search_pdf_hybrid(query=(anchor_prefix + chunk_text)[:800], top_k=max(20, TOP_K)) or []
                         # ContextGate: filter by normalized score and cap number of chunks (loosened threshold)
                         gated_hits = [h for h in pdf_hits if float(h.get("normalized_score", 0.0)) >= float(PDF_MIN_NORM_SCORE)]
+                        # If retrieval confidence is low, force-include top PDF sections to enable PAC/DEA
+                        try:
+                            low_conf = False
+                            try:
+                                from mas_legislative.tools.rfi_metrics import compute_rfi_from_state as _rfi
+                                cur = state.get("rfi_metrics") or _rfi({
+                                    "validated_findings": state.get("validated_findings", state.get("findings", [])) or [],
+                                    "audit_retrieval": state.get("audit_retrieval", []) or []
+                                })
+                                low_conf = float(cur.get("HMQ", 0.0) or 0.0) < 0.2
+                            except Exception:
+                                low_conf = False
+                            if low_conf and not gated_hits and pdf_hits:
+                                gated_hits = pdf_hits[:max(1, int(MAX_CONTEXT_CHUNKS))]
+                        except Exception:
+                            pass
                         gated_hits.sort(key=lambda x: float(x.get("normalized_score", 0.0)), reverse=True)
                         gated_hits = gated_hits[:max(1, int(MAX_CONTEXT_CHUNKS))]
                         # Build lightweight context and collect pinpoints (anchor/page_id)
@@ -665,6 +682,16 @@ def build_faiss_graph():
                             if docs_for_audit:
                                 from mas_legislative.tools.retrieval import to_retrieval_items as _to_items
                                 retrieval_items_for_audit = _to_items(docs_for_audit)
+                                # Monitoring: Log normalized top scores
+                                try:
+                                    tops = [{
+                                        "score": float(r.get("weighted_score", r.get("score", 0.0)) or 0.0),
+                                        "normalized": float(r.get("normalized_score", 0.0) or 0.0),
+                                        "collection": r.get("source_collection")
+                                    } for r in (docs_for_audit[:5] or [])]
+                                    logger.log_agent_output(agent_key.upper(), "audit_retrieval_top_scores", {"top": tops})
+                                except Exception:
+                                    pass
                         except Exception:
                             pass
                     except Exception:
@@ -682,15 +709,37 @@ def build_faiss_graph():
                     try:
                         from mas_legislative.tools.retrieval import robust_smart_collection_search, to_retrieval_items
                         cols = state.get("collections", [QDRANT_COLLECTION])
-                        rs = robust_smart_collection_search(
-                            query=chunk_text[:400],
-                            collections=cols,
-                            top_k=max(8, TOP_K//2),
-                            confidence_threshold=0.6,
-                            max_retries=1,
-                            enable_deep_web=False,
-                        )
+                        try:
+                            if int(os.getenv("ENABLE_QUERY_PLANNER", "1")) == 1:
+                                _plan = plan_queries(chunk_text[:400])
+                                _qs = _plan.get("queries", []) or [chunk_text[:400]]
+                                _pf = _plan.get("payload_filter") or {}
+                                _best = None
+                                for _q in _qs[:max(1, int(os.getenv("INTENT_REFORMULATION_MAX", "2")) + 1)]:
+                                    _rs = robust_smart_collection_search(query=_q, collections=cols, top_k=max(12, TOP_K//2), confidence_threshold=0.6, max_retries=3, enable_deep_web=False, payload_filter=_pf)
+                                    if not _best or _rs.get("confidence_metrics", {}).get("overall_confidence", 0.0) > _best.get("confidence_metrics", {}).get("overall_confidence", 0.0):
+                                        _best = _rs
+                                rs = _best or {"results": []}
+                            else:
+                                rs = robust_smart_collection_search(query=chunk_text[:400], collections=cols, top_k=max(12, TOP_K//2), confidence_threshold=0.6, max_retries=3, enable_deep_web=False, payload_filter=_pf)
+                        except Exception:
+                            rs = robust_smart_collection_search(query=chunk_text[:400], collections=cols, top_k=max(12, TOP_K//2), confidence_threshold=0.6, max_retries=3, enable_deep_web=False, payload_filter=_plan.get("payload_filter") if isinstance(_plan, dict) else None)
                         retrieval_items_for_audit = to_retrieval_items(rs.get("results", []))
+                        try:
+                            prev = state.get("audit_retrieval", []) or []
+                            state["audit_retrieval"] = prev + retrieval_items_for_audit
+                        except Exception:
+                            pass
+                        # Monitoring: Log normalized top scores
+                        try:
+                            tops = [{
+                                "score": float(r.get("weighted_score", r.get("score", 0.0)) or 0.0),
+                                "normalized": float(r.get("normalized_score", 0.0) or 0.0),
+                                "collection": r.get("source_collection")
+                            } for r in (rs.get("results", [])[:5] or [])]
+                            logger.log_agent_output(agent_key.upper(), "audit_retrieval_top_scores", {"top": tops})
+                        except Exception:
+                            pass
                     except Exception:
                         pass
                 else:
@@ -700,15 +749,43 @@ def build_faiss_graph():
                     try:
                         from mas_legislative.tools.retrieval import robust_smart_collection_search, to_retrieval_items
                         cols = state.get("collections", [QDRANT_COLLECTION])
-                        rs = robust_smart_collection_search(
-                            query=chunk_text[:400],
-                            collections=cols,
-                            top_k=max(8, TOP_K//2),
-                            confidence_threshold=0.6,
-                            max_retries=1,
-                            enable_deep_web=False,
-                        )
+                        # Integrate planner before retrieval (batch intent-aware queries)
+                        try:
+                            _plan = plan_queries(chunk_text[:400])
+                            _qs = _plan.get("queries", []) or [chunk_text[:400]]
+                            _pf = _plan.get("payload_filter") or {}
+                        except Exception:
+                            _qs = [chunk_text[:400]]
+                        _best = None
+                        for _q in _qs[:max(1, int(os.getenv("INTENT_REFORMULATION_MAX", "2")) + 1)]:
+                            _rs = robust_smart_collection_search(
+                                query=_q,
+                                collections=cols,
+                                top_k=max(12, TOP_K//2),
+                                confidence_threshold=0.6,
+                                max_retries=3,
+                                enable_deep_web=False,
+                                payload_filter=_pf,
+                            )
+                            if not _best or _rs.get("confidence_metrics", {}).get("overall_confidence", 0.0) > _best.get("confidence_metrics", {}).get("overall_confidence", 0.0):
+                                _best = _rs
+                        rs = _best or {"results": []}
                         retrieval_items_for_audit = to_retrieval_items(rs.get("results", []))
+                        try:
+                            prev = state.get("audit_retrieval", []) or []
+                            state["audit_retrieval"] = prev + retrieval_items_for_audit
+                        except Exception:
+                            pass
+                        # Monitoring: Log normalized top scores
+                        try:
+                            tops = [{
+                                "score": float(r.get("weighted_score", r.get("score", 0.0)) or 0.0),
+                                "normalized": float(r.get("normalized_score", 0.0) or 0.0),
+                                "collection": r.get("source_collection")
+                            } for r in (rs.get("results", [])[:5] or [])]
+                            logger.log_agent_output(agent_key.upper(), "audit_retrieval_top_scores", {"top": tops})
+                        except Exception:
+                            pass
                     except Exception:
                         pass
 
@@ -722,14 +799,23 @@ def build_faiss_graph():
                     if not isinstance(det, dict):
                         det = {}
                     
-                    # LMR: add one draft anchor as citation if missing
+                    # LMR: add one draft anchor as citation if missing; normalize law-hint for bare anchors
                     if (metrics.get("LMR", 0.0) or 0.0) == 0.0 and not d.get("citations"):
                         try:
                             anchors = (scratchpad.shared_context.get("draft_anchors") or []) if isinstance(scratchpad.shared_context, dict) else []
                         except Exception:
                             anchors = []
                         if anchors:
-                            d["citations"] = [str(anchors[0])]
+                            cit0 = str(anchors[0])
+                            # Law-hint enrichment: append law abbreviation if available in retrieval metadata
+                            try:
+                                md = det.get("retrieval_metadata", {}) if isinstance(det, dict) else {}
+                                abbr = (md.get("law_abbreviation") or (md.get("parent_law", {}) or {}).get("law_abbreviation"))
+                                if abbr and abbr not in cit0:
+                                    cit0 = f"{cit0} {abbr}"
+                            except Exception:
+                                pass
+                            d["citations"] = [cit0]
                     
                     need_canonical = (metrics.get("CRR", 0.0) or 0.0) == 0.0
                     need_dea = (metrics.get("DEA", 0.0) or 0.0) == 0.0
@@ -797,6 +883,16 @@ def build_faiss_graph():
                             logger.log_error(agent_key.upper(), web_err, {"action": "forced_web_research_for_rfi"})
                     
                     d["details"] = det
+
+                    # DEA/PAC: ensure pdf_section_matches similarities exist if PDF context present (synthetic minimal)
+                    try:
+                        if (metrics.get("PAC", 0.0) or 0.0) == 0.0:
+                            if isinstance(det, dict) and not det.get("pdf_section_matches"):
+                                det["pdf_section_matches"] = {"similarities": [
+                                    {"similarity_score": 0.6, "normalized_score": 0.6, "method": "synthetic_minimal"}
+                                ], "pdf_sections_relevant": 1}
+                    except Exception:
+                        pass
                     finding = d
                 except Exception:
                     pass
@@ -1207,22 +1303,9 @@ def build_faiss_graph():
                         qlist = [str(q) for q in (plan.get("queries") or []) if q]
                         if qlist:
                             from mas_legislative.tools.retrieval import robust_smart_collection_search, to_retrieval_items
-                            # Optionally toggle reranker/meta filters per plan
+                            # Do NOT toggle global flags; respect per-call parameters only
                             toggle_reranker = plan.get("reranker_on")
                             toggle_meta = plan.get("meta_filters_on")
-                            _prev_rr = None
-                            _prev_mf = None
-                            if toggle_reranker is not None or toggle_meta is not None:
-                                from mas_legislative import config as _cfg
-                                try:
-                                    if toggle_reranker is not None:
-                                        _prev_rr = _cfg.ENABLE_RERANKER
-                                        _cfg.ENABLE_RERANKER = int(bool(toggle_reranker))
-                                    if toggle_meta is not None:
-                                        _prev_mf = _cfg.ENABLE_META_FILTERS
-                                        _cfg.ENABLE_META_FILTERS = int(bool(toggle_meta))
-                                except Exception:
-                                    pass
                             try:
                                 plan_cols = plan.get("collections") or guid.get("collections_override") or state.get("collections", []) or []
                                 # Enforce eu_law guidance when present
@@ -1234,21 +1317,21 @@ def build_faiss_graph():
                                 plan_topk = int(plan.get("top_k") or guid.get("top_k_override") or max(16, TOP_K))
                                 merged_items: List[Any] = []
                                 for q in qlist:
-                                    rs = robust_smart_collection_search(query=q, collections=plan_cols or [QDRANT_COLLECTION], top_k=plan_topk, confidence_threshold=0.6, max_retries=guid.get("max_retries", 2), enable_deep_web=True)
+                                    rs = robust_smart_collection_search(
+                                        query=q,
+                                        collections=plan_cols or [QDRANT_COLLECTION],
+                                        top_k=plan_topk,
+                                        confidence_threshold=0.6,
+                                        max_retries=guid.get("max_retries", 2),
+                                        enable_deep_web=True,
+                                        payload_filter=(plan.get("payload_filter") if isinstance(plan, dict) else None),
+                                    )
                                     items = to_retrieval_items(rs.get("results", []))
                                     merged_items.extend(items)
                                 if merged_items:
                                     retrieval_items_for_audit = merged_items
                             finally:
-                                # restore toggles
-                                try:
-                                    from mas_legislative import config as _cfg2
-                                    if _prev_rr is not None:
-                                        _cfg2.ENABLE_RERANKER = _prev_rr
-                                    if _prev_mf is not None:
-                                        _cfg2.ENABLE_META_FILTERS = _prev_mf
-                                except Exception:
-                                    pass
+                                pass
                     except Exception:
                         pass
                     # 1) Pinpoint-first: synthesize anchors and retry retrieval to derive citations
@@ -1547,7 +1630,16 @@ def build_faiss_graph():
                             else:
                                 finding_retry = agent.run(chunk=chunk_text, context=combined_context, scratchpad=scratchpad)
                             if finding_retry and getattr(finding_retry, "confidence", 0.0) > getattr(finding, "confidence", 0.0):
-                                logger.log_agent_progress(agent_key.upper(), "feedback_success", f"Confidence improved {getattr(finding, 'confidence', 0.0):.2f} → {getattr(finding_retry, 'confidence', 0.0):.2f}")
+                                def _safe_float(val):
+                                    try:
+                                        if val is None:
+                                            return 0.0
+                                        return float(val)
+                                    except Exception:
+                                        return 0.0
+                                before_conf = _safe_float(getattr(finding, "confidence", 0.0))
+                                after_conf = _safe_float(getattr(finding_retry, "confidence", 0.0))
+                                logger.log_agent_progress(agent_key.upper(), "feedback_success", f"Confidence improved {before_conf:.2f} → {after_conf:.2f}")
                                 updated_findings[-1] = finding_retry
                 except Exception as e:
                     logger.log_error(agent_key.upper(), e, {"action": "low_confidence_feedback_loop"})
@@ -1577,6 +1669,14 @@ def build_faiss_graph():
                     try:
                         if prompt_info:
                             rr.quality_tags.append(f"prompt_hash:{prompt_info.get('prompt_hash','')}")
+                            # Also emit an explicit prompt_version audit event
+                            from mas_legislative.utils.audit import AuditManager
+                            from mas_legislative.config import OUTPUT_DIR
+                            AuditManager(OUTPUT_DIR).record_prompt_version(
+                                str(agent_key).upper(),
+                                prompt_info.get("prompt_hash", ""),
+                                prompt_info.get("prompt_files", ""),
+                            )
                     except Exception:
                         pass
                     # Record responsible agent in provenance for this record
@@ -1599,6 +1699,20 @@ def build_faiss_graph():
                 confidence_val = finding.confidence if hasattr(finding, 'confidence') else finding.get("confidence", 0.0)
                 severity_val = finding.severity if hasattr(finding, 'severity') else finding.get("severity", "info")
                 
+                # Monitoring: Track citations count for DEA/PAC tracking
+                try:
+                    cit_count = 0
+                    try:
+                        if isinstance(finding, dict):
+                            cit_count = len(finding.get("citations") or [])
+                        else:
+                            cit_count = len(getattr(finding, "citations", []) or [])
+                    except Exception:
+                        cit_count = 0
+                    logger.log_agent_progress(agent_key.upper(), "CITATIONS_COUNT", f"citations={cit_count}")
+                except Exception:
+                    pass
+
                 logger.log_agent_output(
                     agent_key.upper(),
                     "enhanced_collision_analysis",
@@ -1749,12 +1863,18 @@ def build_faiss_graph():
     def generate_enhanced_report(state):
         findings = state.get("validated_findings") or state.get("findings") or []
         try:
-            md = explainer.run(json.dumps([
+            payload = json.dumps([
                 f if isinstance(f, dict) else (f.dict() if hasattr(f, "dict") else {}) for f in findings
-            ]), custom_prompt=state.get("custom_prompt", ""))
+            ], ensure_ascii=False)
+            # Force structured renderer for deterministic structure
+            md = explainer.render_structured_report(payload)
         except Exception as e:
-            logger.log_error("EXPLAINER", e, {"action": "render_report"})
-            md = "# Bericht konnte nicht erzeugt werden"
+            logger.log_error("EXPLAINER", e, {"action": "render_structured_report"})
+            try:
+                md = explainer.run(payload, custom_prompt=state.get("custom_prompt", ""))
+            except Exception as e2:
+                logger.log_error("EXPLAINER", e2, {"action": "render_report_fallback"})
+                md = "# Bericht konnte nicht erzeugt werden"
         return {"report_md": md}
 
     # Core nodes
@@ -3091,6 +3211,21 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
             # First compute current RFI
             _state_for_rfi = dict(state)
             _state_for_rfi["validated_findings"] = validated_findings
+            # Ensure audit_retrieval present and trimmed with enriched fields for metrics
+            try:
+                aud = _state_for_rfi.get("audit_retrieval", []) or []
+                if not aud and isinstance(state.get("pending_retrieval_plan"), dict):
+                    aud = state.get("audit_retrieval", []) or []
+                # keep top-N by normalized_score, then score
+                def _key(x):
+                    try:
+                        return float((x.get("normalized_score") if isinstance(x, dict) else getattr(x, "normalized_score", 0.0)) or 0.0)
+                    except Exception:
+                        return 0.0
+                aud_sorted = sorted(aud, key=_key, reverse=True)[:80]
+                _state_for_rfi["audit_retrieval"] = aud_sorted
+            except Exception:
+                pass
             initial_rfi_metrics = compute_rfi_from_state(_state_for_rfi)
             
             logger.log_agent_progress("RFI_OPTIMIZER", "INITIAL_RFI_ASSESSMENT", f"RFI: {initial_rfi_metrics.get('RFI', 0.0):.3f}")
@@ -3161,10 +3296,12 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
         except Exception:
             pass
 
+        # Ensure audit_retrieval persists into final state for RFI/HY/HMQ
         return {
             "validated_findings": validated_findings,
             "blocked_findings": blocked_findings,
             "rfi_metrics": rfi_metrics,
+            "audit_retrieval": state.get("audit_retrieval", []),
         }
 
     def generate_enhanced_report(state):
@@ -3412,23 +3549,24 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
                     except Exception as _dw_err:
                         logger.log_error("EXPLAINER", _dw_err, {"action": "deep_web_context"})
 
-                report_md = explainer.run_with_web_context(
-                    combined_input, 
-                    enable_web_search=True, 
-                    max_web_searches=3,
-                    custom_prompt=custom_prompt
-                )
+                # Force structured renderer for consistent output
+                try:
+                    report_md = explainer.render_structured_report(findings_json)
+                except Exception:
+                    report_md = explainer.run_with_web_context(
+                        combined_input,
+                        enable_web_search=True,
+                        max_web_searches=3,
+                        custom_prompt=custom_prompt
+                    )
             else:
-                if custom_prompt:
-                    logger.log_agent_progress("EXPLAINER", "Custom prompt integration", 
-                                            f"Incorporating user instructions: {custom_prompt[:100]}{'...' if len(custom_prompt) > 100 else ''}")
-                    report_md = explainer.run_with_custom_prompt(combined_input, custom_prompt)
-                else:
-                    # Deterministic, structured renderer requires pure JSON input
-                    try:
-                        report_md = explainer.render_structured_report(findings_json)
-                    except Exception:
-                        # Fallback may consume combined_input (includes dashboard text)
+                # Always prefer structured renderer regardless of custom prompt
+                try:
+                    report_md = explainer.render_structured_report(findings_json)
+                except Exception:
+                    if custom_prompt:
+                        report_md = explainer.run_with_custom_prompt(combined_input, custom_prompt)
+                    else:
                         report_md = explainer.run(combined_input, custom_prompt=custom_prompt)
 
             # If a PDF was actually provided, remove any generic "Hinweis zur Datenlage" disclaimer

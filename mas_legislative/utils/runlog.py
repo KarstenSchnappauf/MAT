@@ -16,9 +16,10 @@ def _env(key: str, default: str = "") -> str:
 
 
 def get_audit_log_level() -> AuditLogLevel:
-    lvl = _env("MAS_AUDIT_LOG_LEVEL", "light").strip().lower()
+    # Default to full to ensure RFI telemetry persists; allow env override
+    lvl = _env("MAS_AUDIT_LOG_LEVEL", "full").strip().lower()
     if lvl not in {"none", "light", "full"}:
-        lvl = "light"
+        lvl = "full"
     return AuditLogLevel(lvl)
 
 
@@ -58,4 +59,23 @@ def append_record(record: RunRecord, *, filepath: Optional[str] = None) -> str:
         f.write("\n")
     return fp
 
+
+
+def append_audit_event(event: dict, *, filepath: Optional[str] = None) -> str:
+    """Append a generic audit event as JSONL to the audit file.
+
+    This complements RunRecord lines with callback and provenance events.
+    """
+    fp = filepath or get_default_audit_path()
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    try:
+        import json
+        line = json.dumps(event, ensure_ascii=False)
+    except Exception:
+        # Best-effort fallback
+        line = str(event)
+    with open(fp, "a", encoding="utf-8") as f:
+        f.write(line)
+        f.write("\n")
+    return fp
 

@@ -1,0 +1,14 @@
+{
+  "timestamp": "2025-09-07T00:06:40",
+  "total_findings": 255,
+  "citation_count": 302,
+  "pinpoint_citations": 254,
+  "pinpoint_rate": 0.8410596026490066,
+  "dual_evidence_rate": 0.0,
+  "canonical_binding_rate": 0.21568627450980393,
+  "notes": [
+    "Pinpoint citations should cover each legal reference (BGH-standard)",
+    "Findings should include dual evidence (source passage + PDF anchor)",
+    "Canonical URIs should be recorded for statutes and case law"
+  ]
+}

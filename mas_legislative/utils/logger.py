@@ -172,18 +172,12 @@ class AgentLogger:
         indent_str = "  " * indent
         for line in message.split('\n'):
             print(f"{indent_str}{line}")
-        # Mirror console output into audit JSONL as lightweight log lines
+        # Mirror console output as lightweight audit event (not a RunRecord/Finding)
         try:
-            fp = get_default_audit_path()
-            rr = RunRecord.empty_record(query="CLI_LOG", meta=MetaInfo(
-                jurisdiction_set=["DE:bund", "EU:union"],
-                index_version="logs",
-                as_of_date=datetime.now().date().isoformat(),
-                backbone_model="logger",
-                agents_enabled=["LOGGER"],
-            ))
-            rr.finding = Finding(issue=message[:4000], confidence=0.0)
-            append_record(rr, filepath=fp)
+            append_audit_event({
+                "type": "cli_log",
+                "message": message[:1000],
+            })
         except Exception:
             pass
     
@@ -287,6 +281,18 @@ class AgentLogger:
             formatted_output = self._format_data(output_data)
             self._print_with_indent(formatted_output, 2)
         
+        # Standardized audit event passthrough
+        try:
+            from mas_legislative.utils.runlog import append_audit_event
+            append_audit_event({
+                "type": "agent_output",
+                "agent": agent_name,
+                "action": action,
+                "preview": str(output_data)[:400],
+            })
+        except Exception:
+            pass
+
         print()  # Add spacing after agent completion
     
     def log_retrieval_results(self, query: str, results: List[Dict], search_type: str = "hybrid"):
@@ -307,6 +313,17 @@ class AgentLogger:
                 
                 self._print_with_indent(f"{Colors.CYAN}#{i+1}{Colors.RESET} (Score: {Colors.YELLOW}{score}{Colors.RESET})", 2)
                 self._print_with_indent(f"{Colors.WHITE}{content}{Colors.RESET}", 3)
+        # Standardized audit event for RFI telemetry
+        try:
+            from mas_legislative.utils.runlog import append_audit_event
+            append_audit_event({
+                "type": "retrieval_log",
+                "query": query[:200],
+                "search_type": search_type,
+                "top_norms": [float(r.get("normalized_score", 0.0) or 0.0) for r in results[:5] if isinstance(r, dict)],
+            })
+        except Exception:
+            pass
         print()
     
     def log_step_progress(self, current_step: int, total_steps: int, step_description: str):

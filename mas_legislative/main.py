@@ -38,6 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from graph.mas_graph_faiss import build_faiss_graph
 from config import OUTPUT_REPORT, OUTPUT_DIR
 from utils.logger import logger
+from mas_legislative.utils.audit import LangChainAuditCallbackHandler, AuditManager
 from mas_legislative.tools import md_to_pdf as mdpdf
 from datetime import datetime
 
@@ -105,6 +106,10 @@ def main():
         # Ensure strict evidence gate is active before workflow when running evaluation
         if args.eval:
             os.environ["EVAL_STRICT"] = "1"
+        # Initialize audit callbacks and manager
+        callback_handler = LangChainAuditCallbackHandler()
+        audit_manager = AuditManager(OUTPUT_DIR)
+
         workflow = build_faiss_graph()
         # Sanity: ensure workflow is a compiled graph with invoke
         if not hasattr(workflow, "invoke"):
@@ -148,7 +153,13 @@ def main():
             )
 
         # Normal graph execution
-        final_state = workflow.invoke(initial_state, config={"recursion_limit": 35})
+        # Pass callback handler to LangChain runtime if supported by the compiled graph
+        # Many LangGraph executors forward callbacks through LCEL runnables.
+        try:
+            final_state = workflow.invoke(initial_state, config={"recursion_limit": 35, "callbacks": [callback_handler]})
+        except TypeError:
+            # Fallback if 'callbacks' not supported in this build
+            final_state = workflow.invoke(initial_state, config={"recursion_limit": 35})
 
         # Ensure output directory exists
         out_dir = os.path.dirname(args.output) or OUTPUT_DIR
@@ -199,6 +210,24 @@ def main():
             logger.log_agent_output("CROSS_AGENT_LEARNER", "patterns", patterns)
         except Exception as cal_err:
             logger.log_error("CROSS_AGENT_LEARNER", cal_err, {"action": "post_workflow_learning"})
+
+        # Generate compliance report artifact
+        try:
+            validated = final_state.get("validated_findings") or final_state.get("findings", []) or []
+            # Normalize to dicts for the AuditManager
+            norm_findings = []
+            for f in validated:
+                if isinstance(f, dict):
+                    norm_findings.append(f)
+                else:
+                    try:
+                        norm_findings.append(f.dict())  # type: ignore[attr-defined]
+                    except Exception:
+                        pass
+            comp_path = audit_manager.generate_compliance_report(norm_findings)
+            logger.log_agent_progress("SYSTEM", "compliance_report", f"Generated: {comp_path}")
+        except Exception as comp_err:
+            logger.log_error("SYSTEM", comp_err, {"action": "generate_compliance_report"})
 
         # Log successful completion
         total_findings = len(final_state.get("findings", []))
