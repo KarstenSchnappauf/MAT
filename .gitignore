@@ -76,3 +76,4 @@ eu_law/test_failed_*.csv
 data/
 datasets/
 
+reports/audit_20250907.jsonl
