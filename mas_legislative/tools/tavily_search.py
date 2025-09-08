@@ -6,6 +6,10 @@ Provides web search capabilities for current legal information and context
 import sys
 import os
 from typing import List, Dict, Optional, Any
+import re
+import hashlib
+import requests
+from datetime import datetime
 from mas_legislative.utils.text_sanitizer import sanitize_query
 import json
 
@@ -626,8 +630,62 @@ class TavilyLegalSearch:
         
         return " | ".join(summary_parts)
 
-    # New: Deep research with explicit source targeting table
-    def deep_research(self, intent: str, anchors: Optional[List[str]] = None, de_only: bool = False) -> Dict[str, Any]:
+    # --- Browsing & Snapshot helpers ---
+    def _snapshot_dir(self) -> str:
+        base = os.path.expanduser("/Users/karsten/MAT/reports/web_snapshots")
+        try:
+            os.makedirs(base, exist_ok=True)
+        except Exception:
+            pass
+        return base
+
+    def _fetch_and_snapshot(self, url: str, timeout: float = 12.0) -> Dict[str, Any]:
+        """Fetch a URL, compute sha256 over text content, and write snapshot for audit."""
+        try:
+            r = requests.get(url, timeout=timeout, allow_redirects=True)
+            if r.status_code >= 400:
+                return {"ok": False, "status": r.status_code, "url": url}
+            text = r.text or ""
+            sha = hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()
+            path = os.path.join(self._snapshot_dir(), f"{sha}.txt")
+            try:
+                if not os.path.exists(path):
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(text)
+            except Exception:
+                pass
+            return {"ok": True, "url": url, "sha256": sha, "snapshot_path": path, "content": text, "content_len": len(text)}
+        except Exception as e:
+            return {"ok": False, "error": str(e), "url": url}
+
+    def _extract_links(self, html: str) -> List[str]:
+        try:
+            hrefs = re.findall(r"href=\"(http[s]?://[^\"\s]+)\"", html, flags=re.IGNORECASE)
+            out = []
+            seen = set()
+            for u in hrefs[:50]:
+                key = u.split("#", 1)[0]
+                if key not in seen:
+                    seen.add(key)
+                    out.append(u)
+            return out
+        except Exception:
+            return []
+
+    def _extract_ecli_rn(self, text: str) -> Dict[str, Any]:
+        out: Dict[str, Any] = {"ecli": None, "rns": []}
+        try:
+            m = re.search(r"ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+", text)
+            if m:
+                out["ecli"] = m.group(0)
+            rns = re.findall(r"\bRn\.?\s*(\d{1,4})\b", text)
+            out["rns"] = list(dict.fromkeys(rns))[:8]
+        except Exception:
+            pass
+        return out
+
+    # New: Deep research with explicit source targeting table + multi-hop + snapshots
+    def deep_research(self, intent: str, anchors: Optional[List[str]] = None, de_only: bool = False, *, fetch_pages: bool = True, follow_links: bool = True, max_hops: int = 1, max_pages: int = 6) -> Dict[str, Any]:
         """Perform a deep research pass using curated German/EU legal sources.
 
         - intent: short description of what to find (e.g., "KSG §13 interne CO2-Preis Methodenkonflikt BHO §7")
@@ -693,10 +751,65 @@ class TavilyLegalSearch:
                 if consecutive_empty >= 2:
                     break
 
+        # Optional: fetch pages and enrich with snapshots, ECLI/Rn, and limited multi-hop
+        enriched: List[Dict[str, Any]] = []
+        if fetch_pages and all_results:
+            try:
+                from mas_legislative.config import WEB_SEARCH_DOMAIN_WHITELIST, WEB_SEARCH_EU_DOMAIN_WHITELIST
+                allowed_hosts = [w.split(":",1)[-1] for w in (WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST)]
+            except Exception:
+                allowed_hosts = []
+            per_host: Dict[str, int] = {}
+            queue: List[tuple] = []
+            for r in all_results[:max_pages]:
+                queue.append((r, 0, None))
+            visited = set()
+            while queue and len(enriched) < max_pages:
+                item, hop, parent = queue.pop(0)
+                url = item.get("url", "")
+                if not url or url in visited:
+                    continue
+                visited.add(url)
+                host = re.sub(r"^https?://", "", url).split("/", 1)[0].lower()
+                if allowed_hosts and not any(h in host for h in allowed_hosts):
+                    continue
+                cnt = per_host.get(host, 0)
+                if cnt >= 3:
+                    continue
+                per_host[host] = cnt + 1
+                snap = self._fetch_and_snapshot(url)
+                if not snap.get("ok"):
+                    continue
+                text = snap.get("content", "")
+                info = self._extract_ecli_rn(text)
+                excerpt = text[:1500]
+                enriched.append({
+                    **item,
+                    "hop": hop,
+                    "parent_url": parent,
+                    "sha256": snap.get("sha256"),
+                    "snapshot_path": snap.get("snapshot_path"),
+                    "content_full_len": snap.get("content_len", 0),
+                    "content": item.get("content") or excerpt,
+                    "extracted_citations": {k: v for k, v in info.items() if v}
+                })
+                if follow_links and hop < max_hops and len(enriched) < max_pages:
+                    links = self._extract_links(text)
+                    children = []
+                    for u in links:
+                        h = re.sub(r"^https?://", "", u).split("/", 1)[0].lower()
+                        if allowed_hosts and any(ah in h for ah in allowed_hosts):
+                            children.append(u)
+                        if len(children) >= 3:
+                            break
+                    for cu in children:
+                        queue.append(({"url": cu, "title": "(followed)", "content": ""}, hop + 1, url))
+
+        payload = enriched if enriched else all_results
         return {
             "available": True,
-            "results": all_results,
-            "summary": self._generate_search_summary(all_results),
+            "results": payload,
+            "summary": self._generate_search_summary(payload),
             "metadata": meta,
         }
 

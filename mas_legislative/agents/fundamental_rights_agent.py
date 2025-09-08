@@ -142,10 +142,12 @@ class FundamentalRightsAgent(BaseAgent):
             "research_mode": scratchpad.research_mode,
         })
 
-        # Retrieval over bundesgesetze as primary, add eu_law for data protection interplay if present
-        cols = [QDRANT_COLLECTION]
-        if any(k in (chunk.lower()) for k in ["charta", "dsgvo", "gdpr", "eu-"]):
-            cols.append(EU_LAW_COLLECTION)
+        # Strict per‑agent collections (policy from config)
+        try:
+            from mas_legislative.config import get_agent_collections as _get_cols
+            cols = _get_cols("FUNDAMENTAL_RIGHTS_AGENT")
+        except Exception:
+            cols = [QDRANT_COLLECTION]
         rs = robust_smart_collection_search(
             query=chunk,
             collections=cols,

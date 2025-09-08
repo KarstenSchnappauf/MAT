@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
+  <channel>
+    <title>Pressemitteilungen des Deutschen Bundestages</title>
+    <link>https://www.bundestag.de/services/rss/506610-506610</link>
+    <description />
+    <language>de</language>
+    <pubDate>Thu, 20 Jul 2017 11:49:55 GMT</pubDate>
+    <dc:date>2017-07-20T11:49:55Z</dc:date>
+    <dc:language>de</dc:language>
+    <item>
+      <title>„Aufarbeitung ist Chance für die Demokratie“ – Bundestagspräsidentin Julia Klöckner konstituiert Enquête-Kommission zur Corona-Pandemie</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250908-enquete-1107550</link>
+      <description>Bundestagspräsidentin Julia Klöckner hat heute die Enquête-Kommission zur „Aufarbeitung der Corona-Pandemie und Lehren für zukünftige pandemische Ereignisse“ konstituiert. Dazu erklärt sie: „Die Corona-Pandemie war ein beispielloser Einschnitt für unser Land – für das Gesundheitssystem, den Bildungsbereich, die Wirtschaft, vor allem aber für das tägliche Leben der Bürgerinnen und Bürger. Viele von ihnen haben Angehörige und Freunde verloren oder kämpfen bis heute mit den gesundheitlichen und sozialen Folgen. Besonders auf die psychischen Auswirkungen auf Kinder und Jugendliche haben wir zu wenig geschaut. Es stimmt, dass Deutschland vergleichsweise gut durch diese Zeit gekommen ist, viele der Einschränkungen waren notwendig. Doch die Pandemie hat Wunden hinterlassen – sichtbar und unsichtbar, sie hat Menschen auch von der Politik entfremdet. Umso größer ist die Verantwortung, die damaligen politischen Entscheidungen und ihre gesellschaftlichen Auswirkungen in der Kommission gründlich, konstruktiv und selbstkritisch aufzuarbeiten. Es geht darum zuzuhören, zu verstehen, zu lernen und das Wissen zur Bekämpfung eventuell kommender Pandemien zu dokumentieren und nutzbar zu machen. Für die Chance auf Versöhnung, aber auch eine bestmögliche Vorbereitung für kommende Krisen, ist eine umfassende und transparente Aufarbeitung unerlässlich. Mehr: Sie ist eine Chance für unsere Demokratie, Vertrauen zurückzugewinnen.“ Der Enquête-Kommission gehören 14 Mitglieder des Deutschen Bundestages sowie 14 Sachverständige an. Als Vorsitzende wurde Franziska Hoppermann, MdB gewählt. Die Kommission hat den Auftrag, die Corona-Pandemie umfassend aufzuarbeiten und Lehren für zukünftige pandemische Ereignisse zu ziehen. Dabei soll sie ein Gesamtbild der Ursachen, Verläufe, Folgen sowie der staatlichen Maßnahmen erstellen und die Perspektiven der Bürgerinnen und Bürger einbeziehen. Ziel ist es, Transparenz zu schaffen und wissenschaftlich fundierte Handlungsempfehlungen für den Umgang mit künftigen Pandemien zu formulieren. Den Abschlussbericht soll die Kommission bis zum 30. Juni 2027 vorlegen. Mehr Informationen zur Arbeit und den Mitgliedern der Enquête-Kommission finden Sie unter: www.bundestag.de/ausschuesse/weitere_gremien/enquete-corona</description>
+      <pubDate>Mon, 08 Sep 2025 11:21:18 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250908-enquete-1107550</guid>
+      <dc:creator />
+      <dc:date>2025-09-08T11:21:18Z</dc:date>
+    </item>
+    <item>
+      <title>Abschlusserklärung der G7-Parlamentspräsidenten nimmt Desinformationen, Blockbildungen und Gewalt gegen Politiker in den Blick</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250906-abschlusserklaerung-der-g7-parlamentspraesidenten-1107490</link>
+      <description>Die Parlamentspräsidentinnen und -präsidenten der G7 haben sich bei ihrer Konferenz in Ottawa auf eine Abschlusserklärung geeinigt. Darin verurteilen sie den russischen Angriffskrieg gegen die Ukraine und sichern dem Land fortlaufende Unterstützung zu. Bundestagspräsidentin Julia Klöckner und ihr ukrainischer Kollege Ruslan Stefantschuk vereinbarten in Kanada, sich noch in diesem Jahr in Berlin wieder treffen zu wollen. Julia Klöckner: „Russlands Angriffskrieg gegen die Ukraine ist auch ein Krieg gegen die Wahrheit. Er wird begleitet von Desinformationskampagnen, die demokratische Gesellschaften weit über die Ukraine hinaus destabilisieren sollen. Wenn wir als G7 geschlossen an der Seite der Ukraine stehen, verteidigen wir unsere demokratischen Überzeugungen und die Integrität unserer Debatten." Zudem hat die G7-Konferenz in ihrer Erklärung gemeinsame Linien zu den Themen Desinformation, politische Polarisierung und Gewalt gegen Politikerinnen und Politiker festgehalten. Nahezu gleiche Entwicklungen und starke Parallelen sind in allen Parlamenten und Gesellschaften der G7 zu verzeichnen. Dazu die Bundestagspräsidentin: „Vor allem die digitalen Medien und die Möglichkeiten der Künstlichen Intelligenz wirken als Katalysator bei Stimmungsmache, Blockbildungen und Desinformation bis hin zu Gewaltaufrufen. Unsere Reaktion als Demokratie kann nicht Achselzucken sein und genauso wenig, dass wir selbst den demokratischen Boden verlassen und die Meinungsfreiheit, Transparenz und offene Debatten einschränken - dann hätten die Falschen gewonnen. Wir haben Instrumente, um Desinformation als solche zu entlarven. Zugleich müssen wir weitere Anlaufstellen und Prävention für bedrohte Politiker gerade auf der kommunalen Ebene anbieten und den Drohungen, denen vor allem Frauen im Internet ausgesetzt sind, konsequent nachgehen. Und wir haben ein Regelwerk für die Parlamentsdebatten, das wir anpassen müssen."</description>
+      <pubDate>Sat, 06 Sep 2025 08:35:42 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250906-abschlusserklaerung-der-g7-parlamentspraesidenten-1107490</guid>
+      <dc:creator />
+      <dc:date>2025-09-06T08:35:42Z</dc:date>
+    </item>
+    <item>
+      <title>Öffentliche Sitzung des Petitionsausschusses</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250905-oepm-petitionsausschuss-1107394</link>
+      <description />
+      <pubDate>Fri, 05 Sep 2025 10:10:29 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250905-oepm-petitionsausschuss-1107394</guid>
+      <dc:creator />
+      <dc:date>2025-09-05T10:10:29Z</dc:date>
+    </item>
+    <item>
+      <title>PRESSESTATEMENT: Bundestagspräsidentin Julia Klöckner zur Konstituierung der Enquete-Kommission „Aufarbeitung der Corona-Pandemie“</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250905-pressestatement-enquete-kommission-1107266</link>
+      <description>Zeit: Montag, 8. September, 13.50 Uhr Ort: Paul-Löbe-Haus, vor dem Europasaal 4.900 Bundestagspräsidentin Julia Klöckner wird vor der konstituierenden Sitzung der Enquete-Kommission „Aufarbeitung der Corona-Pandemie und Lehren für zukünftige pandemische Ereignisse“ ein Pressestatement abgeben.</description>
+      <pubDate>Fri, 05 Sep 2025 08:00:00 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250905-pressestatement-enquete-kommission-1107266</guid>
+      <dc:creator />
+      <dc:date>2025-09-05T08:00:00Z</dc:date>
+    </item>
+    <item>
+      <title>Öffentliche Anhörung des Ausschusses für Wohnen zum geplanten "Bau-Turbo"</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250902-oepm-0910-bau-1106832</link>
+      <description />
+      <pubDate>Tue, 02 Sep 2025 07:26:27 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250902-oepm-0910-bau-1106832</guid>
+      <dc:creator />
+      <dc:date>2025-09-02T07:26:27Z</dc:date>
+    </item>
+    <item>
+      <title>Öffentliche Anhörung des Ausschusses für die Angelegenheiten der Europäischen Union zum Mehrjährigen Finanzrahmen der EU nach 2027</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250902-oepm-0910-eu-1106830</link>
+      <description />
+      <pubDate>Tue, 02 Sep 2025 07:26:09 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250902-oepm-0910-eu-1106830</guid>
+      <dc:creator />
+      <dc:date>2025-09-02T07:26:09Z</dc:date>
+    </item>
+    <item>
+      <title>„Nationale Parlamente sind Kristallisationspunkte gesellschaftlicher Konflikte – und deren Lösungsräume“ – Bundestagspräsidentin Julia Klöckner reist zur G7-Parlamentspräsidentenkonferenz nach Ottawa</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250902-g7-1106828</link>
+      <description>Vom 4. bis 5. September nimmt Bundestagspräsidentin Julia Klöckner auf Einladung des Sprechers des kanadischen Unterhauses, Francis Scarpalegia, an der G7-Parlamentspräsidentenkonferenz in Ottawa teil. Sie wird dort als Hauptrednerin zum Thema „Gesetzgebung in einer polarisierten Welt: Förderung einer respektvollen Debatte im Plenum und darüber hinaus“ sprechen. Im Vorfeld betont die Bundestagspräsidentin: „In vielen westlichen Demokratien nimmt die Blockbildung zu – in der Gesellschaft und in den Parlamenten. Die nationalen Parlamente sind Kristallisationspunkte gesellschaftlicher Konflikte, Ort der Auseinandersetzung – gleichzeitig aber auch Lösungsräume. Mit der Kraft des freien Wortes können wir Brücken bauen, Orientierung geben und Entscheidungen treffen, die der Spaltung entgegenwirken. Demokraten spalten nicht, sie widerstehen den Extremen. Je stärker die politischen Ränder werden, umso klarer bestehen wir auf die Einhaltung unserer Regeln und Werte. Darauf gibt es keinen Rabatt. Nur so wächst Vertrauen.“ Weitere Konferenzthemen sind der Umgang mit Desinformation und der Schutz von Parlamentarierinnen und Parlamentariern vor Gewalt. Julia Klöckner: „Gezielte Falschinformationen sollen Vertrauen in Institutionen erschüttern. Solche Kampagnen nehmen an Häufigkeit und Qualität zu. Deshalb müssen wir wehrhaft sein – und zugleich trennscharf: Offene Debatten im demokratischen Spektrum dürfen nicht unterdrückt werden. Niemals darf der Eindruck von Willkür entstehen. Lassen wir das zu, spielen wir das Spiel von Autokraten. Umso wichtiger sind kritisches Hinterfragen, unabhängiger Journalismus und transparente Regeln, ab wann Maßnahmen gegen Desinformation greifen.“ Am Rande der Konferenz sind bilaterale Gespräche der Präsidentin mit ihren Amtskolleginnen und -kollegen geplant, darunter mit dem Sprecher des amerikanischen Repräsentantenhauses Mike Johnson, dem kanadischen Gastgeber und dem ukrainischen Parlamentsvorsitzenden Ruslan Stefantschuk. Die Präsidentin unterstreicht: „Gerade in diesen Zeiten wird erwartet, dass die Parlamente der G7 sichtbar zusammenstehen. Gemeinsam treten wir für eine regelbasierte internationale Ordnung ein, die Stabilität schafft und frei von willkürlicher Disruption ist.“</description>
+      <pubDate>Tue, 02 Sep 2025 07:24:46 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250902-g7-1106828</guid>
+      <dc:creator />
+      <dc:date>2025-09-02T07:24:46Z</dc:date>
+    </item>
+    <item>
+      <title>Interparlamentarische Konferenz für die gemeinsame Außen- und Sicherheitspolitik und die gemeinsame Sicherheits- und Verteidigungspolitik (IPC GASP/GSVP) vom 26.-28. August 2025 in Kopenhagen</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250826-ipc-1106398</link>
+      <description>„Die Zukunft der europäischen Außenpolitik und Sicherheit“ ist das zentrale Thema der Interparlamentarischen Konferenz für die Gemeinsame Außen- und Sicherheitspolitik und die Gemeinsame Sicherheits- und Verteidigungspolitik (IPC GASP/GSVP), die vom 26. bis 28. August 2025 auf Einladung des dänischen Parlamentes in Kopenhagen stattfindet. Des Weiteren beraten die Delegierten in drei Sitzungsblöcken sowie drei Arbeitsgruppen über weitere aktuelle Themen der GSVP und GASP. „Vereinigtes Europa: Verteidigung von Freiheit, Demokratie und einer souveränen Ukraine“ lautet das Thema im zweiten Sitzungsblock und das dritte Thema beleuchtet die Erweiterung Europas als strategische Investition in Sicherheit. Darüber hinaus debattieren die Delegierten in einer Dringlichkeitsdebatte über die Stärkung der Kompatibilität zwischen der EU und der NATO im Verteidigungsbereich. Zur Eröffnung wird der Sprecher des dänischen Parlaments, Søren Gade, zu den Delegierten sprechen. Neben dem dänischen Vize-Premierminister und Verteidigungsminster, Troels Lund Poulsen, wird der dänische Außenminister Lars Løkke Rasmussen den Delegierten zur europäischen Außen- und Sicherheitspolitik Rede und Antwort stehen. Auch Kaja Kallas, die Hohe Vertreterin der EU für Außen- und Sicherheitspolitik, ist für einen Austausch mit den Delegierten angefragt. Die Abgeordneten Dr. Florian Dorn, Roderich Kiesewetter (beide CDU/CSU), Nancy Faeser (SPD), Jeanne Dillschneider (Bündnis 90/Die Grünen) sind die Delegationsmitglieder des Deutschen Bundestages. Ziel der Konferenz ist es, ein Forum für die Parlamentarier aus den 27 nationalen Parlamenten der EU und dem Europäischen Parlament zur Erörterung der Prioritäten der EU im Bereich der GASP und der GSVP zu schaffen. Die IPC GASP/GSVP, die 2012 gegründet wurde, ist Teil der Aktivitäten der parlamentarischen Dimension der EU-Ratspräsidentschaft und tagt zweimal im Jahr auf Einladung des Parlaments, das die EU-Ratspräsidentschaft innehat. Weitere Informationen zu der Konferenz finden Sie auch unter: http://www.bundestag.de/europa_internationales/international/gasp_gsvp</description>
+      <pubDate>Tue, 26 Aug 2025 09:18:34 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250826-ipc-1106398</guid>
+      <dc:creator />
+      <dc:date>2025-08-26T09:18:34Z</dc:date>
+    </item>
+    <item>
+      <title>Öffentliche Anhörung des Umweltausschusses zum Batterierecht</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250826-oepm-umwelt-1106376</link>
+      <description />
+      <pubDate>Tue, 26 Aug 2025 07:54:15 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250826-oepm-umwelt-1106376</guid>
+      <dc:creator />
+      <dc:date>2025-08-26T07:54:15Z</dc:date>
+    </item>
+    <item>
+      <title>Delegation des Ausschusses für Forschung, Technologie, Raumfahrt und Technikfolgenabschätzung reist in die USA</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250822-delegationsreise-usa-1106064</link>
+      <description>Eine Delegation des Ausschusses für Forschung, Technologie, Raumfahrt und Technikfolgenabschätzung wird vom 24. bis 31. August 2025 nach Washington, New York und zur Teilnahme an der 25. Jahrestagung des German Academic International Network (GAIN) in Boston in die USA reisen. Mitglieder der Delegation, die von Stephan Albani (CDU/CSU) geleitet wird, sind Joachim Ebmeyer (CDU/CSU), Professor Dr. Michael Kaufmann (AfD), Ayse Asar (Bündnis 90/Die Grünen) und Sonja Lemke (Die Linke). Anlass der Reise ist eine Einladung des German Academic International Network (GAIN). GAIN ist eine Gemeinschaftsinitiative der großen deutschen Forschungseinrichtungen und Mittlerorganisationen (u.a. AvH, DAAD, DFG). Das Netzwerk unterstützt sowohl die Rückkehr von Wissenschaftler/innen, die sich für einen längeren oder dauerhaften Aufenthalt im US-Wissenschafts- und Forschungssystem entschieden haben, nach Deutschland als auch das Kontakthalten und deren Zusammenarbeit. Neben hochrangigen Vertretern der Bundesregierung, der Landesregierungen und der Wissenschaftsorganisationen beteiligt sich seit der 16. Wahlperiode auch der Ausschuss regelmäßig an diesen Jahrestagungen.Seitens der Veranstalter wird diese parlamentarische Begleitung stets besonders hervorgehoben und gewünscht. Im Programmablauf sind dieses Jahr erneut besondere Veranstaltungen ausschließlich mit den Mitgliedern des Ausschusses vorgesehen. Im Rahmen der Reise sollen ferner in Washington wissenschaftspolitische Gespräche mit Parlamentariern und Vertretern von Wissenschafts- und Innovationsorganisationen geführt werden. Durch die aktuelle Politik der US-Regierung gegenüber den Elite-Universitäten der USA – z. B. Harvard – hat das Thema Wissenschaftsfreiheit eine nicht vorhergesehene Dynamik gewonnen. So gibt es mittlerweile in Deutschland mehrere Ansätze, US-Forscher/innen für das deutsche Wissenschaftssystem zu gewinnen. Für den weiteren Austausch mit den USA sollen dabei auch praktische Zusammenarbeitshemmnisse wie vor allem die Erteilung von Visa für Studierende und Wissenschaftler/innen erörtert werden. Aber auch inhaltliche Themen der Wissenschaft wie KI, Quantencomputer und Raumfahrt sollen mit Wissenschaftler/innen und Praktikern besprochen werden. Der Aufenthalt in New York beinhaltet den Schwerpunkt AI-Startups und die aktuellen Entwicklungen zur Künstliche Intelligenz.</description>
+      <pubDate>Fri, 22 Aug 2025 12:04:18 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250822-delegationsreise-usa-1106064</guid>
+      <dc:creator />
+      <dc:date>2025-08-22T12:04:18Z</dc:date>
+    </item>
+    <item>
+      <title>Ostseeparlamentarierkonferenz in Mariehamn, Åland-Inseln (Baltic Sea Parliamentary Conference)</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250822-bspc-1106060</link>
+      <description>Eine Delegation des Deutschen Bundestages nimmt vom 24. bis 26. August 2025 an der 34. Jahrestagung der Ostseeparlamentarierkonferenz auf den Åland-Inseln teil. Sie besteht aus den Abgeordneten Johannes Schraps (SPD, Ltg.), Georg Günther und Sebastian Schmidt (beide CDU/CSU) und Luise Amtsberg (BÜNDNIS 90/DIE GRÜNEN). Das Thema der Tagung lautet: „Die Ostsee – Unsere Lebensader. Zusammenarbeit, Sicherheit und Nachhaltigkeit“. Abgeordnete aus zehn nationalen und sieben regionalen Parlamenten sowie aus fünf parlamentarischen Organisationen des Ostseeraums diskutieren, wie die Einführung von Bioökonomie der Ostseeregion zugutekommen könnte. Auf der Tagesordnung stehen ferner die aktuelle Meerespolitik, die Fischerei und der Ozeanpakt der Europäischen Kommission, die Anfälligkeit der EU und des Ostseeraums gegenüber Cyber- und Hybridangriffen und die Stärkung der Partnerschaft zur EU und zur NATO. Parallel dazu findet das „Baltic Sea Parliamentary Youth Forum“ statt. Die Teilnehmer im Alter zwischen 18 und 26 Jahren aus dem Ostseeraum erarbeiten in Arbeitsgruppen Empfehlungen, die im kommenden Jahr in die BSPC-Entschließung einfließen. Am Ende dieser 34. BSPC übernimmt der Landtag Schleswig-Holstein die einjährige Präsidentschaft der BSPC. Weitere Informationen zur 34. Jahrestagung der Ostseeparlamentarierkonferenz sind auf der BSPC-Webseite www.bspc.net zu finden.</description>
+      <pubDate>Fri, 22 Aug 2025 08:45:26 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250822-bspc-1106060</guid>
+      <dc:creator />
+      <dc:date>2025-08-22T08:45:26Z</dc:date>
+    </item>
+    <item>
+      <title>Öffentliche Anhörung des Haushaltsausschusses zum Haushaltsbegleitgesetz und Sondervermögen</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250820-oepm-0825-haushalt-1105850</link>
+      <description />
+      <pubDate>Wed, 20 Aug 2025 10:25:33 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250820-oepm-0825-haushalt-1105850</guid>
+      <dc:creator />
+      <dc:date>2025-08-20T10:25:33Z</dc:date>
+    </item>
+    <item>
+      <title>Bundestagspräsidentin Klöckner telefoniert mit dem ukrainischen Parlamentspräsidenten Stefantschuk</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/1105016-1105016</link>
+      <description>Bundestagspräsidentin Julia Klöckner hat heute mit ihrem ukrainischen Kollegen, dem Parlamentspräsidenten Ruslan Stefantschuk, telefoniert und sich über die aktuellen Entwicklungen ausgetauscht. Denn US-Präsident Donald Trump wird am 15. August 2025 Russlands Präsident Putin im US-Bundesstaat Alaska empfangen, um über die Beendigung des russischen Angriffskrieges gegen die Ukraine zu beraten. Die Bundestagspräsidentin betonte, Deutschland unterstütze nachdrücklich die Bemühungen um eine Beendigung des russischen Angriffskrieges. Ein Waffenstillstand und das Einstellen aggressiver Feindseligkeiten seien eine wichtige Voraussetzung, so Bundestagspräsidentin Julia Klöckner. Sie forderte zudem eine Beteiligung der Ukraine und Europas an den Gesprächen. Es solle nicht über den Kopf der Ukraine entschieden werden. Deutschland und der Deutsche Bundestag würden weiterhin fest an der Seite der Ukraine stehen und die Unterstützung für die Ukraine und die Werchowna Rada fortsetzen. Die Parlamentskooperation zwischen dem Deutschen Bundestag und der Werchowna Rada wurde seit Kriegsbeginn intensiviert, um die Arbeitsfähigkeit des ukrainischen Parlaments unter Kriegsbedingungen zu stärken sowie um unmittelbare humanitäre Unterstützung zu leisten. Institutionen und die Zivilgesellschaft der Ukraine müssten ihre Fähigkeit aufrechterhalten können, effektiv zu arbeiten, Rechenschaftspflicht zu gewährleisten, demokratische Normen aufrechtzuerhalten und sich auf die Wahlen in der Nachkriegszeit vorzubereiten, betonte Bundestagspräsidentin Julia Klöckner. Kontinuierlich tauschen sich die Verwaltungen beider Parlamente über Gemeinsamkeiten und Unterschiede der Arbeitsweisen zum Beispiel der parlamentarischen wissenschaftlichen Dienste aus. Parlamentspräsident Stefantschuk bedankte sich für die praktische Unterstützung Deutschlands und betonte die territoriale Souveränität seines Landes sowie die Notwendigkeit, in alle Gespräche eingebunden zu werden.</description>
+      <pubDate>Tue, 12 Aug 2025 11:43:29 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/1105016-1105016</guid>
+      <dc:creator />
+      <dc:date>2025-08-12T11:43:29Z</dc:date>
+    </item>
+    <item>
+      <title>Bürgersprechstunde des Petitionsausschusses bei den „Allgäuer Festwochen“ in Kempten</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250811-buergersprechstunde-1104654</link>
+      <description />
+      <pubDate>Mon, 11 Aug 2025 08:29:24 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250811-buergersprechstunde-1104654</guid>
+      <dc:creator />
+      <dc:date>2025-08-11T08:29:24Z</dc:date>
+    </item>
+    <item>
+      <title>Kinderkommission zum Internationalen Tag der Jugend am 12. August 2025</title>
+      <link>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250807-kiko-zum-internationalen-tag-der-jugend-1104526</link>
+      <description>Die Kinderkommission im Deutschen Bundestag teilt mit: Seit 1999 soll der von den Vereinten Nationen ausgerufene Internationale Tag der Jugend deutlich machen, welche Bedeutung das Engagement von Jugendlichen in Staat und Gesellschaft in Bildung, Beruf und Privatleben hat. Der Tag soll außerdem auf das Aktionsprogramm der Vereinten Nationen für Jugendliche sowie auf die Situation von jungen Menschen weltweit aufmerksam machen. Der Vorsitzende der Kinderkommission im Deutschen Bundestag, Michael Hose, MdB, erklärt: „Junge Menschen sind unsere Zukunft. Unsere Politik von heute hat direkte Auswirkungen auf das Leben von Kindern und Jugendlichen. Es geht um Familie, Schule, Ausbildung, aber auch um Themen wie Mitbestimmung, soziale Gerechtigkeit, Umwelt und Klima. Oft zeigen sich die Folgen politischer Entscheidungen erst über Generationen hinweg. Gerade deshalb ist es unerlässlich, nicht über, sondern mit jungen Menschen über die Zukunft zu sprechen, zum Beispiel beim Umgang mit Social Media oder der Aufarbeitung von Corona. Sie müssen mit ihren Anliegen, ihren Ideen und ihrem Engagement Gehör finden.“ Die Kinderkommission des Deutschen Bundestages ruft die Jugendlichen auf und will sie ermutigen, sich in ihrem Umfeld zu engagieren und ihre Interessen und Anliegen in politische und gesellschaftliche Jugendorganisationen einzubringen. Sie appelliert aber auch an Politikerinnen und Politiker, den Kindern und Jugendlichen zuzuhören, ihre Anliegen ernst zu nehmen und alle Möglichkeiten auszuschöpfen, Kinder und Jugendliche aktiv in Entscheidungsprozesse einzubinden.</description>
+      <pubDate>Thu, 07 Aug 2025 09:20:08 GMT</pubDate>
+      <guid>https://www.bundestag.de/presse/pressemitteilungen/2025/pm-250807-kiko-zum-internationalen-tag-der-jugend-1104526</guid>
+      <dc:creator />
+      <dc:date>2025-08-07T09:20:08Z</dc:date>
+    </item>
+  </channel>
+</rss>

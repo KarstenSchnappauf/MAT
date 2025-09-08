@@ -22,7 +22,8 @@ from langchain_core.runnables import (
 
 # Import enhanced retrieval and web search
 from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
-from mas_legislative.tools.tavily_search import search_legal_topic
+from mas_legislative.tools.tavily_search import search_legal_topic, tavily_search
+from mas_legislative.tools.deep_verify import nli_pairwise_conflicts
 from mas_legislative.utils.logger import logger
 from mas_legislative.utils.prompt_loader import load_prompt
 
@@ -109,6 +110,12 @@ class AdvancedStructureAgent(BaseAgent):
             "- 'detailed_analysis' MUSS mindestens 2 vollständige Sätze enthalten (strukturelle Begründung mit Bezug auf die angeführten Pinpoints/Verweisungen).\n"
             "- Nutze wörtliche Originalnorm‑Zitate (Verweisungen/Gliederung) aus dem Kontext; lege Zitatfenster in 'details' ab.\n"
             "CHECKLISTE (nicht ausgeben): [Pinpoint] [Zitatfenster] [Verweisung konkret] [EU‑Kompatibilität geprüft]\n"
+        )
+        self.system_prompt_standard += (
+            "\n\nDEEP‑RESEARCH VERHALTEN (verpflichtend):\n"
+            "- Folge relevanten Links (autoritative Domains) begrenzt; Snapshots (sha256) speichern.\n"
+            "- Prüfe Quell‑Konflikte (NLI); bei Widerspruch Nachrecherche starten.\n"
+            "- Rechtsprechung via ECLI+Rn. im Volltext verifizieren.\n"
         )
         # Apply global directive to system prompt
         try:
@@ -209,107 +216,28 @@ class AdvancedStructureAgent(BaseAgent):
         # Create metadata context for structure analysis
         metadata_context = self._create_metadata_context(chunk, context)
         
-        # Run structure analysis
-        finding = self._run_standard_mode(chunk, context, scratchpad, collision_context, metadata_context)
-
-        # Optional one-iteration reflection when weak evidence
+        finding = self._run_standard_mode(
+            chunk,
+            context,
+            scratchpad,
+            collision_context,
+            metadata_context,
+        )
         try:
-            needs_reflection = (float(getattr(finding, "confidence", 0.0) or 0.0) < 0.65) or not (getattr(finding, "citations", None) or [])
-            from mas_legislative.config import ENABLE_REFLECTION, ENHANCED_REFLECTION
-            if needs_reflection and int(ENHANCED_REFLECTION) == 1:
-                logger.log_agent_start("ADVANCED_STRUCTURE_AGENT", "enhanced_reflection_start", {
-                    "reason": "weak_evidence",
-                    "confidence": getattr(finding, "confidence", 0.0),
-                    "citations_count": len(getattr(finding, "citations", []) or [])
-                })
-                
-                # Use enhanced multi-iteration reflection
-                improved_finding = self.run_enhanced_reflection_cycle(
-                    chunk=chunk,
-                    context=context,
-                    initial_finding=finding,
-                    custom_prompt="Fokussiere auf Strukturanalyse und Gesetzesaufbau. Stelle sicher, dass alle Strukturelemente mit präzisen Zitaten belegt sind."
-                )
-                
-                if improved_finding.confidence > finding.confidence or len(improved_finding.citations or []) > len(finding.citations or []):
-                    logger.log_agent_progress("ADVANCED_STRUCTURE_AGENT", "enhanced_reflection_improved", {
-                        "confidence_improvement": improved_finding.confidence - finding.confidence,
-                        "citations_improvement": len(improved_finding.citations or []) - len(finding.citations or [])
-                    })
-                    finding = improved_finding
-                else:
-                    logger.log_agent_progress("ADVANCED_STRUCTURE_AGENT", "enhanced_reflection_no_improvement")
-                    
-            elif needs_reflection and int(ENABLE_REFLECTION) == 1:
-                # Fallback to old single-iteration reflection
-                logger.log_agent_start("ADVANCED_STRUCTURE_AGENT", "legacy_reflection_start", {
-                    "reason": "weak_evidence",
-                    "confidence": getattr(finding, "confidence", 0.0),
-                    "citations_count": len(getattr(finding, "citations", []) or [])
-                })
-                revised_raw = self._run_reflection_cycle(chunk=chunk, context=context, collision_context=collision_context, metadata_context=metadata_context)
-                if revised_raw:
-                    try:
-                        rdata = json.loads(revised_raw.strip())
-                    except Exception:
-                        rdata = None
-                    if isinstance(rdata, dict):
-                        revised = self._parse_structure_response(revised_raw, "reflection")
-                        def _score(f: Finding) -> float:
-                            try:
-                                pin = len(getattr(f, "citations", []) or [])
-                                return float(getattr(f, "confidence", 0.0) or 0.0) + 0.05 * pin
-                            except Exception:
-                                return float(getattr(f, "confidence", 0.0) or 0.0)
-                        if _score(revised) > _score(finding):
-                            logger.log_agent_progress("ADVANCED_STRUCTURE_AGENT", "legacy_reflection_improved")
-                            finding = revised
-                        else:
-                            logger.log_agent_progress("ADVANCED_STRUCTURE_AGENT", "legacy_reflection_no_improvement")
+            claim = (finding.issue or "") + "\n" + str((finding.details or {}).get("structure_analysis", ""))
+            web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
+            nli = nli_pairwise_conflicts(claim, web.get("results", []))
+            det = dict(finding.details or {})
+            det["nli_conflict_check"] = nli
+            finding.details = det
+            if nli.get("has_conflict"):
+                web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
+                if web2.get("results"):
+                    det.setdefault("web_research_results", [])
+                    det["web_research_results"] = (det["web_research_results"] or []) + web2["results"][:3]
+                    finding.details = det
         except Exception:
             pass
-        
-        # Update scratchpad with structure insights
-        insights = [
-            f"Gliederung: {finding.details.get('gliederung_korrekt', 'Unbekannt')}",
-            f"Überschriften: {finding.details.get('überschriften_vollständig', 'Unbekannt')}",
-            f"Verweisungen: {finding.details.get('verweisungen_korrekt', 'Unbekannt')}",
-            f"EU-Kompatibilität: {finding.details.get('eu_struktur_kompatibel', 'Unbekannt')}"
-        ]
-        
-        # Check for new structural collisions
-        new_collision = None
-        if finding.details.get("collision_detected", False):
-            new_collision = CollisionData(
-                collision_type=finding.details.get("collision_type", "structural"),
-                collision_severity=finding.details.get("structure_issues", [{}])[0].get("severity", "medium"),
-                affected_norms=finding.details.get("norm_references", []),
-                conflicting_passages=[],
-                applicable_principles=["systematic_coherence"],  # Primary principle for structural issues
-                resolution_strategy=finding.details.get("resolution_strategy", ""),
-                confidence=finding.confidence
-            )
-            insights.append(f"Strukturkollision erkannt: {new_collision.collision_type}")
-        
-        self.update_scratchpad(scratchpad, insights, new_collision)
-        
-        # Track performance
-        duration = time.time() - start_time
-        self.track_performance("structure_analysis", duration, {
-            "mode": scratchpad.research_mode,
-            "collision_aware": len(scratchpad.collision_findings) > 0,
-            "structure_issues_found": len(finding.details.get("structure_issues", [])),
-            "verweisung_errors": len(finding.details.get("verweisungsfehler", []))
-        })
-        
-        logger.log_agent_output("ADVANCED_STRUCTURE_AGENT", "structure_analysis", {
-            "structure_issues_count": len(finding.details.get("structure_issues", [])),
-            "verweisung_errors_count": len(finding.details.get("verweisungsfehler", [])),
-            "confidence": finding.confidence,
-            "analysis_duration": duration,
-            "collision_detected": bool(new_collision)
-        })
-        
         return finding
     
     def _create_collision_context(self, scratchpad: AgentScratchpad) -> str:
@@ -368,7 +296,7 @@ class AdvancedStructureAgent(BaseAgent):
             "custom_prompt": scratchpad.custom_prompt
         })
         try:
-            logger.log_agent_ai_message("STRUCTURE_AGENT", raw, kind="assistant", meta={"stage": "initial_analysis"})
+            logger.log_agent_ai_message("ADVANCED_STRUCTURE_AGENT", raw, kind="assistant", meta={"stage": "initial_analysis"})
         except Exception:
             pass
         
@@ -472,7 +400,7 @@ class AdvancedStructureAgent(BaseAgent):
                 pass
             return f
 
-    def _run_reflection_cycle(self, chunk: str, context: str, collision_context: str, metadata_context: str) -> Optional[str]:
+    def _run_reflection_cycle(self, chunk: str, context: str, collision_context: str = "", metadata_context: str = "") -> Optional[str]:
         """One-iteration LangGraph reflection loop for structure analysis."""
         try:
             builder = MessageGraph()

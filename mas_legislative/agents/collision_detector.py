@@ -22,7 +22,8 @@ from langchain_core.runnables import (
 
 # Import enhanced retrieval and web search
 from mas_legislative.tools.retrieval import smart_collection_search, dual_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION, robust_smart_collection_search
-from mas_legislative.tools.tavily_search import search_legal_topic
+from mas_legislative.tools.tavily_search import search_legal_topic, tavily_search
+from mas_legislative.tools.deep_verify import nli_pairwise_conflicts
 from mas_legislative.utils.logger import logger
 from mas_legislative.utils.prompt_loader import load_prompt
 
@@ -442,7 +443,6 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
         try:
             citations = collision_data.get("citations", [])
             if citations:
-                from mas_legislative.tools.tavily_search import tavily_search
                 intent = f"Kollision {citations[0]} Deutschland Recht"
                 web_results = tavily_search.deep_research(intent=intent, anchors=citations[:2], de_only=False)
                 return {"web_research_results": web_results.get("results", [])[:3]}
@@ -695,6 +695,29 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             "analysis_duration": duration
         })
 
+        # NLI conflict check + optional follow-up deep research
+        try:
+            claim = (finding.issue or "") + "\n" + (str((finding.details or {}).get("analysis", "")) or str((finding.details or {}).get("collision_reasoning", "")))
+            web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
+            sources = web.get("results", [])
+            nli = nli_pairwise_conflicts(claim, sources)
+            # Store in details for reporter
+            det = dict(finding.details or {})
+            det["nli_conflict_check"] = nli
+            finding.details = det
+            if nli.get("has_conflict"):
+                # one more hop and try to enrich context before returning
+                web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
+                if web2.get("results"):
+                    # opportunistic: attach snapshot references
+                    try:
+                        det.setdefault("web_research_results", [])
+                        det["web_research_results"] = (det["web_research_results"] or []) + web2["results"][:3]
+                        finding.details = det
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         return finding
 
     def _run_standard_mode(self, chunk: str, context: str, 
@@ -714,7 +737,18 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             except Exception:
                 planned_cols = []
                 planned_wts = None
-            cols = planned_cols or [QDRANT_COLLECTION, EU_LAW_COLLECTION]
+            # Strict per‑agent collections (policy from config), fallback to planner
+            try:
+                from mas_legislative.config import get_agent_collections as _get_cols
+                allowed = _get_cols("ADVANCED_COLLISION_DETECTOR")
+                if allowed:
+                    # intersect with planned
+                    inter = [c for c in (planned_cols or []) if c in allowed]
+                    cols = inter or allowed
+                else:
+                    cols = planned_cols or [QDRANT_COLLECTION, EU_LAW_COLLECTION]
+            except Exception:
+                cols = planned_cols or [QDRANT_COLLECTION, EU_LAW_COLLECTION]
             from mas_legislative.utils.text_sanitizer import sanitize_query as _sq
             from mas_legislative.utils.text_sanitizer import sanitize_text_for_search as _sft
             clean_query = _sq(chunk)

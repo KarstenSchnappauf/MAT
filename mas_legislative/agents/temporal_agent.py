@@ -22,7 +22,8 @@ from langchain_core.runnables import (
 
 # Import enhanced retrieval and web search
 from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
-from mas_legislative.tools.tavily_search import search_legal_topic
+from mas_legislative.tools.tavily_search import search_legal_topic, tavily_search
+from mas_legislative.tools.deep_verify import nli_pairwise_conflicts
 from mas_legislative.utils.logger import logger
 from mas_legislative.utils.prompt_loader import load_prompt
 
@@ -108,6 +109,12 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             "- 'detailed_analysis' MUSS mindestens 2 vollständige Sätze enthalten (zeitliche Begründung mit Bezug auf Pinpoints/Fristen).\n"
             "- Begründungen stützen sich auf wörtliche Originalnorm‑Zitate (Fristen/Daten) aus dem Kontext; lege die Zitatfenster in 'details' ab.\n"
             "CHECKLISTE (nicht ausgeben): [Pinpoint] [Zitatfenster] [lex posterior geprüft] [EU‑Frist vs. national]\n"
+        )
+        self.system_prompt_standard += (
+            "\n\nDEEP‑RESEARCH VERHALTEN (verpflichtend):\n"
+            "- Folgelinks (autoritative Domains) begrenzt verfolgen; Snapshots (sha256) für Audit.\n"
+            "- Konfliktprüfung (NLI) zwischen Quellen, erneute Recherche bei Widerspruch.\n"
+            "- Gerichtliche Volltexte heranziehen; ECLI+Rn. in citations übernehmen.\n"
         )
         # Apply global directive to system prompt
         try:
@@ -361,6 +368,21 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             "collision_detected": bool(new_collision)
         })
         
+        try:
+            claim = (finding.issue or "") + "\n" + str((finding.details or {}).get("temporal_analysis", ""))
+            web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
+            nli = nli_pairwise_conflicts(claim, web.get("results", []))
+            det = dict(finding.details or {})
+            det["nli_conflict_check"] = nli
+            finding.details = det
+            if nli.get("has_conflict"):
+                web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
+                if web2.get("results"):
+                    det.setdefault("web_research_results", [])
+                    det["web_research_results"] = (det["web_research_results"] or []) + web2["results"][:3]
+                    finding.details = det
+        except Exception:
+            pass
         return finding
     
     def _create_collision_context(self, scratchpad: AgentScratchpad) -> str:

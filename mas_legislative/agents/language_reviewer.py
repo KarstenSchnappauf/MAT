@@ -22,7 +22,8 @@ from langchain_core.runnables import (
 
 # Import enhanced retrieval and web search
 from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
-from mas_legislative.tools.tavily_search import search_legal_topic
+from mas_legislative.tools.tavily_search import search_legal_topic, tavily_search
+from mas_legislative.tools.deep_verify import nli_pairwise_conflicts
 from mas_legislative.utils.logger import logger
 from mas_legislative.utils.prompt_loader import load_prompt
 
@@ -111,6 +112,12 @@ class AdvancedLanguageReviewer(BaseAgent):
             "- 'detailed_analysis' MUSS mindestens 2 vollständige Sätze enthalten (sprachliche Begründung mit Bezug auf die angeführten Pinpoints/Belege).\n"
             "- Wo immer möglich, stütze Dich auf wörtliche Originalnorm‑Zitate (Gesetz/Urteil) aus dem Kontext; lege Zitatfenster in 'details' ab.\n"
             "CHECKLISTE (nicht ausgeben): [Pinpoint] [Zitatfenster] [Terminologiekonflikt belegt]\n"
+        )
+        self.system_prompt_standard += (
+            "\n\nDEEP‑RESEARCH VERHALTEN (verpflichtend):\n"
+            "- Folge autoritativen Folgelinks begrenzt; Snapshots (sha256) als Beleg.\n"
+            "- NLI‑Konfliktprüfung zwischen Quellen; bei Widerspruch Nachrecherche.\n"
+            "- Gerichtliche Volltexte mit ECLI+Rn. heranziehen (Terminologie‑Kontext).\n"
         )
         # Apply global directive to system prompt
         try:
@@ -211,122 +218,23 @@ class AdvancedLanguageReviewer(BaseAgent):
         # Create terminology context for language analysis
         terminology_context = self._create_terminology_context(chunk, context)
         
-        # Run language analysis
         finding = self._run_standard_mode(chunk, context, scratchpad, collision_context, terminology_context)
 
-        # Optional one-iteration reflection when weak evidence
         try:
-            needs_reflection = (float(getattr(finding, "confidence", 0.0) or 0.0) < 0.65) or not (getattr(finding, "citations", None) or [])
-            from mas_legislative.config import ENABLE_REFLECTION, ENHANCED_REFLECTION
-            if needs_reflection and int(ENHANCED_REFLECTION) == 1:
-                logger.log_agent_start("ADVANCED_LANGUAGE_REVIEWER", "enhanced_reflection_start", {
-                    "reason": "weak_evidence",
-                    "confidence": getattr(finding, "confidence", 0.0),
-                    "citations_count": len(getattr(finding, "citations", []) or [])
-                })
-                
-                # Use enhanced multi-iteration reflection
-                improved_finding = self.run_enhanced_reflection_cycle(
-                    chunk=chunk,
-                    context=context,
-                    initial_finding=finding,
-                    custom_prompt="Fokussiere auf Sprachqualität und Terminologie. Stelle sicher, dass alle sprachlichen Probleme mit präzisen Zitaten belegt sind."
-                )
-                
-                if improved_finding.confidence > finding.confidence or len(improved_finding.citations or []) > len(finding.citations or []):
-                    logger.log_agent_progress("ADVANCED_LANGUAGE_REVIEWER", "enhanced_reflection_improved", {
-                        "confidence_improvement": improved_finding.confidence - finding.confidence,
-                        "citations_improvement": len(improved_finding.citations or []) - len(finding.citations or [])
-                    })
-                    finding = improved_finding
-                else:
-                    logger.log_agent_progress("ADVANCED_LANGUAGE_REVIEWER", "enhanced_reflection_no_improvement")
-                    
-            elif needs_reflection and int(ENABLE_REFLECTION) == 1:
-                # Fallback to old single-iteration reflection
-                logger.log_agent_start("ADVANCED_LANGUAGE_REVIEWER", "legacy_reflection_start", {
-                    "reason": "weak_evidence",
-                    "confidence": getattr(finding, "confidence", 0.0),
-                    "citations_count": len(getattr(finding, "citations", []) or [])
-                })
-                revised_raw = self._run_reflection_cycle(chunk=chunk, context=context, collision_context=collision_context, terminology_context=terminology_context)
-                if revised_raw:
-                    try:
-                        rdata = json.loads(revised_raw.strip())
-                    except Exception:
-                        rdata = None
-                    if isinstance(rdata, dict):
-                        revised = self._parse_language_response(revised_raw, "reflection")
-                        def _score(f: Finding) -> float:
-                            try:
-                                pin = len(getattr(f, "citations", []) or [])
-                                return float(getattr(f, "confidence", 0.0) or 0.0) + 0.05 * pin
-                            except Exception:
-                                return float(getattr(f, "confidence", 0.0) or 0.0)
-                        if _score(revised) > _score(finding):
-                            logger.log_agent_progress("ADVANCED_LANGUAGE_REVIEWER", "legacy_reflection_improved")
-                            finding = revised
-                        else:
-                            logger.log_agent_progress("ADVANCED_LANGUAGE_REVIEWER", "legacy_reflection_no_improvement")
+            claim = (finding.issue or "") + "\n" + str((finding.details or {}).get("terminology_analysis", ""))
+            web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
+            nli = nli_pairwise_conflicts(claim, web.get("results", []))
+            det = dict(finding.details or {})
+            det["nli_conflict_check"] = nli
+            finding.details = det
+            if nli.get("has_conflict"):
+                web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
+                if web2.get("results"):
+                    det.setdefault("web_research_results", [])
+                    det["web_research_results"] = (det["web_research_results"] or []) + web2["results"][:3]
+                    finding.details = det
         except Exception:
             pass
-        
-        # Update scratchpad with language insights
-        insights = [
-            f"Verständlichkeit: {finding.details.get('verständlichkeit_score', 'Unbekannt')}",
-            f"Terminologie: {finding.details.get('terminologie_konsistenz', 'Unbekannt')}",
-            f"EU-Kompatibilität: {finding.details.get('eu_terminologie_kompatibel', 'Unbekannt')}",
-            f"Style Score: {finding.details.get('style_score', 'Unbekannt')}"
-        ]
-        
-        # Check for new linguistic collisions
-        new_collision = None
-        if finding.details.get("collision_detected", False):
-            new_collision = CollisionData(
-                collision_type=finding.details.get("collision_type", "terminological"),
-                collision_severity=finding.details.get("language_issues", [{}])[0].get("severity", "medium"),
-                affected_norms=finding.details.get("norm_references", []),
-                conflicting_passages=[],
-                applicable_principles=["linguistic_coherence"],  # Primary principle for language issues
-                resolution_strategy=finding.details.get("resolution_strategy", ""),
-                confidence=finding.confidence
-            )
-            insights.append(f"Sprachkollision erkannt: {new_collision.collision_type}")
-        
-        # Add terminology conflicts to collision data
-        terminology_conflicts = finding.details.get("terminologie_konflikte", [])
-        if terminology_conflicts and new_collision:
-            new_collision.conflicting_passages = [
-                {
-                    "type": "terminology_conflict",
-                    "eu_term": conflict.get("eu_begriff", ""),
-                    "german_term": conflict.get("deutscher_begriff", ""),
-                    "recommendation": conflict.get("empfehlung", "")
-                }
-                for conflict in terminology_conflicts
-            ]
-        
-        self.update_scratchpad(scratchpad, insights, new_collision)
-        
-        # Track performance
-        duration = time.time() - start_time
-        self.track_performance("language_analysis", duration, {
-            "mode": scratchpad.research_mode,
-            "collision_aware": len(scratchpad.collision_findings) > 0,
-            "language_issues_found": len(finding.details.get("language_issues", [])),
-            "terminology_conflicts": len(terminology_conflicts),
-            "style_score": finding.details.get("style_score", 0)
-        })
-        
-        logger.log_agent_output("ADVANCED_LANGUAGE_REVIEWER", "language_analysis", {
-            "language_issues_count": len(finding.details.get("language_issues", [])),
-            "terminology_conflicts_count": len(terminology_conflicts),
-            "style_score": finding.details.get("style_score", 0),
-            "confidence": finding.confidence,
-            "analysis_duration": duration,
-            "collision_detected": bool(new_collision)
-        })
-        
         return finding
     
     def _create_collision_context(self, scratchpad: AgentScratchpad) -> str:

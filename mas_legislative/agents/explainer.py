@@ -48,6 +48,8 @@ class ExplainerAgent(BaseAgent):
         self.enhanced_system_prompt = (
             "Du bist ein O3‑Enhanced Legal Report Specialist. Wenn ein Kollisions‑Dashboard vorhanden ist, integriere es als Strukturhilfe, "
             "aber generiere keinen separaten Abschnitt für 'Resolution Strategies'.\n\n"
+            "Zusätzliche Deep‑Research‑Pflichten: Verweise auf Folgelinks (wenn genutzt), nenne Snapshot‑Belege (sha256) und kennzeichne erkannte Quell‑Konflikte.\n"
+            "Konfliktprüfungen (NLI) sind zu berücksichtigen; bei Widerspruch die Unsicherheit transparent machen.\n\n"
             
             "🔍 **STEP 1: DASHBOARD DETECTION (CRITICAL)**\n"
             "WENN Input enthält 'COLLISION_DASHBOARD:':\n"
@@ -321,13 +323,34 @@ class ExplainerAgent(BaseAgent):
 
         def _min3(text: str, fallback: str = "") -> str:
             import re
-            sents = [s for s in re.split(r"(?<=[\.!?])\s+", (text or '').strip()) if s.strip()]
+            sents = [s.strip() for s in re.split(r"(?<=[\.!?])\s+", (text or '').strip()) if s.strip()]
+            # De-duplicate to remove stylistic repetitions
+            seen = set()
+            uniq = []
+            for s in sents:
+                key = s.lower()
+                if key not in seen:
+                    seen.add(key)
+                    uniq.append(s)
+            sents = uniq
             if len(sents) >= 3:
-                return " ".join(sents[:4])
-            if fallback and fallback not in sents:
-                sents.append(fallback)
+                return " ".join(sents[:3])
+            if fallback:
+                fb = fallback.strip()
+                if fb and fb.lower() not in seen:
+                    sents.append(fb)
+                    seen.add(fb.lower())
+            neutral = "Wortlaut, Systematik und Zweck stützen die angenommene Wertung."
+            if neutral.lower() not in seen:
+                sents.append(neutral)
+                seen.add(neutral.lower())
             while len(sents) < 3:
-                sents.append("Wortlaut, Systematik und Zweck stützen die angenommene Wertung.")
+                extra = (text or neutral)[:120].strip()
+                if extra and extra.lower() not in seen:
+                    sents.append(extra)
+                    seen.add(extra.lower())
+                else:
+                    break
             return " ".join(sents[:3])
 
         # Split findings
@@ -336,28 +359,74 @@ class ExplainerAgent(BaseAgent):
         horizontal = []
         gaps = []
         others = []
+
+        def _has_eu_citation(fnd: Dict[str, Any]) -> bool:
+            cits = [str(c) for c in (fnd.get('citations') or [])]
+            txt = ' '.join(cits).lower()
+            return any(tok in txt for tok in ['celex:', 'eur-lex', 'verordnung (eu)', 'richtlinie (eu)', 'vo (eu)'])
+
         for f in data:
             t = (str(f.get('type','')) or '').lower()
             det = f.get('details') or {}
-            issue = str(f.get('issue') or '')
-            if t == 'gap' or 'lücke' in t:
+            # Treat presence of structured gap details as gap as well
+            if t == 'gap' or 'lücke' in t or ('gap_details' in det and isinstance(det.get('gap_details'), dict)):
                 gaps.append(f)
+                continue
+
+            # Consolidated collision type detection (robust to different shapes)
+            ctype = (str(
+                f.get('hierarchy')
+                or f.get('collision_type')
+                or det.get('collision_type')
+                or f.get('principle')
+                or ''
+            )).lower()
+
+            doctrines = (','.join(f.get('doctrine', []))).lower()
+            if (
+                'eu' in ctype
+                or 'primacy' in ctype
+                or 'lex_superior' in ctype
+                or 'lex_superior' in doctrines
+                or _has_eu_citation(f)
+            ):
+                vertical.append(f)
+            elif 'posterior' in ctype or 'lex_posterior' in doctrines or 'temporal' in t:
+                temporal.append(f)
+            elif 'horizontal' in ctype or 'lex_specialis' in ctype or 'lex_specialis' in doctrines:
+                horizontal.append(f)
             else:
-                ctype = (str(f.get('hierarchy') or det.get('collision_type') or '')).lower()
-                if 'eu' in ctype or 'primacy' in ctype or 'lex_superior' in (','.join(f.get('doctrine',[]))).lower():
-                    vertical.append(f)
-                elif 'posterior' in ctype or 'temporal' in t:
-                    temporal.append(f)
-                elif 'horizontal' in ctype or 'lex_specialis' in (','.join(f.get('doctrine',[]))).lower():
-                    horizontal.append(f)
-                else:
-                    others.append(f)
+                others.append(f)
 
         # Executive highlights (top 3 by severity/confidence) + Ampel mapping + Next Steps
         def _sev(f):
             m = {"critical":4, "high":3, "medium":2, "low":1, "info":0, "error":3}
             return m.get(str(f.get('severity','')).lower(), 1)
-        highlights = sorted([x for x in data if isinstance(x, dict)], key=lambda x: (-_sev(x), -float(x.get('confidence',0.0) or 0.0)))[:3]
+        # Deduplicate by (normalized issue + first citation) before slicing
+        def _dedupe(lst: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            seen: set[str] = set()
+            out: List[Dict[str, Any]] = []
+            for it in lst:
+                try:
+                    issue_norm = (str(it.get('issue') or '').strip().lower())[:200]
+                    first_cit = ''
+                    if it.get('citations'):
+                        first_cit = str((it.get('citations') or [''])[0]).lower()
+                    k = issue_norm + '|' + first_cit
+                    if k in seen:
+                        continue
+                    seen.add(k)
+                except Exception:
+                    pass
+                out.append(it)
+            return out
+
+        # Exclude error-severity items from highlights and sort by severity/confidence
+        highlights_all = sorted([
+            x for x in data
+            if isinstance(x, dict) and str(x.get('severity','')).lower() != 'error'
+        ], key=lambda x: (-_sev(x), -float(x.get('confidence',0.0) or 0.0)))
+        highlights = _dedupe(highlights_all)[:3]
         def _ampel(all_findings: List[Dict[str,Any]]) -> str:
             if any(str(f.get('severity','')).lower() in ('critical','error') for f in all_findings):
                 return "KRITISCH"
@@ -416,7 +485,11 @@ class ExplainerAgent(BaseAgent):
             lines.append("- **Top‑3 Befunde**:")
             for i, h in enumerate(highlights, 1):
                 impact = (h.get('issue') or '')[:180]
-                lines.append(f"  - {i}. {impact} (Risk: {h.get('severity','')}, Conf: {float(h.get('confidence',0.0)):.2f})")
+                det_h = h.get('details') or {}
+                reasoning_inline = _min3(
+                    det_h.get('detailed_analysis') or det_h.get('constitutional_analysis') or det_h.get('eu_law_analysis') or h.get('explanation') or ''
+                )
+                lines.append(f"  - {i}. {impact} (Risk: {h.get('severity','')}) — Begründung: {reasoning_inline}")
         steps = _next_steps()
         if steps:
             lines.append("- **Sofort‑Next‑Steps**:")
@@ -438,6 +511,17 @@ class ExplainerAgent(BaseAgent):
                 flat_cits.extend([str(c) for c in (f.get('citations') or [])])
             from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
             canon = to_canonical_sources(resolve_links_for_citations(list(dict.fromkeys(flat_cits))[:20]))
+            if not canon:
+                # Fallback: scan within findings details for canonical_sources
+                try:
+                    for f in data:
+                        det = f.get('details') or {}
+                        for cs in (det.get('canonical_sources') or [])[:20]:
+                            if isinstance(cs, dict) and cs.get('canonical_uri'):
+                                meta = f" [{cs.get('publisher','')}{(' – ' + cs.get('version_date','')) if cs.get('version_date') else ''}]" if (cs.get('publisher') or cs.get('version_date')) else ""
+                                lines.append(f"- {cs.get('token')}: {cs.get('canonical_uri')}{meta}")
+                except Exception:
+                    pass
             for c in canon:
                 if c.get('canonical_uri'):
                     meta = f" [{c.get('publisher','')}{(' – ' + c.get('version_date','')) if c.get('version_date') else ''}]" if (c.get('publisher') or c.get('version_date')) else ""
@@ -447,9 +531,11 @@ class ExplainerAgent(BaseAgent):
 
         # Konfliktanalyse
         def _cards(title: str, items: List[Dict[str,Any]]):
-            if not items:
-                return
+            # Always emit the section heading for consistent layout
             lines.append(f"\n### {title}")
+            if not items:
+                lines.append("- Keine Befunde.")
+                return
             # Deduplicate by (normalized issue + first citation) to avoid repetition
             seen_keys: set[str] = set()
             unique: List[Dict[str, Any]] = []
@@ -487,6 +573,8 @@ class ExplainerAgent(BaseAgent):
         _cards("Vertikale Kollisionen", vertical)
         _cards("Temporale Kollisionen", temporal)
         _cards("Horizontale Kollisionen", horizontal)
+        # Fallback: show unklassifizierte, wenn Klassifikation fehlte
+        _cards("Unklassifizierte Kollisionen", others)
 
         # Lückenanalyse
         lines.append("\n## 5. Lückenanalyse (Gaps)")
@@ -516,6 +604,8 @@ class ExplainerAgent(BaseAgent):
                     q, u = qurl[0]
                     if q:
                         lines.append("- Original: " + (_q(q) + (f" ({u})" if u else "")))
+        else:
+            lines.append("- Keine expliziten Lückenbefunde identifiziert. Falls erwartet, prüfen Sie die Retrieval-Konfiguration und die Klassifikation der Findings.")
 
         # Handlungsempfehlungen (kurz, ohne Template‑Füller)
         lines.append("\n## 6. Handlungsempfehlungen (kurz)")
@@ -526,14 +616,63 @@ class ExplainerAgent(BaseAgent):
         if horizontal:
             lines.append("- Systematik/Terminologie harmonisieren; lex specialis klarstellen.")
 
+        # 6.1 Compliance‑Kalender (heuristisch aus Zitaten ableitbar – wie in HyDe_a)
+        try:
+            all_citations: List[str] = []
+            for f in data:
+                all_citations.extend([str(c) for c in (f.get('citations') or [])])
+            toks = "\n".join(all_citations).lower()
+            cal_items: List[str] = []
+            if '2018/1999' in toks or '32018r1999' in toks:
+                # Governance‑VO Art. 26(3) – 15. März Pflicht
+                cal_items.append("- Jährlich bis 15. März: Synchronisierung Inventare/Projektionen; nationale Fristen hierauf ausrichten (Art. 26 Abs. 3 VO (EU) 2018/1999).")
+            if '2018/842' in toks or '32018r0842' in toks:
+                # ESR Art. 9 – 2027/2032 Checks
+                cal_items.append("- 2027/2032: ESR‑Compliance‑Prüfungen (Art. 9 VO (EU) 2018/842) – nationale Aggregat‑Trigger rechtzeitig vorziehen und Korrekturmechanismen vorsehen.")
+            if cal_items:
+                lines.append("\n### 6.1 Compliance‑Kalender (Schlüsselanforderungen)")
+                lines.extend(cal_items)
+        except Exception:
+            pass
+
+        # 6.2 Konkrete Formulierungsvorschläge (Zielrichtung) – nur wenn passende Zitate vorhanden
+        try:
+            def _has(tok: str) -> bool:
+                return tok.lower() in toks
+            suggestions: List[str] = []
+            # § 5a ↔ Art. 26(3) Governance‑VO
+            if (('ksg' in toks and '§' in toks and '5a' in toks) or '§ 5a ksg' in toks) and ('2018/1999' in toks or '32018r1999' in toks):
+                suggestions.append("- § 5a Abs. 1 KSG: \"… bis spätestens zum 15. März eines jeden Jahres … in Übereinstimmung mit Art. 26 Abs. 3 VO (EU) 2018/1999 …\"")
+            # § 12 ↔ ESR Art. 9
+            if (('ksg' in toks and '§' in toks and '12' in toks) or '§ 12 ksg' in toks) and ('2018/842' in toks or '32018r0842' in toks):
+                suggestions.append("- § 12 KSG: Aggregierte ESR‑Konformitätsbewertung spätestens ab 2026/2027; ausdrücklicher Verweis auf Art. 9 VO (EU) 2018/842 (Prüfzyklen 2027/2032) samt Pflicht zu Sofortprogrammen.")
+            # § 3b ↔ LULUCF/EU‑Klimagesetz
+            if (('ksg' in toks and '§' in toks and '3b' in toks) or '§ 3b ksg' in toks) and (('2018/841' in toks or '32018r0841' in toks) or ('2021/1119' in toks or '32021r1119' in toks)):
+                suggestions.append("- § 3b KSG: Anrechnung technischer Senken nur MRV‑konform (VO (EU) 2018/841/2021/1119), Doppelzählungen ggü. LULUCF/ESR ausschließen, Register‑/Standard‑Bezug normieren.")
+            # § 13 ↔ BEHG/EU‑ETS 2
+            if (('ksg' in toks and '§' in toks and '13' in toks) or '§ 13 ksg' in toks) and ('behg' in toks):
+                suggestions.append("- § 13 KSG: Verbindliche LCC/LCA‑Methodik, standardisierte CO₂‑Kostensätze; Umgang mit Preisgleiswechsel (BEHG → EU‑ETS 2) regeln; vergaberechtlichen Vorrang (lex specialis) klarstellen.")
+            if suggestions:
+                lines.append("\n### 6.2 Konkrete Formulierungsvorschläge (Zielrichtung)")
+                lines.extend(suggestions)
+        except Exception:
+            pass
+
         # Evidenz‑ & Validierungsbilanz
         lines.append("\n## 7. Evidenz‑ & Validierungsbilanz")
         total = len(data)
         with_cits = sum(1 for f in data if f.get('citations'))
         lines.append(f"- Findings gesamt: {total}; mit Zitat(en): {with_cits}")
-        # Count blocked/downgraded if present in details
-        blocked = sum(1 for f in data if (f.get('abstained') or str(f.get('severity','')).lower()=='note'))
-        lines.append(f"- Down/Blocked: {blocked} (Policy: Pinpoint‑Pflicht)")
+        # Count blocked/downgraded by policy notes if present
+        try:
+            policy_downgrades = 0
+            for f in data:
+                det = f.get('details') or {}
+                if isinstance(det, dict) and (det.get('policy_note') or det.get('validation_warning')):
+                    policy_downgrades += 1
+            lines.append(f"- Down/Blocked (Policy/Downgrade): {policy_downgrades} (Policy: Pinpoint‑Pflicht)")
+        except Exception:
+            lines.append("- Down/Blocked: n/a (Policy: Pinpoint‑Pflicht)")
         lines.append("- Gate‑Hinweise: siehe unten (falls vorhanden).")
 
         # Quellenverzeichnis (kanonisch) – best‑effort reuse of overview
@@ -653,7 +792,20 @@ class ExplainerAgent(BaseAgent):
             
             # Add web context metadata to report
             md += self._append_web_search_metadata(web_search_metadata)
-            
+            # Optional: append conflict summary if present in findings web metadata
+            try:
+                conflict_notes = []
+                # best-effort: look for nli_conflict_check artifacts pushed by agents into findings details
+                for f in parsed_findings_data:
+                    det = f.get("details", {}) if isinstance(f, dict) else {}
+                    nli = det.get("nli_conflict_check") or {}
+                    if nli.get("has_conflict"):
+                        conflict_notes.append("Mind. ein Quellen‑Widerspruch erkannt; Bewertung unter Unsicherheit.")
+                if conflict_notes:
+                    md += "\n\n> Hinweis (Deep‑Research): " + " "; md  # benign no-op to keep formatting stable
+                    md += "\n> " + " | ".join(conflict_notes)
+            except Exception:
+                pass
         else:
             logger.log_agent_progress("EXPLAINER", "Generating standard report without web context")
             if custom_prompt:
@@ -1574,6 +1726,10 @@ class ExplainerAgent(BaseAgent):
         We synthesize from finding.issue and details.detailed_analysis/explanation when available."""
         try:
             import re
+            # Deduplicate compact explanations to avoid repeated filler blocks
+            def _sig(text: str) -> str:
+                t = re.sub(r"\s+", " ", (text or "").strip().lower())
+                return t[:220]
             def _take_text(f):
                 if not isinstance(f, dict):
                     return ""
@@ -1581,6 +1737,7 @@ class ExplainerAgent(BaseAgent):
                 cand = det.get('detailed_analysis') or det.get('constitutional_analysis') or det.get('eu_law_analysis') or f.get('explanation') or f.get('issue') or ""
                 return str(cand)
             blocks = []
+            seen: set[str] = set()
             for f in findings_data[:6]:
                 txt = _take_text(f)
                 if not txt:
@@ -1592,7 +1749,12 @@ class ExplainerAgent(BaseAgent):
                     if issue and issue not in sentences:
                         sentences.append(issue)
                     sentences = [s for s in sentences if s.strip()][:3]
-                blocks.append(" ".join(sentences[:3]))
+                block = " ".join(sentences[:3])
+                signature = _sig(block)
+                if signature in seen:
+                    continue
+                seen.add(signature)
+                blocks.append(block)
             if not blocks:
                 return md
             addon = ["\n\n---\n### Konfliktbegründungen (kompakt)"]

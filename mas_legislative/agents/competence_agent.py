@@ -16,6 +16,7 @@ from mas_legislative.agents.base import BaseAgent, Finding, AgentScratchpad
 from mas_legislative.config import *
 from mas_legislative.tools.retrieval import robust_smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
 from mas_legislative.tools.tavily_search import tavily_search
+from mas_legislative.tools.deep_verify import nli_pairwise_conflicts
 from mas_legislative.utils.logger import logger
 from langgraph.graph import MessageGraph, END
 from mas_legislative.utils.prompt_loader import load_prompt
@@ -123,10 +124,12 @@ class CompetenceAgent(BaseAgent):
             "research_mode": scratchpad.research_mode,
         })
 
-        # Retrieval across bundesgesetze; include eu_law when EU indicators present
-        cols = [QDRANT_COLLECTION]
-        if any(k in chunk.lower() for k in ["eu", "richtlinie", "verordnung (eu)", "aeuv", "tfeu"]):
-            cols.append(EU_LAW_COLLECTION)
+        # Strict per‑agent collections (policy from config)
+        try:
+            from mas_legislative.config import get_agent_collections as _get_cols
+            cols = _get_cols("COMPETENCE_AGENT")
+        except Exception:
+            cols = [QDRANT_COLLECTION]
         rs = robust_smart_collection_search(
             query=chunk,
             collections=cols,

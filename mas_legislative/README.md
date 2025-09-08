@@ -215,6 +215,43 @@ Guarantees and contracts:
 - Hierarchy labels are explicitly carried (`gg_supremacy`, `eu_primacy`, …)
 - Canonical links are resolved deterministically (Gesetze‑im‑Internet, EUR‑Lex/CELEX, Curia/BVerfG)
 
+#### Per‑Agent Retrieval Rationale (Why / What / When)
+
+This section specifies, for each agent, (1) why its retrieval scope is restricted, (2) which concrete data it must collect to satisfy evidence‑level requirements, and (3) when it escalates from Qdrant collections to web search and deep research. The policy is enforced centrally via `config.py` (`AGENT_COLLECTIONS_POLICY`, `get_agent_collections`, `get_agent_collection_weights`) and applied in the graph’s agent node (planner selections are intersected with the agent’s allowed set).
+
+- Why (principles)
+  - Evidence‑first legal analysis requires pinpoint citations and authoritative canonicals; restricting sources by agent domain improves precision, reduces unsupported claims, and stabilizes audits (LRAGE; Handbuch der Rechtsförmlichkeit).
+  - Domain‑appropriate retrieval increases early precision before judge/refinement, while still allowing guided escalation when metrics indicate gaps (CoVe/verification patterns; BEIR/reranking gains).
+
+- What (data obligations per agent)
+  - AdvancedCollisionDetector (collections: `bundesgesetze` + `eu_law`): conflicting passages (DE/EU), norm hierarchy (lex superior/specialis/posterior), anchors/pinpoints (Art./§ + Abs./Satz or ECLI+Rn.), canonicals (EUR‑Lex, gesetze‑im‑internet), short evidence windows.
+  - ConstitutionEUVerifier (collections: `bundesgesetze` + `eu_law`): constitutional analysis (GG) + EU‑law analysis (CELEX/Art.), implementing duties/primacy rationale, ECLI/Rn. where case law is used; canonicals for all citations.
+  - AdvancedDelegationChecker (collections: `bundesgesetze`): Art. 80 GG (Inhalt/Zweck/Ausmaß), Zitiergebot, delegated act boundaries, BVerfG precedents (ECLI/Rn.) as needed; canonicals for GG/statutes.
+  - AdvancedTemporalLogicAgent (collections: `bundesgesetze`): enactment/temporal provisions, transition clauses, version tags; pinpoints and canonicals for temporal norms.
+  - AdvancedStructureAgent (collections: `bundesgesetze`): definitions/glossary blocks, reference technique (Verweisungen), scope/addressates; pinpoints for definitional clauses; canonicals.
+  - AdvancedLanguageReviewer (collections: `bundesgesetze`): terminology consistency, clarity metrics, cross‑references; where terms imply legal effects, cite the governing definition/paragraph.
+  - FundamentalRightsAgent (collections: `bundesgesetze`): Schutzbereich/Eingriff/Rechtfertigung (Verhältnismäßigkeit), Art. 19 Abs. 1 S. 2 GG; BVerfG precedents (ECLI/Rn.) only when needed; canonicals for norms and cases.
+  - CompetenceAgent (collections: `bundesgesetze` + `eu_law`): Bund/Länder/EU competence mapping (Art. 30, 70–74, 72 GG; Art. 23 GG; AEUV), doctrine/hierarchy labels; pinpoints + canonicals.
+
+- When (source selection logic)
+  - FAISS PDF layer: always used to build intra‑PDF context; never substitutes authoritative external sources for citations.
+  - Qdrant collections: baseline retrieval strictly limited to each agent’s allowed set (as above). Planner‑selected collections are intersected with the agent’s policy.
+  - Web search (Tavily) escalation: triggered when metrics/judge indicate gaps (e.g., TAS=0, missing canonicals/dual evidence, low overall_confidence) or domain triggers (e.g., vertical collision → EuGH/BGH). Sources are filtered to official domains (EUR‑Lex/Curia; gesetze‑im‑internet/BVerfG).
+  - Deep research: used by Constitution/EU and Collision when judge guidance requires retry_deep or confidence remains low after baseline retrieval; complements, never replaces, collection evidence.
+  - Runtime Judge guidance: `retrieval_plan` may raise `top_k`, flip reranker/meta filters, or add queries; the graph executes the plan but still enforces the agent’s collection policy.
+
+- Implementation pointers
+  - `config.py`: `AGENT_COLLECTIONS_POLICY`, `get_agent_collections`, `get_agent_collection_weights` (supports env overrides per agent).
+  - `graph/mas_graph_faiss.py`: agent node intersects planner collections with allowed sets; applies default weights when needed.
+  - Agents with direct retrieval now defer to the policy (e.g., Competence, FundamentalRights, Collision).
+
+Scientific rationale (APA, short):
+- Park, M., Oh, H., Choi, E., & Hwang, W. (2025). LRAGE: Legal Retrieval‑Augmented Generation Evaluation Tool. arXiv:2504.01840. "Evidence‑level evaluation at citation granularity … reduces unsupported claims."
+- Dhuliawala, S., Komeili, M., Xu, J., et al. (2023). Chain‑of‑Verification Reduces Hallucination in LLMs. arXiv:2309.11495. "Parallel verification reduces hallucinations by 35–50%."
+- Nogueira, R., & Cho, K. (2019). Passage re‑ranking with BERT. arXiv:1901.04085. "Re‑ranking substantially improves ranking quality."
+- Thakur, N., Reimers, N., et al. (2021). BEIR benchmark. arXiv:2104.08663. "Cross‑encoders consistently improve top‑K precision across datasets."
+- Bundesministerium der Justiz (2022). Handbuch der Rechtsförmlichkeit (3. Aufl.). "Begründungs‑ und Zitierpflichten sichern Nachvollziehbarkeit."
+
 Sequence: Collision → Judge → Router → Support agents → Validation → Explainer.
 
 ### Unklare Rechtsbegriffe (Vagheitsmanagement)
@@ -1246,6 +1283,18 @@ The system generates comprehensive reports with the following structure, optimiz
 6. **Performance Transparency**: Technical metrics demonstrating analysis quality
 7. **O3-Reasoning Traces**: Detailed logical reasoning for complex legal conclusions
 8. **Quellenprüfspur (Audit-Trail)**: Jede inhaltliche Aussage erhält eine Trace‑ID, die bis zur Quelle (Canonicals) rückverweist. Pro Befund wird eine kompakte Tabelle/Fußnotenliste gerendert mit Quelle (Gesetz/Urteil), exakter Fundstelle, Abrufzeitpunkt und Overlap‑Score (Jaccard/Embedding). Bei Querverweisen zeigt die Zitierkette (A → B → C) die Belegkette. Die Overlap‑Labels (verbatim/quellen‑nah/frei) fließen zudem in die Begründungssektion ein.
+
+### **Deep‑Research Features (neu, 2025‑09)**
+
+- **Explizite Multi‑Hop‑Web‑Ketten**: Tavily‑gestützt mit Domain‑Whitelist (EUR‑Lex, Curia, BVerfG/juris, gesetze‑im‑internet). Begrenztes Follow‑Up von Folgelinks auf autoritativen Seiten.
+- **Snapshots & Hashing**: Jede geladene Seite wird als Text‑Snapshot mit `sha256` gespeichert (Audit‑Pfad in `reports/web_snapshots/`).
+- **ECLI+Rn.‑Verifikation aus Volltexten**: Rechtsprechungs‑Pinpoints werden direkt aus dem Seiteninhalt extrahiert und in die Findings projiziert.
+- **NLI‑Konfliktprüfung**: Pairwise Claim‑vs‑Source‑Check (LLM‑NLI, heuristische Fallbacks). Bei Widerspruch wird automatisch ein fokussierter Folge‑Hop ausgelöst.
+- **Agenten‑Integration**: ConstitutionEUVerifier (Low‑Confidence‑gesteuert), CollisionDetector, DelegationChecker, TemporalAgent, StructureAgent, LanguageReviewer, CompetenceAgent (jeweils nach der Standardanalyse mit NLI‑Hook und Follow‑Up). Explainer markiert Konflikthinweise im Report und übernimmt ECLI/Rn./Snapshots.
+
+> Wissenschaftliche Begründung (APA):
+> Dhuliawala, S., Komeili, M., Xu, J., Raileanu, R., Li, X., Celikyilmaz, A., & Weston, J. (2023). Chain‑of‑Verification reduces hallucination in large language models. arXiv:2309.11495.
+> Asai, A., et al. (2023). Self‑RAG: Learning to retrieve, generate, and verify. arXiv:2310.11511.
 
 ## Deep‑Research Pipeline (brief)
 

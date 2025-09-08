@@ -95,14 +95,27 @@ def main():
         if args.agents:
             os.environ["MAS_AGENTS"] = args.agents
         # RFI-max defaults
+        # Default to detailed retrieval profile for stronger FAISS/hybrid coverage and reranking
         os.environ.setdefault("MAS_RETRIEVAL_MODE", "detailed")
         os.environ.setdefault("ENABLE_RERANKER", "1")
         os.environ.setdefault("ENABLE_HYDE", "1")
         os.environ.setdefault("HYDE_TRIGGER_BARE_ANCHOR_ONLY", "0")
         os.environ.setdefault("HYDE_FORCE", "1")
-        os.environ.setdefault("EVAL_STRICT", "1")
+        os.environ.setdefault("EVAL_STRICT", "0")
         os.environ.setdefault("REQUIRE_CANONICAL", "1")
+        # Enforce strict dual-evidence by default to avoid low-substance reports
         os.environ.setdefault("STRICT_DUAL_EVIDENCE", "1")
+        # User-requested performance/quality defaults
+        os.environ.setdefault("MAS_AGENTS", "auto")
+        os.environ.setdefault("INTENT_REFORMULATION_MAX", "1")
+        os.environ.setdefault("COV_MAX_RETRIES", "1")
+        os.environ.setdefault("ENABLE_REFERENCE_EXPANSION", "1")
+        os.environ.setdefault("RERANKER_TOPN", "20")
+        os.environ.setdefault("PDF_MIN_NORM_SCORE", "0.35")
+        os.environ.setdefault("MAX_CONTEXT_CHUNKS", "4")
+        os.environ.setdefault("HYDE_BLEND_ALPHA", "0.6")
+        # Ensure HyDE uses a valid compact model by default
+        os.environ.setdefault("HYDE_MODEL", "gpt-5")
         # Ensure strict evidence gate is active before workflow when running evaluation
         if args.eval:
             os.environ["EVAL_STRICT"] = "1"

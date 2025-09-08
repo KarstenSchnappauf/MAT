@@ -440,8 +440,13 @@ class PDFVectorStore:
             # Chapters/Sections
             (r"^Kapitel\s+\d+[\s\S]*?(?=\nKapitel|\nAbschnitt|\Z)", "chapter"),
             (r"^Abschnitt\s+\d+[\s\S]*?(?=\nAbschnitt|\nKapitel|\Z)", "section"),
+            # Books/Parts (Buch/Teil)
+            (r"^Buch\s+\w+[\s\S]*?(?=\nBuch|\nTeil|\Z)", "book"),
+            (r"^Teil\s+\w+[\s\S]*?(?=\nTeil|\nBuch|\Z)", "part"),
             # Footnotes blocks (heuristic)
             (r"^(?:Fußnoten?|Fussnoten?|Fn\.)[\s\S]*?(?=\n\n|\Z)", "footnote"),
+            # Numbered lists / paragraphs
+            (r"^(?:\d+\.|\([a-zA-Z]\)|[a-zA-Z]\))[\s\S]*?(?=\n(?:\d+\.|\([a-zA-Z]\)|[a-zA-Z]\))|\Z)", "listitem"),
         ]
 
         flags = re.IGNORECASE | re.MULTILINE

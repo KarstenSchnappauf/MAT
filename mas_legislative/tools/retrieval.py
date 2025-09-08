@@ -1024,44 +1024,32 @@ def to_retrieval_items(results: List[Dict]) -> List[RetrievalItem]:
     for i, r in enumerate(results):
         doc_id = str(r.get("id", ""))
         collection = r.get("collection_type") or r.get("source_collection") or "bundesgesetze"
-        # ENHANCED HyDE diagnostics propagation for HY metric calculation
+        # ENHANCED HyDE diagnostics propagation for HY metric calculation (safe, no external deps)
         _meta = dict(r.get("metadata", {}) or {})
         try:
             hyde_keys = [
                 "hyde_used",
                 "hyde_text_len",
-                "hyde_alpha", 
+                "hyde_alpha",
                 "hyde_cos_base_hyde",
                 "hyde_cos_base_blended",
             ]
-            
-            # FORCE HyDE metadata into both metadata AND top-level for RFI calculation
+            # Build/extend diagnostics from fields present in the result row
             diag = _meta.get("retrieval_diagnostics", {}) or {}
-            
-            # Propagate from hyde_info (current query context)
             for k in hyde_keys:
-                if k in hyde_info:
-                    diag[k] = hyde_info[k]
-                    r[k] = hyde_info[k]  # Also add to top-level for direct RFI access
-            
-            # Also check if already present in result
-            if any(k in r for k in hyde_keys):
-                for k in hyde_keys:
-                    if k in r:
-                        diag[k] = r.get(k)
-            
+                if k in r:
+                    diag[k] = r.get(k)
             _meta["retrieval_diagnostics"] = diag
-            
-            # ENSURE hyde_used is always present at top-level for HY calculation
-            if "hyde_used" not in r:
-                r["hyde_used"] = use_hyde
-            if "hyde_text_len" not in r:
-                r["hyde_text_len"] = hyde_info.get("hyde_text_len", 0)
-                
         except Exception:
-            # FORCE basic HyDE info even on metadata error
-            r["hyde_used"] = use_hyde
-            r["hyde_text_len"] = hyde_info.get("hyde_text_len", 0)
+            pass
+
+        # Local HyDE fallbacks for item construction
+        _hyde_used = bool(r.get("hyde_used", False))
+        _hyde_text_len = int(r.get("hyde_text_len", 0) or 0)
+        try:
+            _hyde_alpha = float(r.get("hyde_alpha", HYDE_BLEND_ALPHA) or HYDE_BLEND_ALPHA)
+        except Exception:
+            _hyde_alpha = HYDE_BLEND_ALPHA
         item = RetrievalItem(
             doc_id=doc_id,
             collection=collection,
@@ -1075,9 +1063,9 @@ def to_retrieval_items(results: List[Dict]) -> List[RetrievalItem]:
             # Enhanced fields for RFI telemetry
             normalized_score=float(r.get("normalized_score", r.get("weighted_score", r.get("score", 0.0))) or 0.0),
             weighted_score=float(r.get("weighted_score", r.get("score", 0.0)) or 0.0),
-            hyde_used=bool(r.get("hyde_used", False)),
-            hyde_text_len=int(r.get("hyde_text_len", 0) or 0),
-            hyde_alpha=float(r.get("hyde_alpha", HYDE_BLEND_ALPHA) or HYDE_BLEND_ALPHA),
+            hyde_used=_hyde_used,
+            hyde_text_len=_hyde_text_len,
+            hyde_alpha=_hyde_alpha,
         )
         items.append(item)
     return items

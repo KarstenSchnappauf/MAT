@@ -53,11 +53,14 @@ EVIDENCE_WINDOW_TOKENS = int(os.getenv("EVIDENCE_WINDOW_TOKENS", "40"))
 EVIDENCE_FUZZY_THRESHOLD = float(os.getenv("EVIDENCE_FUZZY_THRESHOLD", "0.72"))
 EVIDENCE_FUZZY_THRESHOLD_RN = float(os.getenv("EVIDENCE_FUZZY_THRESHOLD_RN", "0.62"))
 REQUIRE_PINPOINT_IN_QUERY = int(os.getenv("REQUIRE_PINPOINT_IN_QUERY", "1"))
+# Enforce dual-evidence by default to reach HyDe_a-level rigor
 STRICT_DUAL_EVIDENCE = int(os.getenv("STRICT_DUAL_EVIDENCE", "1"))
 
 # Canonical link policy
 REQUIRE_CANONICAL = int(os.getenv("REQUIRE_CANONICAL", "1"))
+# Keep strict to avoid mirror-only citations surfacing in reports
 CANONICAL_STRICT = int(os.getenv("CANONICAL_STRICT", "1"))
+# Require ECLI/Randnummer for case-law by default
 REQUIRE_ECLI_RN = int(os.getenv("REQUIRE_ECLI_RN", "1"))
 
 # Retrieval
@@ -103,7 +106,9 @@ INTENT_REFORMULATION_MAX = int(os.getenv("INTENT_REFORMULATION_MAX", "2"))
 # - HYDE_BLEND_ALPHA: weight for HyDE vector when blending with original query embedding (0..1)
 # - HYDE_ALLOW_GENERAL: allow HyDE for general queries (ENABLED for maximum HY coverage)
 ENABLE_HYDE = int(os.getenv("ENABLE_HYDE", "1"))
-HYDE_MODEL = os.getenv("HYDE_MODEL", "o3-mini")
+# Use a reliable, available model per project policy
+# Defaulting to gpt-5 avoids nonexistent/minimal variants that can return empty content
+HYDE_MODEL = os.getenv("HYDE_MODEL", "gpt-5")
 HYDE_MAX_TOKENS = int(os.getenv("HYDE_MAX_TOKENS", "120"))
 HYDE_TRIGGER_BARE_ANCHOR_ONLY = int(os.getenv("HYDE_TRIGGER_BARE_ANCHOR_ONLY", "0"))  # Changed from 1 to 0
 HYDE_BLEND_ALPHA = float(os.getenv("HYDE_BLEND_ALPHA", "0.7"))
@@ -317,3 +322,80 @@ def get_agent_model(agent_key: str) -> str:
 def get_agent_effort(agent_key: str) -> str:
     key = (agent_key or "").upper()
     return AGENT_EFFORT_MAP.get(key, REASONING_EFFORT)
+
+# ------------------------------
+# Per‑Agent Retrieval Collections Policy
+# ------------------------------
+# Strictly limit which Qdrant collections each agent is allowed to query.
+# Keys must be uppercased (logger normalization) and match entries in AGENT_MODEL_MAP/AGENT_EFFORT_MAP.
+# Collections supported: "bundesgesetze" and "eu_law".
+AGENT_COLLECTIONS_POLICY: dict[str, list[str]] = {
+    # Collision detection spans DE↔EU by definition
+    "ADVANCED_COLLISION_DETECTOR": [QDRANT_COLLECTION, "eu_law"],
+    # EU/Constitution verifier needs both contexts
+    "CONSTITUTION_EU_VERIFIER": [QDRANT_COLLECTION, "eu_law"],
+    # Delegation (Art. 80 GG) is constitutional German law
+    "ADVANCED_DELEGATION_CHECKER": [QDRANT_COLLECTION],
+    # Temporal logic for German statutes
+    "ADVANCED_TEMPORAL_AGENT": [QDRANT_COLLECTION],
+    # Structure/technique analysis on German drafting
+    "ADVANCED_STRUCTURE_AGENT": [QDRANT_COLLECTION],
+    # Language/terminology consistency within German-law context
+    "ADVANCED_LANGUAGE_REVIEWER": [QDRANT_COLLECTION],
+    # Grundrechte per GG
+    "FUNDAMENTAL_RIGHTS_AGENT": [QDRANT_COLLECTION],
+    # Kompetenz includes Bund/Länder/EU – allow both
+    "COMPETENCE_AGENT": [QDRANT_COLLECTION, "eu_law"],
+}
+
+def _env_list(key: str) -> list[str]:
+    v = os.getenv(key, "").strip()
+    if not v:
+        return []
+    return [p.strip() for p in v.split(",") if p.strip()]
+
+def get_agent_collections(agent_key: str) -> list[str]:
+    """Return allowed collections for the given agent, honoring env overrides.
+
+    Optional environment override (comma-separated):
+      MAS_AGENT_<AGENT_KEY>_COLLECTIONS=bundesgesetze,eu_law
+    """
+    key = (agent_key or "").upper()
+    override = _env_list(f"MAS_AGENT_{key}_COLLECTIONS")
+    if override:
+        # Validate against known collections
+        valid = []
+        for c in override:
+            if c in (QDRANT_COLLECTION, "eu_law"):
+                valid.append(c)
+        return valid or [QDRANT_COLLECTION]
+    return list(AGENT_COLLECTIONS_POLICY.get(key, [QDRANT_COLLECTION]))
+
+def get_agent_collection_weights(agent_key: str) -> dict[str, float]:
+    """Default weights: equal distribution across allowed collections.
+    Allows override via MAS_AGENT_<AGENT_KEY>_COLLECTION_WEIGHTS="bundesgesetze:0.7,eu_law:0.3".
+    """
+    key = (agent_key or "").upper()
+    weights_raw = os.getenv(f"MAS_AGENT_{key}_COLLECTION_WEIGHTS", "").strip()
+    cols = get_agent_collections(agent_key)
+    if weights_raw:
+        out: dict[str, float] = {}
+        for part in weights_raw.split(","):
+            if ":" in part:
+                name, val = part.split(":", 1)
+                name = name.strip()
+                try:
+                    valf = float(val.strip())
+                except Exception:
+                    continue
+                if name in cols:
+                    out[name] = valf
+        if out:
+            # Normalize to sum=1.0
+            s = sum(out.values()) or 1.0
+            return {k: (v / s) for k, v in out.items()}
+    # Equal weights
+    if not cols:
+        return {}
+    base = 1.0 / float(len(cols))
+    return {c: base for c in cols}

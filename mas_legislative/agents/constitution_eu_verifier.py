@@ -37,11 +37,10 @@ class ConstitutionEUVerifier(BaseAgent):
             "EU‑Recht nur, wenn unmittelbar entscheidungserheblich; sonst als Kontext notieren. "
             "Bevorzuge autoritative Quellen (BVerfG, BGH, EuGH/Curia, EUR‑Lex) und beachte Aktualität der Rechtsprechung. "
             "Antworte als JSON: { 'issue': str, 'confidence': 0-1, 'norm_refs': list, 'citations': list, 'hierarchy': str, 'remedy': str }\n\n"
-            "PINPOINT & QUERY-KONSTRUKTION (verpflichtend):\n"
-            "- Extrahiere juristische Anker (Art./§/Abs./Satz/Rn./ECLI/CELEX) aus DRAFT_CHUNK und RETRIEVED_CONTEXT.\n"
-            "- Nutze vorhandene LAW-HINTS aus Klammerpräfixen (z. B. [KSG], [BHO]) und 'parent_law' um die Zitation zu vervollständigen.\n"
-            "- Baue aus dem stärksten Anker eine kanonische Pinpoint-Zeichenkette (z. B. '§ 4 Abs. 1 S. 2 KSG' oder 'Art. 23 Abs. 1 AEUV').\n"
-            "- Gib diese Pinpoints in 'citations' zurück und halte 'details.anchors' synchron.\n"
+            "DEEP‑RESEARCH VERHALTEN (verpflichtend):\n"
+            "- Verfolge Folgelinks auf autoritativen Seiten (begrenzt) und nutze Snapshot‑Belege (sha256, Pfad) für Audit.\n"
+            "- Prüfe Widersprüche zwischen Quellen (NLI/Cross‑Check) und löse bei Konflikt eine Folge‑Recherche aus.\n"
+            "- Verifiziere Rechtsprechung anhand Volltext: ECLI+Randnummer; projiziere Rn. in citations.\n"
         )
         # Sanitize braces in system prompt to avoid ChatPromptTemplate variable parsing
         try:
@@ -81,15 +80,20 @@ class ConstitutionEUVerifier(BaseAgent):
         # Enhanced prompt for comprehensive analysis
         self.comprehensive_prompt = ChatPromptTemplate.from_messages([
             ("system", (
-                "Du führst eine umfassende Verfassungs- und EU-Rechtsprüfung durch. "
-                "Du hast Zugriff auf deutsche Gesetze UND EU-Recht. Nutze beide Quellen optimal. "
-                "Für Themen mit verfügbaren Hard‑Truths (z. B. Incident/Bußgelder/Governance/Kategorien) sind EU‑Pinpoints"
-                " (Art./Abs.) UND nationale Pinpoints (§/Abs.) ZWINGEND zu nennen und gegen Kernvorgaben zu prüfen. "
+                "Du führst eine umfassende Verfassungs- und EU-Rechtsprüfung durch mit Zugriff auf deutsche Gesetze UND EU-Recht. "
+                "Nutze beide Quellen optimal und berücksichtige dabei BESONDERS die spezifischen Benutzeranweisungen. "
+                "Fokussiere auf die vom Benutzer gewünschten Aspekte der Analyse. "
                 "Antworte als JSON: {{'issue': str, 'confidence': 0-1, 'norm_refs': list, 'severity': str, "
-                "'constitutional_analysis': str, 'eu_law_analysis': str, 'final_assessment': str, "
-                "'remedy': 'amend|narrow-interpret|disapply', 'hierarchy': 'eu_primacy|lex_specialis|lex_posterior|gg_supremacy'}}"
+                "'constitutional_analysis': str, 'eu_law_analysis': str, 'custom_focus_analysis': str, 'final_assessment': str}}"
             )),
-            ("user", "DRAFT_CHUNK:\n{chunk}\n---\nDE_CONTEXT:\n{de_context}\n---\nEU_CONTEXT:\n{eu_context}")
+            ("user", (
+                "DRAFT_CHUNK:\n{chunk}\n---\n"
+                "DE_CONTEXT:\n{de_context}\n---\n"
+                "EU_CONTEXT:\n{eu_context}\n---\n"
+                "SPEZIFISCHE_BENUTZERANWEISUNGEN:\n{custom_instructions}\n\n"
+                "Führe eine umfassende Analyse durch, die beide Rechtsquellen berücksichtigt und "
+                "dabei BESONDERS auf die spezifischen Benutzeranweisungen eingeht."
+            ))
         ])
 
         # Reasoning best practices (o3): JSON‑Zwang & Doppel‑Evidenz in Constraints
@@ -933,69 +937,43 @@ class ConstitutionEUVerifier(BaseAgent):
                                 custom_prompt: str = "") -> Tuple[Finding, Dict[str, Any]]:
         """
         Enhanced run method with optional web search integration
-        
-        Args:
-            chunk: Text chunk to analyze
-            collections: Collections to search
-            collection_weights: Weights for different collections
-            enable_web_search: Whether to enable web search for low-confidence findings
-            
-        Returns:
-            Tuple of (Finding, search_context) with potential web enhancement
         """
         logger.log_agent_start("CONSTITUTION_EU_VERIFIER", "web_enhanced_analysis", {
             "collections": collections,
             "web_search_enabled": enable_web_search,
             "chunk_preview": chunk[:150]
         })
-        
-        # Perform standard collection-based analysis first
         finding, search_context = self.run_with_collections(chunk, collections, collection_weights, custom_prompt)
-        
-        # Check if web enhancement is beneficial
-        if (enable_web_search and 
-            finding.confidence_metrics and 
-            finding.confidence_metrics.overall_confidence < 0.6):
-            
+        if (enable_web_search and finding.confidence_metrics and finding.confidence_metrics.overall_confidence < 0.6):
             logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Low confidence detected", 
                                     f"Attempting web enhancement (confidence: {finding.confidence_metrics.overall_confidence:.2f})")
-            
-            # Get additional web context
             web_context = self._get_web_based_eu_context(chunk)
-            
             if web_context:
-                # Re-analyze with enhanced context including web information
                 enhanced_finding = self._analyze_with_web_context(chunk, finding, web_context)
-                
                 if enhanced_finding and enhanced_finding.confidence > finding.confidence:
-                    logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Web enhancement successful", 
-                                            f"Confidence improved: {finding.confidence:.2f} → {enhanced_finding.confidence:.2f}")
-                    
-                    # Update search context to include web enhancement info
-                    search_context["web_enhancement"] = {
-                        "applied": True,
-                        "confidence_improvement": enhanced_finding.confidence - finding.confidence,
-                        "web_context_length": len(web_context)
-                    }
-                    
-                    return enhanced_finding, search_context
-                else:
-                    logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Web enhancement did not improve results")
-            else:
-                logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "No web context available for enhancement")
-        
-        # Add web enhancement status to search context
-        search_context["web_enhancement"] = {
-            "applied": False,
-            "reason": "confidence_sufficient" if not enable_web_search or finding.confidence >= 0.6 else "no_web_context"
-        }
-        
-        logger.log_agent_output("CONSTITUTION_EU_VERIFIER", "web_enhanced_analysis", {
-            "final_confidence": finding.confidence,
-            "web_enhancement_applied": search_context["web_enhancement"]["applied"],
-            "analysis_successful": True
-        })
-        
+                    finding = enhanced_finding
+                    search_context.setdefault("web_enhancement", {})["applied"] = True
+            # NLI conflict check + optional multi-hop follow-up
+            try:
+                from mas_legislative.tools.tavily_search import tavily_search
+                from mas_legislative.tools.deep_verify import nli_pairwise_conflicts
+                # build simple claim from issue + main analysis text
+                claim = (finding.issue or "") + "\n" + str((finding.details or {}).get("eu_law_analysis", ""))
+                web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
+                sources = web.get("results", [])
+                nli = nli_pairwise_conflicts(claim, sources)
+                search_context["nli_conflict_check"] = nli
+                if nli.get("has_conflict"):
+                    logger.log_agent_progress("CONSTITUTION_EU_VERIFIER", "Conflict detected; issuing follow-up hop")
+                    web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
+                    # Optionally, re-run analysis with appended web context
+                    if web2.get("results"):
+                        extra_ctx = "\n\n".join([str(r.get("content", ""))[:400] for r in web2["results"][:3]])
+                        maybe = self._analyze_with_web_context(chunk, finding, (web_context or "") + "\n\n" + extra_ctx)
+                        if maybe and maybe.confidence >= finding.confidence:
+                            finding = maybe
+            except Exception:
+                pass
         return finding, search_context
 
     def _analyze_with_web_context(self, chunk: str, original_finding: Finding, web_context: str) -> Optional[Finding]:

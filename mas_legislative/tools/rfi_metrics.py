@@ -38,16 +38,38 @@ def _is_pinpoint_token(tok: str) -> bool:
 
 def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
     """Compute Retrieval Fitness Index metrics from the graph final state.
-
+    
     Returns a dict with per-metric values in [0,1] and a composite RFI.
     """
+    # Be resilient to non-dict inputs
+    if not isinstance(state, dict):
+        try:
+            state = dict(state)  # type: ignore[arg-type]
+        except Exception:
+            state = {}
+    
     vf: List[Dict[str, Any]] = state.get("validated_findings") or state.get("findings") or []
     audit_retrieval: List[Dict[str, Any]] = state.get("audit_retrieval") or []
 
     # 1) PAC: PDF Anchor Coverage — weighted by similarity quality, not binary
     pac_scores = []
+    # Optional PDF text for fallback exact‑anchor check
+    try:
+        pdf_text_blob = str(state.get("pdf_text", "") or "")
+    except Exception:
+        pdf_text_blob = ""
     for f in vf:
-        det = (f.get("details") or {}) if isinstance(f, dict) else {}
+        # Accept dict or Pydantic object
+        if isinstance(f, dict):
+            det = (f.get("details") or {})
+        else:
+            try:
+                det = getattr(f, "details", {}) or {}
+            except Exception:
+                det = {}
+        # Guard: details must be a mapping for downstream .get usage
+        if not isinstance(det, dict):
+            det = {}
         psm = det.get("pdf_section_matches") or {}
         sims = psm.get("similarities") or []
         
@@ -71,7 +93,33 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
             else:
                 finding_pac = 0.0
         else:
+            # Fallbacks: try to infer PAC from anchors/citations presence in PDF text, or evidence snippets
             finding_pac = 0.0
+            try:
+                dloc = det if isinstance(det, dict) else {}
+                anchors = []
+                try:
+                    anchors = [str(a) for a in (dloc.get("anchors") or []) if isinstance(a, (str, int))]
+                except Exception:
+                    anchors = []
+                cits = []
+                try:
+                    cits = [str(c) for c in ((f.get("citations") if isinstance(f, dict) else getattr(f, "citations", []) ) or [])]
+                except Exception:
+                    cits = []
+                # Exact substring match of any anchor/citation token in pdf_text → treat as perfect PAC
+                if pdf_text_blob and (anchors or cits):
+                    tokens = anchors + cits
+                    if any((t and t in pdf_text_blob) for t in tokens):
+                        finding_pac = 1.0
+                # Otherwise, presence of evidence snippet/quote_span → partial credit
+                if finding_pac == 0.0:
+                    es = dloc.get("evidence_snippet") or {}
+                    qs = dloc.get("quote_span") or {}
+                    if (isinstance(es, dict) and es.get("target")) or (isinstance(qs, dict) and qs.get("text")):
+                        finding_pac = 0.6
+            except Exception:
+                finding_pac = 0.0
         
         pac_scores.append(finding_pac)
     
@@ -109,9 +157,29 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
     # 3) LMR: Law-hint/ECLI/CELEX Match Rate — weighted by pinpoint quality
     lmr_scores = []
     for f in vf:
-        cits = []
+        # Citations from dict or object (union with details.citations)
+        cits: List[str] = []
+        details_cits: List[str] = []
         if isinstance(f, dict):
             cits = [str(c) for c in (f.get("citations") or [])]
+            try:
+                det = f.get("details") or {}
+                if isinstance(det, dict):
+                    details_cits = [str(c) for c in (det.get("citations") or [])]
+            except Exception:
+                pass
+        else:
+            try:
+                cits = [str(c) for c in (getattr(f, "citations", []) or [])]
+            except Exception:
+                cits = []
+            try:
+                det = getattr(f, "details", {}) or {}
+                if isinstance(det, dict):
+                    details_cits = [str(c) for c in (det.get("citations") or [])]
+            except Exception:
+                details_cits = []
+        cits = list({*cits, *details_cits})
         
         if not cits:
             lmr_scores.append(0.0)
@@ -158,9 +226,17 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
     # 4) CRR: Canonical Resolution Rate — weighted by URL quality and specificity
     crr_scores = []
     for f in vf:
-        canon = []
+        # Canonical sources from dict or object
         if isinstance(f, dict):
             canon = f.get("canonical_sources") or []
+        else:
+            try:
+                canon = getattr(f, "canonical_sources", None)
+                if not canon:
+                    det = getattr(f, "details", {}) or {}
+                    canon = det.get("canonical_sources") or []
+            except Exception:
+                canon = []
         
         if not canon:
             crr_scores.append(0.0)
@@ -168,6 +244,10 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
         
         canonical_qualities = []
         for row in canon:
+            # Normalize rows that are plain strings into a dict-like structure
+            if not isinstance(row, dict):
+                uri = str(row) if row is not None else ""
+                row = {"canonical_uri": uri, "verified": ""}
             uri = row.get("canonical_uri", "")
             domain = _domain(uri)
             verified = row.get("verified", "")
@@ -211,7 +291,13 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
     # 5) DEA: Dual‑Evidence Availability — weighted by evidence completeness and quality
     dea_scores = []
     for f in vf:
-        det = (f.get("details") or {}) if isinstance(f, dict) else {}
+        if isinstance(f, dict):
+            det = (f.get("details") or {})
+        else:
+            try:
+                det = getattr(f, "details", {}) or {}
+            except Exception:
+                det = {}
         nev = det.get("norm_evidence") or {}
         es = det.get("evidence_snippet") or {}
         
@@ -285,9 +371,15 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
     # 6) TAS: Tavily Authority Score — weighted by web source authority and relevance
     tas_scores = []
     for f in vf:
-        wr = []
         if isinstance(f, dict):
             wr = f.get("web_research_results") or []
+        else:
+            try:
+                wr = getattr(f, "web_research_results", []) or []
+                if not isinstance(wr, list):
+                    wr = []
+            except Exception:
+                wr = []
         
         if not wr:
             tas_scores.append(0.0)
@@ -295,6 +387,9 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
         
         web_qualities = []
         for it in wr:
+            # Normalize entries that are plain strings into a dict-like structure
+            if not isinstance(it, dict):
+                it = {"url": str(it) if it is not None else "", "title": "", "content": "", "source_type": ""}
             url = it.get("url", "")
             domain = _domain(url)
             title = it.get("title", "")
@@ -357,23 +452,38 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
         hyde_marks = 0
         hyde_total = 0
         for r in audit_retrieval:
-            try:
-                # Count only rows that carry HyDE diagnostics metadata
-                has_diag = any(k in (r.keys() if isinstance(r, dict) else []) for k in [
-                    "hyde_used", "hyde_text_len", "hyde_alpha", "hyde_cos_base_hyde", "hyde_cos_base_blended"
-                ])
-            except Exception:
-                has_diag = False
+            # Accept dict rows, pydantic objects, and metadata.retrieval_diagnostics
+            def _diag_of(row):
+                try:
+                    if isinstance(row, dict):
+                        d = dict(row)
+                    else:
+                        d = {}
+                        for k in ["hyde_used","hyde_text_len","hyde_alpha","hyde_cos_base_hyde","hyde_cos_base_blended"]:
+                            v = getattr(row, k, None)
+                            if v is not None:
+                                d[k] = v
+                        try:
+                            md = getattr(row, "metadata", {}) or {}
+                            md_diag = md.get("retrieval_diagnostics", {}) if isinstance(md, dict) else {}
+                            if isinstance(md_diag, dict):
+                                d.update(md_diag)
+                        except Exception:
+                            pass
+                    return d
+                except Exception:
+                    return {}
+            diag = _diag_of(r)
+            has_diag = any(k in diag for k in [
+                "hyde_used", "hyde_text_len", "hyde_alpha", "hyde_cos_base_hyde", "hyde_cos_base_blended"
+            ])
             if has_diag:
                 hyde_total += 1
-                used = bool(_get(r, "hyde_used", False))
-                tlen = int(_get(r, "hyde_text_len", 0) or 0)
+                used = bool(diag.get("hyde_used", False))
+                tlen = int(diag.get("hyde_text_len", 0) or 0)
                 if used or tlen > 0:
                     hyde_marks += 1
-        if hyde_total > 0:
-            HY = max(0.0, min(1.0, hyde_marks / hyde_total))
-        else:
-            HY = 0.0
+        HY = max(0.0, min(1.0, (hyde_marks / hyde_total) if hyde_total > 0 else 0.0))
     except Exception:
         HY = 0.0
 

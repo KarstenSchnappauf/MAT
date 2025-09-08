@@ -28,3 +28,9 @@ timestamp,pdf_path,report_path,PAC,HMQ,LMR,CRR,DEA,TAS,HY,RR,RFI
 2025-09-07T01:53:34,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_c.md,0.0,0.0,0.1775,0.182,0.0,0.5156,0.0,0.0,0.0964
 2025-09-07T10:03:16,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_c.md,0.0,0.0,0.1731,0.182,0.0,0.4424,0.0,0.0,0.0884
 2025-09-07T11:36:54,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_c.md,0.0,0.0,0.6741,0.6839,0.0,0.4097,0.0,0.0,0.2105
+2025-09-07T15:16:52,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_c.md,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0
+2025-09-07T17:49:42,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_c.md,0.0,0.2465,0.1549,0.6035,0.1835,0.3859,0.0,0.0,0.1898
+2025-09-07T22:45:40,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_c.md,0.0,0.2829,0.7515,0.95,0.0,0.6949,0.0,0.0,0.3338
+2025-09-08T11:00:06,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_c.md,0.0,0.2857,0.6,0.95,0.0,0.6789,1.0,0.0,0.41
+2025-09-08T15:16:56,/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf,/Users/karsten/MAT/reports/_tmp_log_test.md,0.2,0.3003,0.1317,0.165,0.1795,0.4693,1.0,0.0,0.3112
+2025-09-08T15:52:55,/Users/karsten/MAT_Testing/Gesetze/KSG.pdf,/Users/karsten/MAT/reports/KSG_Report_HyDe_c.md,0.1859,0.2862,0.1881,0.208,0.1835,0.5507,1.0,0.0,0.3262

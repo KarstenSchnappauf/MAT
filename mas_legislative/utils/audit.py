@@ -35,11 +35,20 @@ class LangChainAuditCallbackHandler(BaseCallbackHandler):
 
     # LLM lifecycle
     def on_llm_start(self, serialized: Dict[str, Any], prompts: List[str], **kwargs: Any) -> None:  # type: ignore[override]
-        self._write({
-            "type": "llm_start",
-            "name": serialized.get("id") or serialized.get("name") or "llm",
-            "prompts": [p[:400] for p in prompts],
-        })
+        try:
+            name = "llm"
+            try:
+                if isinstance(serialized, dict):
+                    name = serialized.get("id") or serialized.get("name") or "llm"
+            except Exception:
+                name = "llm"
+            self._write({
+                "type": "llm_start",
+                "name": name,
+                "prompts": [p[:400] for p in (prompts or [])],
+            })
+        except Exception:
+            pass
 
     def on_llm_end(self, response: Any, **kwargs: Any) -> None:  # type: ignore[override]
         try:
@@ -65,11 +74,17 @@ class LangChainAuditCallbackHandler(BaseCallbackHandler):
                 keys = list(inputs.keys())
         except Exception:
             keys = []
-        self._write({
-            "type": "chain_start",
-            "name": serialized.get("id") or serialized.get("name") or "chain",
-            "inputs_keys": keys,
-        })
+        try:
+            name = "chain"
+            if isinstance(serialized, dict):
+                name = serialized.get("id") or serialized.get("name") or "chain"
+            self._write({
+                "type": "chain_start",
+                "name": name,
+                "inputs_keys": keys,
+            })
+        except Exception:
+            pass
 
     def on_chain_end(self, outputs: Any, **kwargs: Any) -> None:  # type: ignore[override]
         out_keys = []
@@ -91,11 +106,17 @@ class LangChainAuditCallbackHandler(BaseCallbackHandler):
 
     # Tool lifecycle (if any)
     def on_tool_start(self, serialized: Dict[str, Any], input_str: str, **kwargs: Any) -> None:  # type: ignore[override]
-        self._write({
-            "type": "tool_start",
-            "name": serialized.get("name", "tool"),
-            "input_preview": input_str[:300],
-        })
+        try:
+            name = "tool"
+            if isinstance(serialized, dict):
+                name = serialized.get("name", "tool")
+            self._write({
+                "type": "tool_start",
+                "name": name,
+                "input_preview": (input_str or "")[:300],
+            })
+        except Exception:
+            pass
 
     def on_tool_end(self, output: str, **kwargs: Any) -> None:  # type: ignore[override]
         self._write({

@@ -23,6 +23,8 @@ from langchain_core.runnables import (
 # Import enhanced retrieval and web search
 from mas_legislative.tools.retrieval import smart_collection_search, QDRANT_COLLECTION, EU_LAW_COLLECTION
 from mas_legislative.tools.tavily_search import search_legal_topic
+from mas_legislative.tools.tavily_search import tavily_search
+from mas_legislative.tools.deep_verify import nli_pairwise_conflicts
 from mas_legislative.utils.logger import logger
 from mas_legislative.tools.json_sanitizer import sanitize_jsonish
 from mas_legislative.utils.prompt_loader import load_prompt
@@ -124,6 +126,12 @@ class AdvancedDelegationChecker(BaseAgent):
             "- 'detailed_analysis' MUSS mindestens 2 vollständige Sätze für jedes Finding enthalten (juristische Begründung entlang Inhalt/Zweck/Ausmaß mit Pinpoint‑Bezug).\n"
             "- Begründungen MÜSSEN auf wörtlichen Originalnorm‑Zitaten (Gesetzes‑ oder Gerichtsstellen) aus dem Kontext beruhen; lege die Zitatfenster in 'details' ab.\n"
             "CHECKLISTE (nicht ausgeben): [Pinpoint] [Zitatfenster] [Zitiergebot] [Adressat] [Hard‑Truths wenn erkennbar]\n"
+        )
+        self.system_prompt_standard += (
+            "\n\nDEEP‑RESEARCH VERHALTEN (verpflichtend):\n"
+            "- Folgelinks (autoritative Domains) begrenzt verfolgen; Snapshots (sha256) für Audit.\n"
+            "- Konfliktprüfung (NLI): bei Widerspruch gezielte Nachrecherche.\n"
+            "- Rechtsprechungs‑Verifikation: ECLI+Rn. aus Volltext übernehmen.\n"
         )
         # Apply global directive to system prompt
         try:
@@ -394,6 +402,21 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
             "collision_detected": bool(new_collision)
         })
         
+        try:
+            claim = (finding.issue or "") + "\n" + str((finding.details or {}).get("delegation_analysis", ""))
+            web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
+            nli = nli_pairwise_conflicts(claim, web.get("results", []))
+            det = dict(finding.details or {})
+            det["nli_conflict_check"] = nli
+            finding.details = det
+            if nli.get("has_conflict"):
+                web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
+                if web2.get("results"):
+                    det.setdefault("web_research_results", [])
+                    det["web_research_results"] = (det["web_research_results"] or []) + web2["results"][:3]
+                    finding.details = det
+        except Exception:
+            pass
         return finding
     
     def _create_collision_context(self, scratchpad: AgentScratchpad) -> str:
