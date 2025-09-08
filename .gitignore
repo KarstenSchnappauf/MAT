@@ -55,7 +55,7 @@ logs/
 
 # Generated reports
 
-
+reports/web_snapshots
 
 # Temporary files
 *.tmp
