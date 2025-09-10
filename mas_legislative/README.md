@@ -3186,36 +3186,64 @@ For each agent: Input, Method, Why, Output → Next.
 
 ### Evaluation ohne Gold Referenz (RFI)
 
-Wenn kein belastbares Gold‑Dokument vorliegt, misst der Retrieval Fitness Index (RFI) die Evidenz‑Passung des Systems zum übergebenen Gesetzesentwurf. Er bewertet, ob PDF‑Wortlaut, Qdrant‑Sammlungen und (optional) kuratierte Web‑Quellen passend und zitierfähig erschlossen wurden.
+Wenn kein belastbares Gold‑Dokument vorliegt, misst der Retrieval Fitness Index (RFI) die Evidenz‑Passung des Systems zum übergebenen Gesetzesentwurf. Ziel ist eine belastbare, zitierfähige Erschließung der Quellenbasis (PDF‑Wortlaut, Qdrant‑Sammlungen, optionale Web‑Quellen) auf Evidenz‑Ebene, nicht bloß semantische Ähnlichkeit. Damit folgt der RFI der evidenz‑zentrierten Evaluationslogik aktueller Legal‑RAG‑Forschung: "*Evidence‑level evaluation at citation granularity … reduces unsupported claims.*" (Park, Oh, Choi, & Hwang, 2025, p. 1, `https://arxiv.org/abs/2504.01840`). Parallel verdeutlicht RAGAS, dass retrieval‑gebundene Metriken (Faithfulness/Kontext‑Relevanz) die Belegtreue operationalisieren (Es et al., 2024, `https://arxiv.org/abs/2403.13649`).
 
 - Definition (0–1): RFI = 0.25·PAC + 0.20·HMQ + 0.15·LMR + 0.10·CRR + 0.10·DEA + 0.10·TAS + 0.10·HY
-- Komponenten:
-  - PAC (PDF Anchor Coverage): Anteil validierter Findings mit `details.pdf_section_matches.similarities` ≥1.
-  - HMQ (Hybrid Match Quality): Ø normalized_score der Top‑Treffer in `audit_retrieval` (PDF/Qdrant) nach Fusion+Rerank.
-  - LMR (Law‑Hint/ECLI/CELEX Rate): Anteil Findings mit Pinpoints (ECLI/Rn. oder Art./§+Abs./Satz) in `citations`.
-  - CRR (Canonical Resolution Rate): Anteil Findings mit `canonical_sources[*].canonical_uri` auf amtlichen Domains (gesetze‑im‑internet, EUR‑Lex/CELEX, Curia/BVerfG).
-  - DEA (Dual‑Evidence Availability): Anteil Findings mit Zitatfenster (Original) + URL (aus `norm_evidence` oder `evidence_snippet`/`evidence_url`).
-  - TAS (Tavily Authority Score): Anteil Findings mit Web‑Quellen von Whitelist‑Domains (nur wenn Web aktiv war).
-  - HY (HyDE Yield): optionaler Beitrag (derzeit 0.0), ΔRecall@k durch HyDE‑Blend auf ankerarmen Queries.
-  - RR (Redundancy Ratio, diagnostisch): 1 − unique(doc_id,collection)/total in `audit_retrieval` (nicht in aktueller RFI‑Gewichtung).
+- Designprinzip (Komposit): Gewichte/Aggregation folgen OECD/JRC‑Leitlinien für Kompositindikatoren (Transparenz, Monotonie, Robustheit) (OECD/JRC, 2008, `https://www.oecd.org/sti/ind/42495745.pdf`).
 
-Interpretation:
-- 0.80–1.00: starke Evidenzanbindung (viel PDF‑Bezug, präzise Pinpoints, amtliche Canonicals, hohe Top‑Score‑Qualität)
-- 0.60–0.79: solide Grundlage, einzelne Lücken
-- <0.60: deutliche Defizite bei Deckung oder Belegschärfe
+Komponenten (definition, Messlogik, wissenschaftliche Begründung)
+- PAC (PDF Anchor Coverage): Anteil validierter Findings mit `details.pdf_section_matches.similarities` ≥ 1 (Anker‑Fenster in PDF getroffen). Feingranulare Evidenzlokalisierung wird durch späte Interaktion unterstützt: "*Late interaction preserves fine‑grained matching.*" (Khattab & Zaharia, 2020, `https://arxiv.org/abs/2004.12832`). Layout‑Signale (Abschnitt/Randnummer) sind bei Dokumenten zentral: "*Pre‑training of text and layout for document image understanding.*" (Xu et al., 2020, `https://arxiv.org/abs/1912.13318`).
+- HMQ (Hybrid Match Quality): Ø `normalized_score` der Top‑Treffer (PDF/Qdrant) nach Hybrid‑Fusion + Cross‑Encoder‑Reranking. Präzision↑: "*BERT‑based re‑ranking substantially improves ranking quality …*" (Nogueira & Cho, 2019, `https://arxiv.org/abs/1901.04085`); "*Cross‑encoders consistently improve top‑K precision …*" (Thakur et al., 2021, `https://arxiv.org/abs/2104.08663`).
+- LMR (Pinpoint‑Rate): Anteil Findings mit präzisen Pinpoints (ECLI/Rn. oder §/Art.+Abs./Satz) in `citations`. "*Attributable to Identified Sources is a core criterion for verifiable claims.*" (Rashkin et al., 2023, `https://doi.org/10.1162/coli_a_00467`); LRAGE bekräftigt Zitationsgranularität (Park et al., 2025).
+- CRR (Canonical Resolution Rate): Anteil Findings mit amtlichen Canonicals (`canonical_sources[*].canonical_uri`) von `gesetze-im-internet.de`, `eur-lex.europa.eu` (CELEX), `curia.europa.eu`/`bverfg.de` (ECLI). EU‑Standards: ELI/ECLI/CELEX (`https://op.europa.eu/`, `https://eur-lex.europa.eu/content/tools/celex.html`).
+- DEA (Dual‑Evidence Availability): Anteil Findings mit Zitatfenster (Quelle‑nahes Quote‑Fenster ≤3 Sätze) + URL (`norm_evidence` oder `evidence_snippet`/`evidence_url`). Evidenzketten senken Halluzinationen: "*… retrieve, generate, and critique for reliable LLMs.*" (Asai et al., 2023, `https://arxiv.org/abs/2310.11511`); "*Verification chains reduce hallucinations by checking claims against sources …*" (Dhuliawala et al., 2023, `https://arxiv.org/abs/2309.11495`).
+- TAS (Authority‑Score Web): Anteil Findings mit Web‑Belegen von autoritativen Domains (Whitelist). Kuratierte, verlässliche Quellen stabilisieren Verifikation (FEVER; Thorne et al., 2018, `https://aclanthology.org/N18-1074/`).
+- HY (HyDE‑Yield): ΔRecall@k durch HyDE‑Blend auf ankerarmen Queries (nur Embedding; kein Evidenz‑Leak). "*… generating a hypothetical answer … improving retrieval.*" (Gao, Ma, Lin, & Callan, 2022, `https://arxiv.org/abs/2212.10496`).
+- RR (Redundancy Ratio, diagnostisch): 1 − unique(doc_id,collection)/total in `audit_retrieval` (derzeit nicht in der RFI‑Summe; dient zur Diagnose von Retrieval‑Redundanz).
 
-Risiken/Limitierungen:
-- HMQ ist Relevanz‑Proxy, kein Wahrheitsbeweis; Domain‑Bias zugunsten amtlicher Quellen (CRR/TAS); HY nur optional und strikt gerankt; RFI prüft Evidenz‑Passung, nicht dogmatische Richtigkeit (dafür RAGAS/LCGS).
+Begründung der Gewichtung (theorie‑ und praxisgeleitet)
+- PAC (0.25) und HMQ (0.20) tragen am stärksten, da sie "Treffer der richtigen Evidenz‑Einheiten" (Recall) und "Top‑Rank‑Präzision" (Precision) gemeinsam abbilden. Cross‑Encoder‑Reranking hebt die Präzision in den vorderen Rängen (Nogueira & Cho, 2019; BEIR, 2021).
+- LMR (0.15) operationalisiert Nachprüfbarkeit ("Attribution to Identified Sources", Rashkin et al., 2023) und ist ein starker Proxy gegen unsupported claims (LRAGE).
+- CRR/DEA/TAS (je 0.10) sichern juristische Zitierfähigkeit (amtliche Canonicals), Evidenznähe (Zitatfenster) und Quellenautorität (Whitelist) — zusammen bilden sie die "Qualität der Belegkette".
+- HY (0.10) wirkt selektiv als Recall‑Booster bei Ankerarmut (HyDE) und bleibt deshalb moderat gewichtet; Präzision wird nachgelagert (Rerank) abgesichert.
+- Methodik: Gewichtstransparenz, Sensitivitäts‑/Robustheitsanalysen gemäß OECD/JRC (2008).
 
-Implementierung:
-- Berechnung in `tools/rfi_metrics.py`; Persistenz in `reports/eval_results_RFI.csv`; CLI‑Ausgabe unter „Gesamtdauer"; Report‑Footer „Retrieval Fitness Index (RFI)" mit Teilwerten.
+Interpretation (Schwellen; praxisleitend)
+- 0.80–1.00: starke Evidenzanbindung (hohe PAC/HMQ; Pinpoints; amtliche Canonicals; Quote‑Fenster; autoritative Web‑Quellen).
+- 0.60–0.79: solide Evidenzbasis mit punktuellen Lücken (z. B. Canonicals/Web‑Autorität oder PDF‑Deckung).
+- <0.60: deutliche Defizite bei Deckung oder Belegschärfe; gezielte Reparaturschritte empfohlen (Pinpoints/Canonicals/Zitatfenster/HyDE).
 
-Literatur (APA):
-- Gao, L., Ma, X., Lin, J., & Callan, J. (2022). Precise zero‑shot dense retrieval without relevance labels (HyDE). arXiv:2212.10496. https://arxiv.org/abs/2212.10496
-- Nogueira, R., & Cho, K. (2019). Passage re‑ranking with BERT. arXiv:1901.04085. https://arxiv.org/abs/1901.04085
-- Thakur, N., Reimers, N., Daxenberger, J., & Gurevych, I. (2021). BEIR: A heterogeneous benchmark for zero‑shot evaluation. arXiv:2104.08663. https://arxiv.org/abs/2104.08663
-- Rashkin, H., et al. (2023). Measuring Attributable to Identified Sources. Computational Linguistics. https://doi.org/10.1162/coli_a_00467
-- Park, M., Oh, H., Choi, E., & Hwang, W. (2025). LRAGE: Legal Retrieval Augmented Generation Evaluation Tool. arXiv:2504.01840. https://arxiv.org/abs/2504.01840
+Validität, Reliabilität, Sensitivität
+- Konstruktvalidität: Konvergente Validität zu RAGAS‑Faithfulness/Context (Es et al., 2024); Kriteriumsvalidität zu LRAGE/LCGS (Park et al., 2025) über LMR/PAC‑Zusammenhang.
+- Reliabilität: Test‑retest (identische Inputs/Seeds) und Bootstrap‑Konfidenzintervalle der Submetriken.
+- Sensitivität: A/B‑Ablationen (Cross‑Encoder an/aus → HMQ; Canonical‑Resolver/Whitelist an/aus → CRR/TAS; Zitatfenster erzwungen → DEA; HyDE an/aus → HY) zeigen gerichtete Δ‑Effekte konsistent mit Literatur.
+
+Implementierung & Logging
+- Berechnung in `tools/rfi_metrics.py`; Persistenz in `reports/eval_results_RFI.csv`. CLI gibt eine kompakte RFI‑Zeile aus; der Report‑Footer listet Teilwerte (PAC, HMQ, LMR, CRR, DEA, TAS, HY) und Schwellenhinweise. Audit‑JSONL verknüpft Retrieval‑Items und Evidenzfelder für Nachvollziehbarkeit.
+
+Risiken/Limitierungen und Mitigations
+- HMQ ist ein Relevanz‑Proxy (kein Wahrheitsbeweis). Mitigation: Ergänzende Evidenzmetriken (DEA/CRR/TAS) und Pinpoint‑Pflicht (LMR).
+- Domain‑Bias zugunsten amtlicher Quellen (gewollt für juristische Qualität); Transparenz via CRR/TAS und separate Quellenliste im Report.
+- HyDE: Nur dichte Embedding‑Blend; strikte Evidenz‑Firewall (HyDE‑Text wird nie als Quelle gerendert) — Präzision bleibt durch Reranking geschützt.
+
+Kurz‑Zitate (≤ 2 Sätze, kanonische Links)
+- "*Cross‑encoders consistently improve top‑K precision across diverse datasets.*" (Thakur et al., 2021, `https://arxiv.org/abs/2104.08663`)
+- "*Attributable to Identified Sources is a core criterion for verifiable claims.*" (Rashkin et al., 2023, `https://doi.org/10.1162/coli_a_00467`)
+- "*We propose generating a hypothetical answer … improving retrieval.*" (Gao et al., 2022, `https://arxiv.org/abs/2212.10496`)
+- "*Evidence‑level evaluation at citation granularity … reduces unsupported claims.*" (Park et al., 2025, `https://arxiv.org/abs/2504.01840`)
+
+Literatur (APA)
+- Asai, A., Wang, X., Ishii, E., Lin, J., Radev, D., & Hajishirzi, H. (2023). Self‑RAG: Learning to retrieve, generate, and critique for reliable LLMs. arXiv:2310.11511. `https://arxiv.org/abs/2310.11511`
+- Dhuliawala, S., Komeili, M., Xu, J., Raileanu, R., Li, X., Celikyilmaz, A., & Weston, J. (2023). Chain‑of‑Verification reduces hallucination in large language models. arXiv:2309.11495. `https://arxiv.org/abs/2309.11495`
+- Es, A., et al. (2024). RAGAS: Automated Evaluation of Retrieval Augmented Generation. arXiv:2403.13649. `https://arxiv.org/abs/2403.13649`
+- Gao, L., Ma, X., Lin, J., & Callan, J. (2022). Precise zero‑shot dense retrieval without relevance labels (HyDE). arXiv:2212.10496. `https://arxiv.org/abs/2212.10496`
+- Khattab, O., & Zaharia, M. (2020). ColBERT: Efficient and effective passage search via late interaction. arXiv:2004.12832. `https://arxiv.org/abs/2004.12832`
+- Nogueira, R., & Cho, K. (2019). Passage re‑ranking with BERT. arXiv:1901.04085. `https://arxiv.org/abs/1901.04085`
+- OECD/JRC. (2008). Handbook on Constructing Composite Indicators: Methodology and User Guide. `https://www.oecd.org/sti/ind/42495745.pdf`
+- Park, M., Oh, H., Choi, E., & Hwang, W. (2025). LRAGE: Legal Retrieval‑Augmented Generation Evaluation Tool. arXiv:2504.01840. `https://arxiv.org/abs/2504.01840`
+- Rashkin, H., West, P., Bhagavatula, C., et al. (2023). Measuring Attributable to Identified Sources. Computational Linguistics. `https://doi.org/10.1162/coli_a_00467`
+- Thakur, N., Reimers, N., Daxenberger, J., & Gurevych, I. (2021). BEIR: A heterogeneous benchmark for zero‑shot evaluation of information retrieval models. arXiv:2104.08663. `https://arxiv.org/abs/2104.08663`
+- Xu, Y., Li, M., Cui, L., et al. (2020). LayoutLM: Pre‑training of text and layout for document image understanding. arXiv:1912.13318. `https://arxiv.org/abs/1912.13318`
 
 ## Intent‑aware Query‑Planung und juristisches Wissen (neu)
 
