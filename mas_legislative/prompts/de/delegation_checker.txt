@@ -38,3 +38,20 @@ OUTPUT (nur JSON):
   "collision_data?": {"type": "vertical|horizontal", "severity": str},
   "details": {"anchors": [str], "norm_evidence?": {}, "evidence_snippet?": {}, "evidence_url?": str}
 }
+
+BEISPIEL (Few‑Shot – nur Orientierung, nicht wiederholen):
+{
+  "issue": "Ermächtigung unbestimmt: fehlende Schwellen/Methodik; Zitiergebot unklar",
+  "confidence": 0.6,
+  "severity": "low",
+  "art_80_gg_detailed_check": {
+    "inhalt_bestimmt": {"compliant": false, "details": "Begriff 'angemessener Beitrag' ohne Methode/Schwellen."},
+    "zweck_bestimmt": {"compliant": true, "details": "Zielrichtung aus Zwecknorm ableitbar."},
+    "ausmass_bestimmt": {"compliant": false, "details": "Keine Ober-/Untergrenzen oder Bemessungsregel."}
+  },
+  "zitiergebot_analysis": {"compliant": false, "current_citation": "§ …", "correct_citation": "§ … i.V.m. § …"},
+  "ermächtigungsadressat_analysis": {"current_addressee": "nicht explizit", "correct_addressee": "BMU/BReg", "justification": "Sachnähe und Systematik"},
+  "citations": ["Art. 80 Abs. 1 GG", "§ … [DE-Gesetz]"]
+  ,"norm_refs": ["Art. 80 Abs. 1 GG", "§ … [DE-Gesetz]"]
+  ,"details": {"anchors": ["Art80(1)"], "evidence_snippet": {"target": "… angemessener Beitrag …", "before": null, "after": null}, "evidence_url": "https://www.gesetze-im-internet.de/"}
+}

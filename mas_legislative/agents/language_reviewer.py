@@ -206,7 +206,7 @@ class AdvancedLanguageReviewer(BaseAgent):
         """Enhanced language checking with collision awareness"""
         start_time = time.time()
         
-        logger.log_agent_start("ADVANCED_LANGUAGE_REVIEWER", "language_analysis", {
+        logger.log_agent_start("LANGUAGE_REVIEWER", "language_analysis", {
             "research_mode": scratchpad.research_mode,
             "collision_findings_available": len(scratchpad.collision_findings),
             "chunk_preview": chunk[:150]
@@ -233,6 +233,11 @@ class AdvancedLanguageReviewer(BaseAgent):
                     det.setdefault("web_research_results", [])
                     det["web_research_results"] = (det["web_research_results"] or []) + web2["results"][:3]
                     finding.details = det
+        except Exception:
+            pass
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA
+            finding = _BA.ensure_explanation(self, finding, chunk, context, min_sentences=3)
         except Exception:
             pass
         return finding
@@ -423,6 +428,11 @@ class AdvancedLanguageReviewer(BaseAgent):
                 pass
             finding.manipulation_score = manipulation_score
             
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding = _BA.ensure_explanation(self, finding, chunk, context, min_sentences=3)
+            except Exception:
+                pass
             return finding
             
         except json.JSONDecodeError as e:

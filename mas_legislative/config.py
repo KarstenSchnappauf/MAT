@@ -22,6 +22,22 @@ QDRANT_HOST = os.getenv("QDRANT_HOST", "localhost")
 QDRANT_PORT = int(os.getenv("QDRANT_PORT", "6333"))
 QDRANT_COLLECTION = "bundesgesetze"
 
+# Memory: global toggles and collection names
+# Enable/disable memory layers centrally and expose collection names detected in Qdrant
+ENABLE_MEMORY_SEMANTIC = int(os.getenv("ENABLE_MEMORY_SEMANTIC", "1"))
+ENABLE_MEMORY_EPISODIC = int(os.getenv("ENABLE_MEMORY_EPISODIC", "1"))
+ENABLE_MEMORY_PROCEDURAL = int(os.getenv("ENABLE_MEMORY_PROCEDURAL", "1"))
+
+# Names align with the screenshot-provisioned collections
+SEMANTIC_MEMORY_COLLECTION = os.getenv(
+    "SEMANTIC_MEMORY_COLLECTION",
+    "mas_legislative_Long-term_Semantic_memory",
+)
+EPISODIC_MEMORY_COLLECTION = os.getenv(
+    "EPISODIC_MEMORY_COLLECTION",
+    "mas_legislative_Episodic_Memory",
+)
+
 # Embeddings
 EMBEDDING_MODEL = "text-embedding-3-large"
 
@@ -72,14 +88,34 @@ CONFIDENCE_WARN = 0.75
 # Enable to apply a lightweight cross-encoder reranking on the Top-N results
 # Tries FlagEmbedding (BAAI/bge-reranker-*) first, falls back to sentence-transformers CrossEncoder
 ENABLE_RERANKER = int(os.getenv("ENABLE_RERANKER", "1"))
+# Run heavy rerankers (FlagEmbedding/CrossEncoder) in an isolated subprocess to avoid
+# multiple OpenMP runtimes within the main analysis process (macOS/libomp safety)
+RERANKER_IN_SUBPROCESS = int(os.getenv("RERANKER_IN_SUBPROCESS", "1"))
 RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-large")
 RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "50"))
+
+# PDF-specific reranker pool (falls back to global TopN)
+PDF_RERANKER_TOPN = int(os.getenv("PDF_RERANKER_TOPN", str(RERANKER_TOPN)))
 
 # Optional advanced retrieval arms (hybrid enhancements)
 ENABLE_SPLADE = int(os.getenv("ENABLE_SPLADE", "1"))  # lexical expansion (SPLADE-like)
 SPLADE_EXPANSION_STRENGTH = float(os.getenv("SPLADE_EXPANSION_STRENGTH", "0.3"))
 ENABLE_COLBERT = int(os.getenv("ENABLE_COLBERT", "1"))  # late-interaction rerank (ColBERT-like)
 COLBERT_TOPN = int(os.getenv("COLBERT_TOPN", "100"))
+
+# FAISS PDF indexing master switch (1=enabled, 0=disabled)
+ENABLE_PDF_FAISS_INDEXING = int(os.getenv("ENABLE_PDF_FAISS_INDEXING", "1"))
+
+# Anchor-aware boosting knobs for PDF hybrid search
+PDF_ANCHOR_EXACT_BOOST = float(os.getenv("PDF_ANCHOR_EXACT_BOOST", "0.18"))
+PDF_ANCHOR_WINDOW_BOOST = float(os.getenv("PDF_ANCHOR_WINDOW_BOOST", "0.08"))
+PDF_ANCHOR_TITLE_BOOST = float(os.getenv("PDF_ANCHOR_TITLE_BOOST", "0.04"))
+
+# Performance knobs for PDF FAISS preprocessing
+PDF_CHUNK_BATCH_CHARS = int(os.getenv("PDF_CHUNK_BATCH_CHARS", str(200000 * 4)))  # ~800k chars default
+ENABLE_PDF_ANCHOR_WINDOWS = int(os.getenv("ENABLE_PDF_ANCHOR_WINDOWS", "1"))
+PDF_ANCHOR_WINDOWS_MAX = int(os.getenv("PDF_ANCHOR_WINDOWS_MAX", "300"))
+PDF_INDEX_IN_SUBPROCESS = int(os.getenv("PDF_INDEX_IN_SUBPROCESS", "1"))  # isolate to avoid OpenMP collisions
 
 # Optional layout-aware PDF anchoring (layoutlm-like)
 ENABLE_LAYOUTLM = int(os.getenv("ENABLE_LAYOUTLM", "0"))
@@ -122,15 +158,15 @@ DEFAULT_RETRIEVAL_MODE = os.getenv("MAS_RETRIEVAL_MODE", "detailed").lower()
 # Profiles are intentionally compact and centrally consumed by retrieval layer and FAISS PDF search
 RETRIEVAL_PROFILES = {
     "standard": {
-        "top_k_per_collection": 12,        # Increased from 8 for better HMQ
-        "hybrid_prefetch_multiplier": 2,   # Increased from 1 for better candidate pool
-        "enable_reranker": True,           # always on (per user requirement)
-        "reranker_topn": 20,              # Increased from 12 for better reranking
-        "enable_dense_cosine_rescore": True,  # Enabled for better scoring
-        "rerank_passes": 2,               # Increased from 1 for better quality
-        "max_retries": 3,                 # Increased for robustness
-        "enable_deep_web": True,          # Enabled for TAS support
-        "pdf_top_k": 10,                  # Increased from 6 for better PAC
+        "top_k_per_collection": 10,        # lighter default for speed
+        "hybrid_prefetch_multiplier": 1,   # avoid over-prefetching in standard mode
+        "enable_reranker": True,
+        "reranker_topn": 16,              # smaller TopN for speed
+        "enable_dense_cosine_rescore": True,  # off in standard
+        "rerank_passes": 1,
+        "max_retries": 1,                 # fewer adaptive retries
+        "enable_deep_web": True,         # web off in standard
+        "pdf_top_k": 6,                   # fewer PDF chunks
     },
     "detailed": {
         "top_k_per_collection": 25,       # Increased from 20 for maximum coverage
@@ -142,6 +178,18 @@ RETRIEVAL_PROFILES = {
         "max_retries": 4,                # Increased for maximum robustness
         "enable_deep_web": True,
         "pdf_top_k": 20,                 # Increased from 14 for maximum PAC
+    },
+    # Intelligent mode: tight, judge-driven micro-retries with selective escalation
+    "intelligent": {
+        "top_k_per_collection": 6,
+        "hybrid_prefetch_multiplier": 1,
+        "enable_reranker": True,
+        "reranker_topn": 16,
+        "enable_dense_cosine_rescore": True,
+        "rerank_passes": 1,
+        "max_retries": 1,
+        "enable_deep_web": False,
+        "pdf_top_k": 8,
     },
 }
 
@@ -233,6 +281,31 @@ OUTPUT_DIR = os.getenv(
     os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "reports")),
 )
 OUTPUT_REPORT = os.path.join(OUTPUT_DIR, "report.md")
+
+# ---------------------------------
+# Feature Toggles (New Enhancements)
+# ---------------------------------
+# 1) Learning Telemetry + Feature Store
+TELEMETRY_ENABLED = int(os.getenv("TELEMETRY_ENABLED", "1"))  # master switch
+TELEMETRY_LEVEL = os.getenv("TELEMETRY_LEVEL", os.getenv("MAS_AUDIT_LOG_LEVEL", "light")).lower()
+TELEMETRY_PATH = os.getenv("TELEMETRY_PATH", os.path.join(OUTPUT_DIR, "telemetry"))
+
+# 2) Early Exit with Confidence Gates
+EARLY_EXIT_ENABLED = int(os.getenv("EARLY_EXIT_ENABLED", "1"))
+EARLY_EXIT_PROFILE = os.getenv("EARLY_EXIT_PROFILE", "balanced")  # strict|balanced|fast
+# Thresholds (used when profile is "custom" or to override defaults)
+EARLY_EXIT_RFI_TAU = float(os.getenv("EARLY_EXIT_RFI_TAU", "0.82"))
+EARLY_EXIT_PINPOINT_TAU = float(os.getenv("EARLY_EXIT_PINPOINT_TAU", "0.58"))
+EARLY_EXIT_CANONICAL_TAU = float(os.getenv("EARLY_EXIT_CANONICAL_TAU", "0.70"))
+EARLY_EXIT_UNSUPPORTED_MAX = float(os.getenv("EARLY_EXIT_UNSUPPORTED_MAX", "0.10"))
+ESCALATION_MAX_LEVEL = int(os.getenv("ESCALATION_MAX_LEVEL", "3"))
+
+# 3) Bayesian Optimization per Agent (Hyperparameter Tuner)
+BAYESIAN_TUNER_ENABLED = int(os.getenv("BAYESIAN_TUNER_ENABLED", "0"))
+BO_MAX_TRIALS = int(os.getenv("BO_MAX_TRIALS", "60"))
+BO_OBJECTIVE = os.getenv("BO_OBJECTIVE", "RFI_minus_cost_time")  # internal selector
+BO_LAMBDA_TIME = float(os.getenv("BO_LAMBDA_TIME", "0.10"))  # penalty weight for runtime
+BO_MU_COST = float(os.getenv("BO_MU_COST", "0.15"))          # penalty weight for token/cost
 
 # Web search domain policy (configurable)
 def _parse_domain_list(env_key: str, default_list: list[str]) -> list[str]:

@@ -119,7 +119,7 @@ class AdvancedPlannerAgent(BaseAgent):
  
  HINWEIS (HdR-AUDIT, falls aktiv): Priorisiere Agenten und Gates so, dass Scope-Extraktion (Adressaten/Gebiet/zeitlich/sachlich), Definitions-Glossar/Konsistenz, Vollzitat-Formatierung, Verweisungstechnik (statisch/dynamisch) und Änderungsliste (betroffene §§ anderer Gesetze) zuverlässig erfüllt werden. Plane erforderliche Validierungs-Gates (≥2 Pinpoints je Seite, Scope pro Kernnorm, Vollzitat-Quote ≥ 0.9).
  """),
-            ("user", "{{task}}")
+            ("user", "{task}")
         ])
         
         # Standard prompt for fallback
@@ -209,6 +209,14 @@ class AdvancedPlannerAgent(BaseAgent):
             # Use O3 model for intelligent planning with reasoning traces
             o3_chain = self.o3_planning_prompt | self.o3_model | (lambda x: x.content)
             planning_json = o3_chain.invoke({"task": planning_input})
+            try:
+                logger.log_agent_ai_message("PLANNER", planning_json, kind="planning", meta={
+                    "stage": "comprehensive_planning",
+                    "collections": collections,
+                    "complexity": complexity
+                })
+            except Exception:
+                pass
             
             # 🆕 Log O3 reasoning traces
             self._log_o3_reasoning_trace("planning", planning_json, {
@@ -520,11 +528,17 @@ class AdvancedPlannerAgent(BaseAgent):
             
             # Log detailed reasoning traces
             for i, trace in enumerate(reasoning_traces):
-                logger.log_agent_progress("O3_PLANNER", f"reasoning_step_{i+1}", {
-                    "step": i+1,
-                    "reasoning": trace[:200] + "..." if len(trace) > 200 else trace,
-                    "full_reasoning": trace
-                })
+                try:
+                    logger.log_agent_ai_message("PLANNER", trace, kind="o3_reasoning", meta={
+                        "step": i+1,
+                        "operation": operation
+                    })
+                except Exception:
+                    logger.log_agent_progress("O3_PLANNER", f"reasoning_step_{i+1}", {
+                        "step": i+1,
+                        "reasoning": trace[:200] + "..." if len(trace) > 200 else trace,
+                        "full_reasoning": trace
+                    })
                 
         except Exception as e:
             logger.log_error("O3_PLANNER", e, {

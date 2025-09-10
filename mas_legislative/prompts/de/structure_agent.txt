@@ -32,3 +32,25 @@ OUTPUT (nur JSON):
   "norm_refs": [str], "citations": [str],
   "details": { "anchors": [str], "structure_findings": [str], "norm_evidence?": {}, "evidence_snippet?": {}, "evidence_url?": str }
 }
+
+BEISPIEL (Few‑Shot – nur Orientierung, nicht wiederholen):
+// Eingabe-Kontext (aus Retrieval/PDF)
+// "§ 2 Begriffsbestimmungen … 'angemessen' …"
+
+// Erwartete Antwort (nur JSON)
+{
+  "issue": "Begriffsunklarheit: 'angemessen' ohne Legaldefinition",
+  "confidence": 0.62,
+  "severity": "low",
+  "norm_refs": ["§ 2 [DE-Gesetz]"],
+  "citations": ["§ 2 Abs. 1 [DE-Gesetz]"],
+  "details": {
+    "anchors": ["§2(1)"],
+    "structure_findings": [
+      "Unbestimmter Rechtsbegriff ('angemessen') ohne Legaldefinition; Prüfe Glossar/Anlagen/Definitionsteil.",
+      "Empfehlung: Definition in §‑Begriffsbestimmungen ergänzen oder auf bestehende Legaldefinition verweisen."
+    ],
+    "evidence_snippet": {"target": "… 'angemessen' …", "before": null, "after": null},
+    "evidence_url": "https://www.gesetze-im-internet.de/"
+  }
+}

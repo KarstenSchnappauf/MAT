@@ -323,7 +323,29 @@ class ExplainerAgent(BaseAgent):
 
         def _min3(text: str, fallback: str = "") -> str:
             import re
-            sents = [s.strip() for s in re.split(r"(?<=[\.!?])\s+", (text or '').strip()) if s.strip()]
+            def _split_sentences_abbrev_safe(t: str) -> list[str]:
+                """Split sentences but avoid breaking on legal abbreviations like 'Art.' / 'Abs.' / 'Nr.' / 'Rn.' / 'vgl.'
+                Heuristic: treat a dot/question/exclamation as sentence boundary only if followed by whitespace + uppercase letter.
+                This preserves constructs like 'Art. 41', 'Abs. 1', 'Rn. 23', 'vgl. Art. 23'.
+                """
+                t = (t or '').strip()
+                if not t:
+                    return []
+                bounds = []
+                for m in re.finditer(r"[\.!?]\s+[A-ZÄÖÜ]", t):
+                    bounds.append(m.end() - 2)  # position of the punctuation
+                if not bounds:
+                    return [t]
+                parts = []
+                last = 0
+                for b in bounds:
+                    parts.append(t[last:b+1].strip())
+                    last = b+1
+                if last < len(t):
+                    parts.append(t[last:].strip())
+                return [p for p in parts if p]
+
+            sents = _split_sentences_abbrev_safe((text or '').strip())
             # De-duplicate to remove stylistic repetitions
             seen = set()
             uniq = []
@@ -335,23 +357,78 @@ class ExplainerAgent(BaseAgent):
             sents = uniq
             if len(sents) >= 3:
                 return " ".join(sents[:3])
-            if fallback:
-                fb = fallback.strip()
-                if fb and fb.lower() not in seen:
-                    sents.append(fb)
-                    seen.add(fb.lower())
-            neutral = "Wortlaut, Systematik und Zweck stützen die angenommene Wertung."
-            if neutral.lower() not in seen:
-                sents.append(neutral)
-                seen.add(neutral.lower())
-            while len(sents) < 3:
-                extra = (text or neutral)[:120].strip()
-                if extra and extra.lower() not in seen:
-                    sents.append(extra)
-                    seen.add(extra.lower())
-                else:
-                    break
+            # If there is a short fallback (typically the issue title), prefer it but do not invent text
+            fb = (fallback or '').strip()
+            if fb and fb.lower() not in seen:
+                sents.append(fb)
             return " ".join(sents[:3])
+
+        # Human‑readable, layman‑friendly reasoning synthesizer
+        def _human_reasoning_for_finding(f: Dict[str, Any]) -> str:
+            try:
+                det = f.get('details') or {}
+                # Prefer authored analyses from the finding itself
+                text = (
+                    det.get('detailed_analysis')
+                    or det.get('constitutional_analysis')
+                    or det.get('eu_law_analysis')
+                    or f.get('explanation')
+                    or ''
+                )
+                if text and text.strip():
+                    return _min3(text)
+
+                # Otherwise surface short evidence snippets directly from findings
+                snippet = ""
+                conf = det.get('conflicting_passages') or []
+                if isinstance(conf, list) and conf:
+                    try:
+                        snippet = str((conf[0] or {}).get('content') or '').strip()
+                    except Exception:
+                        snippet = ""
+                if not snippet:
+                    nev = det.get('norm_evidence') or {}
+                    if isinstance(nev, dict) and nev:
+                        try:
+                            _, meta = next(iter(nev.items()))
+                            snippet = str((meta or {}).get('target') or '').strip()
+                        except Exception:
+                            snippet = ""
+                if not snippet:
+                    es = det.get('evidence_snippet') or {}
+                    if isinstance(es, dict):
+                        snippet = str(es.get('target') or '').strip()
+                if snippet:
+                    return snippet[:240]
+
+                # Last resort: show first citation string only (still purely from findings)
+                cits = [str(c) for c in (f.get('citations') or [])]
+                if cits:
+                    return cits[0]
+
+                return ""
+            except Exception:
+                return _min3((f.get('explanation') or ''), '')
+
+        # Short impact line that avoids mid‑word truncation
+        def _impact_text(f: Dict[str, Any], max_len: int = 180) -> str:
+            import re
+            text = (f.get('issue') or '').strip()
+            if not text:
+                return ''
+            # Abbreviation-aware first sentence extraction
+            def _first_sentence_abbrev_safe(t: str) -> str:
+                m = re.search(r"[\.!?]\s+[A-ZÄÖÜ]", t)
+                if m:
+                    return t[:m.end()-1].strip()
+                return t
+            first = _first_sentence_abbrev_safe(text)
+            if len(first) <= max_len:
+                return first
+            # Otherwise, clip without breaking words
+            clipped = text[:max_len]
+            clipped = re.sub(r"\s+\S*$", "", clipped).rstrip()
+            return (clipped + " …") if clipped else text[:max_len]
 
         # Split findings
         vertical = []
@@ -383,19 +460,32 @@ class ExplainerAgent(BaseAgent):
             )).lower()
 
             doctrines = (','.join(f.get('doctrine', []))).lower()
-            if (
-                'eu' in ctype
-                or 'primacy' in ctype
-                or 'lex_superior' in ctype
-                or 'lex_superior' in doctrines
+
+            is_temporal = (
+                ('posterior' in ctype)
+                or ('lex_posterior' in doctrines)
+                or ('temporal' in t)
+            )
+            is_horizontal = (
+                ('horizontal' in ctype)
+                or ('lex_specialis' in ctype)
+                or ('lex_specialis' in doctrines)
+            )
+            is_vertical = (
+                ('vertical' in ctype)
+                or ('eu_primacy' in ctype)
+                or ('lex_superior' in ctype)
+                or ('lex_superior' in doctrines)
                 or _has_eu_citation(f)
-            ):
-                vertical.append(f)
-            elif 'posterior' in ctype or 'lex_posterior' in doctrines or 'temporal' in t:
+            )
+
+            if is_temporal:
                 temporal.append(f)
-            elif 'horizontal' in ctype or 'lex_specialis' in ctype or 'lex_specialis' in doctrines:
+            if is_horizontal:
                 horizontal.append(f)
-            else:
+            if is_vertical:
+                vertical.append(f)
+            if not (is_temporal or is_horizontal or is_vertical):
                 others.append(f)
 
         # Executive highlights (top 3 by severity/confidence) + Ampel mapping + Next Steps
@@ -484,11 +574,8 @@ class ExplainerAgent(BaseAgent):
         if highlights:
             lines.append("- **Top‑3 Befunde**:")
             for i, h in enumerate(highlights, 1):
-                impact = (h.get('issue') or '')[:180]
-                det_h = h.get('details') or {}
-                reasoning_inline = _min3(
-                    det_h.get('detailed_analysis') or det_h.get('constitutional_analysis') or det_h.get('eu_law_analysis') or h.get('explanation') or ''
-                )
+                impact = _impact_text(h)
+                reasoning_inline = _human_reasoning_for_finding(h)
                 lines.append(f"  - {i}. {impact} (Risk: {h.get('severity','')}) — Begründung: {reasoning_inline}")
         steps = _next_steps()
         if steps:
@@ -497,14 +584,14 @@ class ExplainerAgent(BaseAgent):
                 lines.append(f"  - {s}")
         lines.append("\n—")
 
-        # Methodik & Scope
-        lines.append("\n## 2. Methodik & Scope")
+        # 1. Prüfungsmaßstab, Methodik und Geltungsrahmen
+        lines.append("\n## 1. Prüfungsmaßstab, Methodik und Geltungsrahmen")
         lines.append("- Duale Quellen (bundesgesetze, eu_law); FAISS+Hybrid‑Suche; Evidence‑Gates (Pinpoint‑Pflicht).")
         lines.append("- Validierte Findings werden priorisiert; fehlende Pinpoints werden offengelegt.")
         lines.append("- Pinpoint‑Policy: Urteile nur mit ECLI+Randnummer; Normen mit §/Art.+Abs./Satz – sonst strict block/downgrade.")
 
-        # Normenüberblick (kanonische Links)
-        lines.append("\n## 3. Normenüberblick (kanonisch)")
+        # Prüfungsmaßstab: kanonische Links (best-effort)
+        lines.append("- Prüfungsmaßstab:")
         try:
             flat_cits = []
             for f in data:
@@ -519,15 +606,459 @@ class ExplainerAgent(BaseAgent):
                         for cs in (det.get('canonical_sources') or [])[:20]:
                             if isinstance(cs, dict) and cs.get('canonical_uri'):
                                 meta = f" [{cs.get('publisher','')}{(' – ' + cs.get('version_date','')) if cs.get('version_date') else ''}]" if (cs.get('publisher') or cs.get('version_date')) else ""
-                                lines.append(f"- {cs.get('token')}: {cs.get('canonical_uri')}{meta}")
+                                lines.append(f"  - {cs.get('token')}: {cs.get('canonical_uri')}{meta}")
                 except Exception:
                     pass
             for c in canon:
                 if c.get('canonical_uri'):
                     meta = f" [{c.get('publisher','')}{(' – ' + c.get('version_date','')) if c.get('version_date') else ''}]" if (c.get('publisher') or c.get('version_date')) else ""
-                    lines.append(f"- {c.get('token')}: {c.get('canonical_uri')}{meta}")
+                    lines.append(f"  - {c.get('token')}: {c.get('canonical_uri')}{meta}")
         except Exception:
             pass
+
+        # -----------------------------
+        # Dynamic section builder (v2)
+        # -----------------------------
+        # Build all major sections first, then emit with correct numbering.
+        # This avoids ordering bugs and duplicate sections.
+        try:
+            # Helper: EU/DE token detectors for normative comparison
+            def _is_eu_token(tok: str) -> bool:
+                t = (tok or "").lower()
+                return ("celex:" in t) or ("eur-lex" in t) or ("richtlinie (eu)" in t) or ("verordnung (eu)" in t) or ("regulation (eu)" in t)
+
+            def _is_de_token(tok: str) -> bool:
+                t = tok or ""
+                tl = t.lower()
+                return ("§" in t) or (" art." in tl and "gg" in tl) or any(abbr in t for abbr in ["GG","BGB","StPO","StGB","IfSG","KSG","BEHG","BSIG","GWB","VgV","UVgO"])
+
+            def _norm_key(s: str) -> str:
+                return (s or "").strip().lower()
+
+            # Build normative DE↔EU pairs, deduplicate, and cluster by topic
+            def _topic_for_pair(de_tok: str, eu_tok: str, f: Dict[str, Any]) -> str:
+                txt = " ".join([
+                    str(de_tok or ""), str(eu_tok or ""),
+                    str(f.get('issue') or ''), _human_reasoning_for_finding(f)
+                ]).lower()
+                if any(w in txt for w in ["meld", "vorfall", "incident", "24", "72", "monat", "frist"]):
+                    return "Meldepflichten/Fristen"
+                if any(w in txt for w in ["kompeten", "zuständig", "art. 30", "art. 70", "74 abs."]):
+                    return "Kompetenz/Zuständigkeit"
+                if any(w in txt for w in ["adressat", "wesentliche", "wichtige", "definition", "anhang"]):
+                    return "Adressaten/Definitionen"
+                if any(w in txt for w in ["daten", "protokoll", "log", "zugriff", "kontrolle", "aufsicht"]):
+                    return "Datenzugriff/Aufsicht"
+                return "Allgemeine Umsetzung"
+
+            def _build_normative_pairs(findings: List[Dict[str, Any]]) -> List[tuple[str, str, Dict[str, Any]]]:
+                seen: set[str] = set()
+                out: List[tuple[str, str, Dict[str, Any]]] = []
+                for f in findings:
+                    cits = [str(c) for c in (f.get('citations') or [])]
+                    eus = [c for c in cits if _is_eu_token(c)]
+                    des = [c for c in cits if _is_de_token(c)]
+                    if not eus or not des:
+                        continue
+                    for de_tok in des:
+                        for eu_tok in eus:
+                            k = _norm_key(de_tok) + "||" + _norm_key(eu_tok)
+                            if k in seen:
+                                continue
+                            seen.add(k)
+                            out.append((de_tok, eu_tok, f))
+                return out
+
+            def _render_normative_section(findings: List[Dict[str, Any]]) -> List[str]:
+                lines_nc: List[str] = []
+                pairs = _build_normative_pairs(findings)
+                if not pairs:
+                    lines_nc.append("- Keine direkten Vergleichspaare aus Zitaten ableitbar; vgl. Detailbegründungen unten.")
+                    return lines_nc
+                # Cluster by topic, pick up to 5 (one per cluster first)
+                from collections import defaultdict
+                clusters: Dict[str, List[tuple[str, str, Dict[str, Any]]]] = defaultdict(list)
+                for de_tok, eu_tok, f in pairs:
+                    clusters[_topic_for_pair(de_tok, eu_tok, f)].append((de_tok, eu_tok, f))
+                ordered: List[tuple[str, str, Dict[str, Any]]] = []
+                # Round‑robin across clusters to maximize diversity
+                for _ in range(5):
+                    for key in list(clusters.keys()):
+                        if clusters[key] and len(ordered) < 5:
+                            ordered.append(clusters[key].pop(0))
+                # Fallback if fewer than 5 collected
+                if len(ordered) < min(5, len(pairs)):
+                    for p in pairs:
+                        if p not in ordered and len(ordered) < 5:
+                            ordered.append(p)
+                # Emit with reasoning de-duplication (avoid repeated generic sentences)
+                seen_reason_keys: set[str] = set()
+                for i, (de_tok, eu_tok, f) in enumerate(ordered, 1):
+                    lines_nc.append(f"### 2.{i} {de_tok} vs. {eu_tok}")
+                    reasoning = _human_reasoning_for_finding(f)
+                    if reasoning:
+                        rk = reasoning.strip().lower()[:220]
+                        if rk in seen_reason_keys:
+                            # Skip duplicate reasoning entries to avoid repetitive 2.x items
+                            lines_nc.pop()  # remove the just-added heading
+                            continue
+                        seen_reason_keys.add(rk)
+                        lines_nc.append(f"- Befund: {reasoning}")
+                    # Short quotes (best‑effort)
+                    det = f.get('details') or {}
+                    qurls = _quotes_and_urls(det)
+                    for q, u in qurls[:2]:
+                        if q:
+                            lines_nc.append("- Original: " + (_q(q) + (f" ({u})" if u else "")))
+                return lines_nc
+
+            def _render_de_bundes_spannungen(findings: List[Dict[str, Any]]) -> List[str]:
+                out: List[str] = []
+                try:
+                    de_only = []
+                    for f in findings:
+                        cits = " ".join([str(c) for c in (f.get('citations') or [])]).lower()
+                        if ("celex:" not in cits) and ("eur-lex" not in cits):
+                            de_only.append(f)
+                    if de_only:
+                        out.append("- Kompetenz & Koordination: Innerstaatliche Regelungen erfordern klare Zuständigkeits‑ und Verfahrensabstimmung; Wettbewerbe zwischen Spezial‑ und Allgemeinnormen vermeiden.")
+                        out.append("- Haushalts-/Vergaberecht: Bewertungsmethoden diskriminierungsfrei, transparent und einheitlich ausgestalten.")
+                        out.append("- Bestimmtheit & Delegation: Dynamische Verweise/Ermächtigungen an Art. 20 Abs. 3 GG und – falls einschlägig – Art. 80 Abs. 1 GG ausrichten.")
+                    else:
+                        out.append("- Keine spezifischen innerstaatlichen Spannungen identifiziert; vgl. EU‑Bezüge im normativen Vergleich.")
+                except Exception:
+                    out.append("- (Bundesrechts‑Spannungen konnten nicht automatisch verdichtet werden.)")
+                return out
+
+            def _render_conflicts() -> List[str]:
+                block: List[str] = []
+                def _legal_quotes_for_conflict(det: Dict[str, Any], f: Dict[str, Any]) -> List[tuple[str, str]]:
+                    """Prefer authentic legal quotes for 'Original' lines.
+                    Order of preference:
+                    1) evidence_snippet.target (+ evidence_url)
+                    2) norm_evidence[target,url]
+                    3) first conflicting_passages.content (best-effort)
+                    Filter out placeholders/debug text (e.g., scratchpad tags), require legal markers.
+                    """
+                    out: List[tuple[str, str]] = []
+                    try:
+                        # 1) evidence_snippet
+                        es = det.get('evidence_snippet') or {}
+                        if isinstance(es, dict) and es.get('target'):
+                            out.append((str(es.get('target')).strip(), str(det.get('evidence_url') or '')))
+                        # 2) structured norm evidence
+                        if not out:
+                            nev = det.get('norm_evidence') or {}
+                            if isinstance(nev, dict):
+                                for _, ev in nev.items():
+                                    if isinstance(ev, dict) and ev.get('target'):
+                                        out.append((str(ev.get('target')).strip(), str(ev.get('url') or det.get('evidence_url') or '')))
+                                        break
+                        # 3) conflicting passages
+                        if not out:
+                            conf = det.get('conflicting_passages') or []
+                            if isinstance(conf, list) and conf:
+                                try:
+                                    cand = str((conf[0] or {}).get('content') or '').strip()
+                                    if cand:
+                                        out.append((cand, str(det.get('evidence_url') or '')))
+                                except Exception:
+                                    pass
+                        # Filter: accept only quotes that look like legal text
+                        def _looks_legal(q: str) -> bool:
+                            ql = (q or '').strip()
+                            if not ql or len(ql) < 15:
+                                return False
+                            low = ql.lower()
+                            if 'nis2_de_' in low or 'struct_' in low or 'temp_' in low:
+                                return False
+                            return any(tok in ql for tok in ['§', 'Art', 'Artikel', 'Abs.', 'ECLI', 'CELEX', 'GG', 'VO (EU)', 'Richtlinie (EU)'])
+                        filtered = [(q,u) for (q,u) in out if _looks_legal(q)]
+                        return filtered[:2]
+                    except Exception:
+                        return []
+                def _cards(title: str, items: List[Dict[str,Any]]):
+                    block.append(f"\n### {title}")
+                    if not items:
+                        block.append("- Keine Befunde.")
+                        return
+                    # Deduplicate by (normalized issue + first citation)
+                    seen_keys: set[str] = set()
+                    unique: List[Dict[str, Any]] = []
+                    for f in items:
+                        if str(f.get('severity','')).lower() == 'error':
+                            continue
+                        try:
+                            issue_norm = (str(f.get('issue') or '').strip().lower())[:200]
+                            first_cit = ''
+                            if f.get('citations'):
+                                first_cit = str((f.get('citations') or [''])[0]).lower()
+                            k = issue_norm + '|' + first_cit
+                            if k in seen_keys:
+                                continue
+                            seen_keys.add(k)
+                            unique.append(f)
+                        except Exception:
+                            unique.append(f)
+                    for idx, f in enumerate(unique[:15], 1):
+                        det = f.get('details') or {}
+                        quotes = _legal_quotes_for_conflict(det, f)
+                        reasoning = _human_reasoning_for_finding(f)
+                        # Augment too-short reasonings with explicit citation context
+                        try:
+                            if len(reasoning or '') < 80:
+                                cits = [str(c) for c in (f.get('citations') or [])]
+                                if cits:
+                                    add = "; Konfliktbezug: " + ", ".join(cits[:2])
+                                    reasoning = (reasoning or '') + add
+                        except Exception:
+                            pass
+                        block.append(f"#### {title.split()[0]}‑{idx} {(f.get('issue') or '')[:140]}")
+                        block.append(f"- ID: {f.get('id','n/a')} — Severity: {f.get('severity','')} — Confidence: {float(f.get('confidence',0.0)):.2f}")
+                        block.append(f"- Betroffene Normen: {', '.join((f.get('citations') or [])[:2])}")
+                        block.append(f"- Begründung: {reasoning}")
+                        if quotes:
+                            for q, u in quotes[:2]:
+                                if q:
+                                    block.append("- Original: " + (_q(q) + (f" ({u})" if u else "")))
+                        if f.get('doctrine'):
+                            block.append(f"- Rechtsprinzip/Doctrines: {', '.join([str(d) for d in f.get('doctrine')])}")
+                        # Per Anforderung: kein Remedy im Konflikt-Abschnitt ausgeben
+                block.append("")
+                _cards("Vertikale Kollisionen", vertical)
+                _cards("Temporale Kollisionen", temporal)
+                _cards("Horizontale Kollisionen", horizontal)
+                _cards("Unklassifizierte Kollisionen", others)
+                return block
+
+            def _render_gaps() -> List[str]:
+                block: List[str] = []
+                if not gaps:
+                    block.append("- Keine expliziten Lückenbefunde identifiziert. Falls erwartet, prüfen Sie die Retrieval‑Konfiguration und die Klassifikation der Findings.")
+                    return block
+                block.append("| # | Gap‑ID | Kategorie | Beschreibung | Auswirkung | Priorität | Zitat (Original) | Quelle | Confidence |")
+                block.append("|---:|---|---|---|---|---|---|---|---:|")
+                for i, g in enumerate(gaps, 1):
+                    det = g.get('details') or {}
+                    gd = det.get('gap_details', {}) if isinstance(det.get('gap_details'), dict) else {}
+                    why = _min3(gd.get('why_gap') or (g.get('explanation') or g.get('issue') or ''))
+                    cat = gd.get('category') or "—"
+                    impact = gd.get('impact') or "—"
+                    prio = gd.get('priority') or "—"
+                    qurl = _quotes_and_urls(det)
+                    q_disp = _q(qurl[0][0]) if qurl else ""
+                    u_disp = qurl[0][1] if qurl else ""
+                    block.append(f"| {i} | {g.get('id','n/a')} | {cat} | {g.get('issue','')} | {impact} | {prio} | {q_disp} | {u_disp} | {float(g.get('confidence',0.0)):.2f} |")
+                for i, g in enumerate(gaps, 1):
+                    det = g.get('details') or {}
+                    block.append(f"\n#### Gap‑Card {i}")
+                    block.append(f"- ID: {g.get('id','n/a')} — Severity: {g.get('severity','')} — Confidence: {float(g.get('confidence',0.0)):.2f}")
+                    block.append(f"- Kategorie: {(det.get('gap_details',{}) or {}).get('category','—')}")
+                    block.append(f"- Begründung: {_min3((det.get('gap_details',{}) or {}).get('why_gap') or (g.get('explanation') or g.get('issue') or ''))}")
+                    qurl = _quotes_and_urls(det)
+                    if qurl:
+                        q, u = qurl[0]
+                        if q:
+                            block.append("- Original: " + (_q(q) + (f" ({u})" if u else "")))
+                return block
+
+            def _render_rights_and_eu() -> List[str]:
+                out: List[str] = []
+                has_gr = any(((f.get('details') or {}).get('grundrechts_ingriff_map') for f in data))
+                out.append("- Grundrechte/Art. 20a GG: Ziel‑ und Lastensteuerung grundrechtsschonend ausgestalten; legitime Schutzanliegen stützen Eingriffsrechtfertigungen.")
+                if has_gr:
+                    out.append("- Art. 19/Verhältnismäßigkeit: Bestimmtheit, Geeignetheit, Erforderlichkeit und Angemessenheit dokumentieren; Begründungspflichten stärken Rechtssicherheit.")
+                out.append("- EU‑Primat: Nationale Regelungen im Lichte unionsrechtlicher Vorgaben auslegen; effet utile verlangt effektive Fristen‑ und Pflichterfüllung.")
+                return out
+
+            def _render_recommendations() -> List[str]:
+                out: List[str] = []
+                if vertical:
+                    out.append("- EU‑Konflikte: Wortlautangleichung/Dynamikverweise; Pinpoint‑Klarstellung in Normbegründung.")
+                if temporal:
+                    out.append("- Übergangsrecht: Stufenweises Inkrafttreten und Fristenabgleich (lex posterior).")
+                if horizontal:
+                    out.append("- Systematik/Terminologie harmonisieren; lex specialis klarstellen.")
+                return out
+
+            def _render_calendar_once(findings: List[Dict[str, Any]]) -> List[str]:
+                out: List[str] = []
+                try:
+                    all_citations: List[str] = []
+                    for f in findings:
+                        all_citations.extend([str(c) for c in (f.get('citations') or [])])
+                    toks = "\n".join(all_citations).lower()
+                    if "2018/1999" in toks or "32018r1999" in toks:
+                        out.append("- Jährlich bis 15. März: Übermittlungs-/Berichtsfristen beachten (Governance‑VO).")
+                    if "2018/842" in toks or "32018r0842" in toks:
+                        out.append("- ESR‑Prüfzyklen (z. B. 2027/2032) in nationale Trigger/Korrekturmechanismen integrieren.")
+                    if not out:
+                        out.append("- Relevante Fristen/Meilensteine aus den angegebenen Normzitaten ableiten und intern verankern.")
+                except Exception:
+                    out.append("- (Kalenderhinweise nicht verfügbar)")
+                return out
+
+            def _render_developments(findings: List[Dict[str, Any]]) -> List[str]:
+                out: List[str] = []
+                # Aggregate web research results if present in findings
+                try:
+                    items: List[Dict[str, Any]] = []
+                    for f in findings:
+                        wr = f.get('web_research_results') or []
+                        if isinstance(wr, list):
+                            items.extend([x for x in wr if isinstance(x, dict)])
+                    # Deduplicate by URL
+                    seen = set()
+                    uniq = []
+                    for it in items:
+                        u = str(it.get('url') or '')
+                        if u and u not in seen:
+                            seen.add(u)
+                            uniq.append(it)
+                    if uniq:
+                        for it in uniq[:6]:
+                            title = str(it.get('title') or it.get('url') or '').strip()
+                            url = str(it.get('url') or '').strip()
+                            summ = str(it.get('summary') or '').strip()
+                            if summ:
+                                out.append(f"- {title} ({url}) — {summ[:240]}")
+                            else:
+                                out.append(f"- {title} ({url})")
+                    else:
+                        out.append("Keine aktuellen Rechtsentwicklungen verfügbar.")
+                except Exception:
+                    out.append("Keine aktuellen Rechtsentwicklungen verfügbar.")
+                return out
+
+            def _render_conclusion() -> List[str]:
+                return [
+                    "Die Analyse weist auf zentrale Abstimmungsbedarfe zwischen nationalen und unionsrechtlichen Vorgaben sowie auf innerstaatliche Präzisierungsfelder hin.",
+                    "Durch gezielte Wortlautangleichungen, klare Kompetenz-/Verfahrenszuordnungen und belastbare Bewertungsmaßstäbe lässt sich die Rechts- und Vollzugssicherheit kurz- bis mittelfristig erhöhen.",
+                ]
+
+            # Assemble sections with dynamic numbering
+            section_blocks: List[tuple[str, List[str]]] = []
+            section_blocks.append(("Normativer Vergleich: Nationales Recht vs. EU-Recht (Unterschiede und Lücken)", _render_normative_section(data)))
+            section_blocks.append(("Kollisionen/Spannungen mit deutschem Bundesrecht", _render_de_bundes_spannungen(data)))
+            section_blocks.append(("Konfliktanalyse", _render_conflicts()))
+            section_blocks.append(("Lückenanalyse (Gaps)", _render_gaps()))
+            section_blocks.append(("Grundrechts- und unionsrechtliche Einbettung", _render_rights_and_eu()))
+            section_blocks.append(("Handlungsempfehlungen (kurz)", _render_recommendations()))
+            section_blocks.append(("Compliance-Kalender (Schlüsselanforderungen)", _render_calendar_once(data)))
+            section_blocks.append(("Aktuelle Entwicklungen und Einordnung", _render_developments(data)))
+            section_blocks.append(("Schlussfolgerung", _render_conclusion()))
+
+            # Emit with numbering starting at 2 (Meta + Methodik are 0/1)
+            for idx, (title, body) in enumerate(section_blocks, start=2):
+                lines.append(f"\n## {idx}. {title}")
+                lines.extend(body)
+
+            # Return early to avoid legacy duplicate emitters below
+            return "\n".join(lines)
+        except Exception:
+            # If anything goes wrong in v2 builder, fall back to legacy path
+            pass
+
+        # 2. Normativer Vergleich (gesetz-agnostisch)
+        lines.append("\n## 2. Normativer Vergleich: Nationales Recht vs. EU-Recht (Unterschiede und Lücken)")
+        try:
+            def _is_eu_token(tok: str) -> bool:
+                t = tok.lower()
+                return ("celex:" in t) or ("eur-lex" in t) or ("verordnung (eu)" in t) or ("richtlinie (eu)" in t) or ("regulation (eu)" in t)
+            def _is_de_token(tok: str) -> bool:
+                t = tok
+                return ("§" in t) or (" art." in t.lower() and "gg" in t.lower()) or any(abbr in t for abbr in ["GG","BGB","StPO","StGB","IfSG","KSG","BEHG","BSIG","GWB","VgV","UVgO"])  # heuristic
+            # Build pairs from findings containing both EU and DE references
+            pairs = []
+            for f in data:
+                cits = [str(c) for c in (f.get('citations') or [])]
+                eu = next((c for c in cits if _is_eu_token(c)), None)
+                de = next((c for c in cits if _is_de_token(c)), None)
+                if eu and de:
+                    pairs.append((de, eu, f))
+            if not pairs:
+                lines.append("- Keine direkten Vergleichspaare aus Zitaten ableitbar; vgl. Detailbegründungen unten.")
+            else:
+                # Emit up to 5 structured subsections
+                for i, (de_tok, eu_tok, f) in enumerate(pairs[:5], 1):
+                    lines.append(f"### 2.{i} {de_tok} vs. {eu_tok}")
+                    reasoning = _human_reasoning_for_finding(f)
+                    lines.append(f"- Befund: {reasoning}")
+                    # Recommendation from remedy/hierarchy/principle
+                    remedy = str(f.get('remedy') or '').strip()
+                    hierarchy = (f.get('hierarchy') or str((f.get('collision_data') or {}).get('applicable_principles') or '')).lower()
+                    rec = ""
+                    if remedy:
+                        rec = remedy
+                    elif "eu_primacy" in hierarchy or "lex_superior" in hierarchy:
+                        rec = "Wortlautangleichung und Anwendungsvorrang des EU‑Rechts sicherstellen."
+                    elif "lex_specialis" in hierarchy:
+                        rec = "Spezialnorm‑Vorrang klarstellen und Kollisionsregeln eindeutig formulieren."
+                    elif "lex_posterior" in hierarchy:
+                        rec = "Übergangs‑/Fristenmechanismen präzisieren und zeitliche Geltung harmonisieren."
+                    if rec:
+                        lines.append(f"- Empfehlung: {rec}")
+        except Exception:
+            lines.append("- (Normativer Vergleich konnte nicht automatisch erzeugt werden.)")
+
+        # 3. Kollisionen/Spannungen mit deutschem Bundesrecht (narrativ)
+        lines.append("\n## 3. Kollisionen/Spannungen mit deutschem Bundesrecht")
+        try:
+            # Heuristic narrative synthesis from findings
+            de_only = []
+            for f in data:
+                cits = " ".join([str(c) for c in (f.get('citations') or [])]).lower()
+                if ("celex:" not in cits) and ("eur-lex" not in cits):
+                    de_only.append(f)
+            if de_only:
+                lines.append("- Kompetenz & Koordination: Innerstaatliche Regelungen erfordern klare Zuständigkeits- und Verfahrensabstimmung; Wettbewerbe zwischen Spezial- und Allgemeinnormen vermeiden.")
+                lines.append("- Haushalts-/Vergaberecht: Preis-/Kostenbezüge und Bewertungsmethoden sollten diskriminierungsfrei, transparent und methodisch einheitlich erfolgen.")
+                lines.append("- Bestimmtheit & Delegation: Dynamische Verweise/Ermächtigungen sind an Art. 20 Abs. 3 GG und – sofern einschlägig – Art. 80 Abs. 1 GG auszurichten.")
+            else:
+                lines.append("- Keine spezifischen innerstaatlichen Spannungen identifiziert; vgl. EU‑Bezüge im normativen Vergleich.")
+        except Exception:
+            lines.append("- (Bundesrechts-Spannungen konnten nicht automatisch verdichtet werden.)")
+
+        # 4. Grundrechts- und unionsrechtliche Einbettung (narrativ)
+        lines.append("\n## 4. Grundrechts- und unionsrechtliche Einbettung")
+        try:
+            has_gr = any(((f.get('details') or {}).get('grundrechts_ingriff_map') for f in data))
+            lines.append("- Grundrechte/Art. 20a GG: Ziel- und Lastensteuerung sind grundrechtsschonend auszugestalten; legitime Schutzanliegen stützen Eingriffsrechtfertigungen.")
+            if has_gr:
+                lines.append("- Art. 19/Verhältnismäßigkeit: Eingriffe erfordern Bestimmtheit, Geeignetheit und Angemessenheit; Dokumentation und Begründungspflichten stärken Rechtssicherheit.")
+            lines.append("- EU‑Primat: Nationale Regelungen sind im Lichte unionsrechtlicher Vorgaben auszulegen; effet utile verlangt effektive Fristen- und Pflichterfüllung.")
+        except Exception:
+            lines.append("- (Grundrechts-/EU-Einbettung konnte nicht automatisch verdichtet werden.)")
+
+        # 5. Compliance‑Kalender (generisch)
+        lines.append("\n## 5. Compliance-Kalender (Schlüsselanforderungen)")
+        try:
+            # Generic extraction from citations text
+            all_citations: List[str] = []
+            for f in data:
+                all_citations.extend([str(c) for c in (f.get('citations') or [])])
+            toks = "\n".join(all_citations).lower()
+            cal_items: List[str] = []
+            # Known EU anchors (generic, not law-specific)
+            if "2018/1999" in toks or "32018r1999" in toks:
+                cal_items.append("- Jährlich bis 15. März: Übermittlungs-/Berichtsfristen beachten (Governance‑VO).")
+            if "2018/842" in toks or "32018r0842" in toks:
+                cal_items.append("- ESR‑Prüfzyklen (z. B. 2027/2032) in nationale Trigger/Korrekturmechanismen integrieren.")
+            if cal_items:
+                lines.extend(cal_items)
+            else:
+                lines.append("- Relevante Fristen/Meilensteine aus den angegebenen Normzitaten ableiten und intern verankern.")
+        except Exception:
+            lines.append("- (Kalenderhinweise nicht verfügbar)")
+
+        # 6. Aktuelle Entwicklungen und Einordnung (best-effort placeholder; Graph kann Web-Kontext anreichern)
+        lines.append("\n## 6. Aktuelle Entwicklungen und Einordnung")
+        lines.append("Keine aktuellen Rechtsentwicklungen verfügbar.")
+
+        # 7. Schlussfolgerung (synthetisch)
+        lines.append("\n## 7. Schlussfolgerung")
+        lines.append("Die Analyse weist auf zentrale Abstimmungsbedarfe zwischen nationalen und unionsrechtlichen Vorgaben sowie auf innerstaatliche Präzisierungsfelder hin. ")
+        lines.append("Durch gezielte Wortlautangleichungen, klare Kompetenz-/Verfahrenszuordnungen und belastbare Bewertungsmaßstäbe lässt sich die Rechts- und Vollzugssicherheit kurz- bis mittelfristig erhöhen.")
 
         # Konfliktanalyse
         def _cards(title: str, items: List[Dict[str,Any]]):
@@ -540,6 +1071,9 @@ class ExplainerAgent(BaseAgent):
             seen_keys: set[str] = set()
             unique: List[Dict[str, Any]] = []
             for f in items:
+                # Skip technical errors in the main cards; they get tracked elsewhere
+                if str(f.get('severity','')).lower() == 'error':
+                    continue
                 try:
                     issue_norm = (str(f.get('issue') or '').strip().lower())[:200]
                     first_cit = ''
@@ -555,7 +1089,7 @@ class ExplainerAgent(BaseAgent):
             for idx, f in enumerate(unique[:15], 1):
                 det = f.get('details') or {}
                 quotes = _quotes_and_urls(det)
-                reasoning = _min3(det.get('detailed_analysis') or det.get('constitutional_analysis') or det.get('eu_law_analysis') or f.get('explanation') or '', f.get('issue') or '')
+                reasoning = _human_reasoning_for_finding(f)
                 lines.append(f"#### {title.split()[0]}‑{idx} {(f.get('issue') or '')[:140]}")
                 lines.append(f"- ID: {f.get('id','n/a')} — Severity: {f.get('severity','')} — Confidence: {float(f.get('confidence',0.0)):.2f}")
                 lines.append(f"- Betroffene Normen: {', '.join((f.get('citations') or [])[:2])}")

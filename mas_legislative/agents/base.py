@@ -305,13 +305,13 @@ class BaseAgent(ABC):
     # ENHANCED Global directive for maximum RFI score achievement
     GLOBAL_ANALYSIS_DIRECTIVE: str = (
         "REGELN (RFI-optimiertes Evidenz-Narrativ):\n"
-        "1) PINPOINT-PFLICHT (LMR): ECLI+Rn für Rechtsprechung ODER §/Art.+Abs./Satz für Normen. IMMER mindestens 1 Pinpoint in citations[].\n"
-        "2) DUAL-EVIDENCE (DEA): ZWINGEND Originalzitatfenster (<=3 Sätze) in *Kursiv* und in \"\"; direkt daneben die kanonische URL in norm_evidence.\n"
-        "3) CANONICAL-RESOLVER (CRR): ZWINGEND amtliche Fundstellen (gesetze-im-internet, EUR-Lex/CELEX, Curia/BVerfG) in canonical_sources[].\n"
-        "4) WEB-RESEARCH (TAS): ZWINGEND web_research_results[] mit autoritativen Domains füllen.\n"
-        "5) PDF-ANCHOR (PAC): ZWINGEND pdf_section_matches.similarities[] mit PDF-Bezug füllen.\n"
-        "SCHEMA (JSON, RFI-optimiert): {id, type, issue, citations[], doctrine[], remedy, hierarchy, canonical_sources[], web_research_results[], details:{norm_evidence:{token:{target,url}}, pdf_section_matches:{similarities:[]}}}.\n"
-        "ZIEL: RFI = 1.0 durch vollständige Evidenz-Abdeckung. Antworte strikt in diesem Schema.\n"
+        "1) PINPOINT-PFLICHT (LMR): ECLI+Rn für Rechtsprechung ODER §/Art.+Abs./Satz für Normen. IMMER ≥1 Pinpoint in citations[].\n"
+        "2) DUAL-EVIDENCE (DEA): Originalzitatfenster (≤3 Sätze) in *Kursiv* und in \"\"; daneben die kanonische URL in norm_evidence.\n"
+        "3) CANONICAL-RESOLVER (CRR): Amtliche Fundstellen (gesetze‑im‑internet, EUR‑Lex/CELEX, Curia/BVerfG) in canonical_sources[].\n"
+        "4) WEB-RESEARCH (TAS): Bei EU/Verfassungs‑Indikatoren autoritative Domains priorisieren.\n"
+        "5) PDF-ANCHOR (PAC): pdf_section_matches.similarities[] mit PDF‑Bezug pflegen.\n"
+        "SCHEMA (JSON): {id,type,issue,citations[],doctrine[],remedy,hierarchy,canonical_sources[],web_research_results[],details:{norm_evidence:{token:{target,url}},pdf_section_matches:{similarities:[]}}}.\n"
+        "ZIEL: Maximiere RFI/Pinpoint/Canonical, minimiere Unsupported."
     )
 
     def __init__(self):
@@ -399,7 +399,7 @@ class BaseAgent(ABC):
         if not scratchpad or not hasattr(scratchpad, 'collision_findings'):
             return {"collision_count": 0, "research_mode": "standard", "custom_prompt": ""}
         
-        return {
+        ctx = {
             "collision_count": len(scratchpad.collision_findings),
             "agent_insights": dict(scratchpad.agent_insights),
             "research_mode": scratchpad.research_mode,
@@ -413,6 +413,14 @@ class BaseAgent(ABC):
                 } for c in scratchpad.collision_findings
             ]
         }
+        # Inject semantic memory hints into the LCEL context when available
+        try:
+            hints = getattr(getattr(scratchpad, 'shared_context', {}), 'get', lambda *_: {})('memory_hints', {}) if hasattr(scratchpad, 'shared_context') else {}
+            if isinstance(hints, dict) and hints:
+                ctx["memory_hints"] = hints
+        except Exception:
+            pass
+        return ctx
     
     def _get_current_rfi_metrics(self, scratchpad) -> Dict[str, float]:
         """Extract current RFI metrics from scratchpad."""
@@ -517,9 +525,18 @@ class BaseAgent(ABC):
                     cit_str = self._enhance_citation_pinpoint(cit_str)
                 enhanced_citations.append(cit_str)
             
-            return {"citations": enhanced_citations, "validation_passed": True}
+            # Memory-assisted canonical hinting (semantic memory)
+            memory_hints = {}
+            try:
+                from mas_legislative.tools.memory_store import get_memory as _getmem
+                query_text = " ".join(enhanced_citations)[:800] if enhanced_citations else (str(data)[:800] if data else "")
+                memory_hints = _getmem().suggest_hints(query_text)
+            except Exception:
+                memory_hints = {}
+            
+            return {"citations": enhanced_citations, "validation_passed": True, "memory_hints": memory_hints}
         except Exception:
-            return {"citations": [], "validation_passed": False}
+            return {"citations": [], "validation_passed": False, "memory_hints": {}}
     
     def _validate_evidence(self, output: str) -> Dict[str, Any]:
         """Validate evidence completeness."""
@@ -629,12 +646,24 @@ class BaseAgent(ABC):
             return finding_data
     
     def _finalize_enhanced_finding(self, enhanced_data: Dict[str, Any]) -> Any:
-        """Convert enhanced dict back to Finding object."""
+        """Convert enhanced dict back to Finding object, merging memory hints when present."""
         try:
-            # Create Finding object from enhanced dict
-            return Finding(**enhanced_data)
+            data = dict(enhanced_data) if isinstance(enhanced_data, dict) else {}
+            # Merge canonical_sources from memory hints to help CRR
+            try:
+                mh = data.get("memory_hints", {})
+                if isinstance(mh, dict) and mh.get("canonical_sources"):
+                    base = list(data.get("canonical_sources", []))
+                    for row in mh.get("canonical_sources", [])[:4]:
+                        if isinstance(row, dict):
+                            uri = row.get("canonical_uri")
+                            if uri and not any((isinstance(e, dict) and e.get("canonical_uri") == uri) for e in base):
+                                base.append({"token": row.get("token"), "canonical_uri": uri})
+                    data["canonical_sources"] = base
+            except Exception:
+                pass
+            return Finding(**data)
         except Exception:
-            # Fallback to dict if Finding creation fails
             return enhanced_data
     
     def _is_pinpoint_compliant(self, citation: str) -> bool:
@@ -919,6 +948,189 @@ class BaseAgent(ABC):
         except Exception:
             pass
         return finding
+
+    # --------------------------------------------------
+    # Explanation synthesis helpers (Self-Consistency + Least-to-Most)
+    # --------------------------------------------------
+    def _count_sentences(self, text: str) -> int:
+        try:
+            import re as _re
+            parts = [_s.strip() for _s in _re.split(r"(?<=[\.!?])\s+", (text or "").strip()) if _s.strip()]
+            return len(parts)
+        except Exception:
+            return 0
+
+    def _primary_llm(self):
+        """Return preferred LLM handle for short explanation generation.
+
+        Prefer the O3-backed self.o3_model when available; otherwise fall back to ChatOpenAI
+        with the agent's model name from config.
+        """
+        if getattr(self, "o3_model", None) is not None:
+            return self.o3_model
+        try:
+            from langchain_openai import ChatOpenAI
+            from mas_legislative.config import AGENT_MODEL, OPENAI_API_KEY
+            return ChatOpenAI(model=getattr(self, 'model_name', AGENT_MODEL), temperature=0.2, openai_api_key=OPENAI_API_KEY)
+        except Exception:
+            return None
+
+    def _sc_generate_candidates(self, issue: str, chunk: str, context: str, k: int = 3) -> list[str]:
+        """Self-Consistency: sample multiple short rationales and return list of candidates."""
+        llm = self._primary_llm()
+        if llm is None or k <= 0:
+            return []
+        try:
+            from langchain_core.messages import HumanMessage, SystemMessage
+            prompt = (
+                "Gib eine kurze, juristisch konsistente Begründung (3-6 Sätze). "
+                "Nutze Normhinweise (Art./§, Abs./Satz, ggf. ECLI+Rn.) und beziehe den Kontext ein."
+            )
+            messages = [
+                SystemMessage(content="Du bist ein erfahrener Jurist. Formuliere klare, präzise Begründungen."),
+                HumanMessage(content=(
+                    f"ISSUE:\n{issue}\n\nTEXT-CHUNK (Auszug):\n{(chunk or '')[:500]}\n\nKONTEXT (Auszug):\n{(context or '')[:800]}\n\n{prompt}"
+                )),
+            ]
+            cands: list[str] = []
+            # Try multi-sampling if supported; otherwise loop invoke
+            try:
+                resp = llm.generate([[m for m in messages]] * k)
+                for gen in getattr(resp, 'generations', [])[:k]:
+                    if gen and len(gen) > 0 and getattr(gen[0], 'text', None):
+                        cands.append(str(gen[0].text).strip())
+            except Exception:
+                for _ in range(k):
+                    r = llm.invoke(messages)
+                    cands.append(str(getattr(r, 'content', '')).strip())
+            return [c for c in cands if c]
+        except Exception:
+            return []
+
+    def _l2m_generate_steps(self, issue: str, chunk: str, context: str) -> list[str]:
+        """Least-to-Most: derive sub-questions/steps leading to a structured reasoning."""
+        llm = self._primary_llm()
+        if llm is None:
+            return []
+        try:
+            from langchain_core.messages import HumanMessage, SystemMessage
+            messages = [
+                SystemMessage(content="Du zerlegst juristische Fragen in präzise Unterfragen und Zwischenschritte."),
+                HumanMessage(content=(
+                    "Zerlege die Aufgabe in 3-5 präzise Unterfragen/Schritte (Bulletpoints), die zur Begründung führen.\n"
+                    f"ISSUE: {issue}\nKONTEXT-AUSZUG: {(context or '')[:800]}\nTEXT-CHUNK: {(chunk or '')[:400]}"
+                )),
+            ]
+            r = llm.invoke(messages)
+            text = str(getattr(r, 'content', '')).strip()
+            # Simple bullet extraction
+            steps = [s.strip("- •\t ") for s in text.splitlines() if s.strip()]
+            return [s for s in steps if len(s) > 0][:6]
+        except Exception:
+            return []
+
+    def _l2m_consolidate(self, steps: list[str], issue: str, chunk: str, context: str) -> str:
+        """Consolidate steps into a 3-8 sentence coherent explanation."""
+        llm = self._primary_llm()
+        if llm is None:
+            return ""
+        try:
+            from langchain_core.messages import HumanMessage, SystemMessage
+            steps_text = "\n".join(f"- {s}" for s in steps[:8])
+            messages = [
+                SystemMessage(content="Formuliere eine konsistente juristische Begründung in 3-8 Sätzen."),
+                HumanMessage(content=(
+                    f"UNTERFRAGEN/SCHRITTE:\n{steps_text}\n\nISSUE: {issue}\n"
+                    f"Kontext: {(context or '')[:800]}\nText: {(chunk or '')[:400]}\n"
+                    "Schreibe nun eine zusammenhängende, präzise Begründung (3-8 Sätze) mit Normhinweisen."
+                )),
+            ]
+            r = llm.invoke(messages)
+            return str(getattr(r, 'content', '')).strip()
+        except Exception:
+            return ""
+
+    def _score_explanation(self, text: str, issue: str) -> float:
+        """Heuristic score for selecting the best rationale.
+        - Prefer ≥3 sentences
+        - Prefer presence of legal markers (Art., §, Abs., ECLI, Rn.)
+        - Prefer moderate length (3-8 sentences)
+        - Light overlap with issue tokens
+        """
+        try:
+            import re as _re
+            sents = self._count_sentences(text)
+            if sents == 0:
+                return 0.0
+            markers = 0
+            for pat in [r"\bArt\.\b", r"§", r"\bAbs\.\b", r"\bECLI:\b", r"\bRn\.\b"]:
+                if _re.search(pat, text):
+                    markers += 1
+            # Token overlap (very light)
+            itoks = set([t for t in _re.split(r"\W+", (issue or "").lower()) if len(t) > 3])
+            ttoks = set([t for t in _re.split(r"\W+", (text or "").lower()) if len(t) > 3])
+            overlap = len(itoks & ttoks)
+            # Sentence count preference: peak at 5
+            sent_pref = max(0, 5 - abs(5 - sents))
+            return 1.5 * (1 if sents >= 3 else 0) + 0.8 * markers + 0.05 * overlap + 0.3 * sent_pref
+        except Exception:
+            return 0.0
+
+    def ensure_explanation(self, finding: Finding, chunk: str, context: str, min_sentences: int = 3) -> Finding:
+        """Ensure a ≥3-sentence explanation exists in finding.explanation and details.
+
+        Pipeline:
+        1) If an explanation of sufficient length exists, keep it.
+        2) Generate Least-to-Most steps, consolidate to one rationale.
+        3) Generate Self-Consistency k candidates; select best by heuristic.
+        4) Pick best of {existing, l2m, sc} and set into finding.explanation and details.detailed_analysis.
+        """
+        try:
+            det = finding.details if isinstance(finding.details, dict) else {}
+            current = str(
+                (finding.explanation or "")
+                or det.get("explanation")
+                or det.get("detailed_analysis")
+                or det.get("constitutional_analysis")
+                or det.get("eu_law_analysis")
+                or ""
+            ).strip()
+            if self._count_sentences(current) >= min_sentences:
+                # Mirror into fields for downstream consumers
+                det.setdefault("detailed_analysis", current)
+                det.setdefault("explanation", current)
+                finding.details = det
+                finding.explanation = current
+                return finding
+
+            issue = getattr(finding, "issue", "") or (chunk[:120] if chunk else "")
+            # L2M path
+            steps = self._l2m_generate_steps(issue, chunk, context)
+            l2m_text = self._l2m_consolidate(steps, issue, chunk, context) if steps else ""
+            # SC sampling
+            sc_cands = self._sc_generate_candidates(issue, chunk, context, k=3)
+            candidates = [
+                c for c in [current, l2m_text] + sc_cands if c and self._count_sentences(c) >= min_sentences
+            ]
+            best = None
+            best_score = -1.0
+            for c in candidates:
+                s = self._score_explanation(c, issue)
+                if s > best_score:
+                    best = c
+                    best_score = s
+            # Fallback: accept l2m_text even if short
+            if not best:
+                best = l2m_text or (sc_cands[0] if sc_cands else current)
+            best = (best or "").strip()
+            if best:
+                det.setdefault("detailed_analysis", best)
+                det["explanation"] = best
+                finding.details = det
+                finding.explanation = best
+            return finding
+        except Exception:
+            return finding
 
     # LangChain-native helper: targeted improvement chain guided by metric targets
     def improve_towards_metrics(self, finding: Finding, context: str, metrics: Dict[str, Any]) -> Finding:
@@ -1461,7 +1673,7 @@ class RunRecord(BaseModel):
         lines.append(f"Case: {self.case_id or self.hash_case_id()}")
         lines.append(f"Query: {self.query}")
         lines.append(f"Collections: {', '.join(sorted({r.collection for r in self.retrieval}))}")
-        lines.append(f"Finding.confidence: {self.finding.confidence:.2f}")
+        lines.append(f"Finding.confidence: {float(getattr(self.finding, 'confidence', 0.0) or 0.0):.2f}")
         if self.finding.collision_type:
             lines.append(f"Collision: {self.finding.collision_type}")
         if self.finding.principle:

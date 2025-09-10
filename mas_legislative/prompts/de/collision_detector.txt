@@ -73,3 +73,37 @@ ANTWORT ALS JSON (nur JSON ausgeben):
 Fehlerfall (unzureichende Evidenz): gib eine kurze Begründung, setze "confidence" ≤ 0.4 und schlage Retrieval‑Nachschlag vor.
 
 
+
+BEISPIEL (Few‑Shot – nur Orientierung, nicht wiederholen):
+// Eingabe-Kontext (aus Retrieval/PDF)
+// "§ 5a … Bis März eines jeden Jahres … Projektionsdaten"
+// "Art. 26(3) VO (EU) 2018/1999 … bis zum 15. März eines jeden Jahres …"
+
+// Erwartete Antwort (nur JSON)
+{
+  "collision_detected": true,
+  "collision_type": "vertical",
+  "collision_severity": "medium",
+  "affected_norms": ["§ 5a Abs. 1 [DE-Gesetz]", "VO (EU) 2018/1999 Art. 26(3)"],
+  "norm_hierarchy": "VO (EU) 2018/1999 Art. 26(3) ↔ [DE-Gesetz] § 5a Abs. 1",
+  "conflicting_passages": [
+    {"source": "DE", "paragraph": "§ 5a Abs. 1", "content": "Bis März eines jeden Jahres …", "qdrant_id": "de_123"},
+    {"source": "EU", "paragraph": "Art. 26(3)", "content": "… bis zum 15. März eines jeden Jahres …", "qdrant_id": "eu_456"}
+  ],
+  "applicable_principles": ["lex_superior"],
+  "resolution_strategy": "Fristenangleichung: § 5a präzisieren ('spätestens bis zum 15. März') mit ausdrücklichem Verweis auf Art. 26(3) VO (EU) 2018/1999.",
+  "confidence": 0.72,
+  "detailed_analysis": "Die nationale Monatsformel ('bis März') kollidiert mit dem unionsrechtlichen Fixtermin (15. März). Anwendungsvorrang des EU‑Rechts erfordert präzise Angleichung; Vollzugssicherheit spricht für einen eindeutigen Stichtag.",
+  "requires_web_research": false,
+  "requires_o3_reasoning": false,
+  "citations": ["§ 5a Abs. 1 [DE-Gesetz]", "VO (EU) 2018/1999 Art. 26(3)"],
+  "norm_refs": ["§ 5a [DE-Gesetz]", "VO (EU) 2018/1999 Art. 26(3)"],
+  "details": {
+    "anchors": ["§5a(1)", "Art26(3)"],
+    "norm_evidence": {
+      "§5a(1)": {"target": "… Bis März eines jeden Jahres …", "url": "https://www.gesetze-im-internet.de/"},
+      "Art26(3)": {"target": "… bis zum 15. März eines jeden Jahres …", "url": "https://eur-lex.europa.eu/eli/reg/2018/1999/oj"}
+    }
+  }
+}
+

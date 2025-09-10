@@ -22,6 +22,7 @@ from mas_legislative.config import (
     STRATEGY_SHARING_ENABLED,
     COLLECTIVE_IMPROVEMENT_TRACKING
 )
+from mas_legislative.tools.memory_store import get_memory  # Qdrant-backed semantic/episodic/procedural
 
 # LCEL Imports for Enhanced Chain Composition
 from langchain_core.runnables import (
@@ -46,6 +47,7 @@ class CrossAgentLearner(BaseAgent):
     def __init__(self):
         super().__init__()
         self.agent_name = "CROSS_AGENT_LEARNER"
+        self._mem = None  # lazy memory handle
         
         # Learning memory for storing patterns and strategies
         self.learning_memory = {
@@ -127,6 +129,12 @@ class CrossAgentLearner(BaseAgent):
             "timestamp": datetime.now().isoformat(),
             "context": context
         }
+
+        # Persist to long-term semantic + episodic memory
+        try:
+            self._persist_learning_to_memory(agent_name, findings, analysis_result)
+        except Exception:
+            pass
         
         logger.log_agent_progress(self.agent_name, "performance_analysis_complete", {
             "agent": agent_name,
@@ -465,8 +473,44 @@ class CrossAgentLearner(BaseAgent):
     def build_router_guidance(self, context: Dict[str, Any]) -> Dict[str, Any]:
         """LCEL-Enhanced router guidance with intelligent decision making."""
         try:
+            # Inject memory priors (retrieval_prior) before chain execution
+            try:
+                priors = self._load_semantic_priors_for_context(context)
+                if isinstance(priors, dict) and priors:
+                    context = dict(context or {})
+                    context["memory_priors"] = priors
+            except Exception:
+                pass
             guidance_chain = self.create_router_guidance_lcel_chain()
-            return guidance_chain.invoke(context)
+            guidance = guidance_chain.invoke(context)
+            # Persist router guidance for future runs (semantic memory)
+            try:
+                mem = self._memory()
+                actions = (guidance or {}).get("actions", {}) if isinstance(guidance, dict) else {}
+                reasons = (guidance or {}).get("reasons", []) if isinstance(guidance, dict) else []
+                if actions or reasons:
+                    key = "router_guidance"
+                    value = {
+                        "actions": actions,
+                        "reasons": reasons,
+                        "context": {
+                            "query_type": (context or {}).get("query_type"),
+                            "collections": (context or {}).get("collections"),
+                            "retrieval_strategy": (context or {}).get("retrieval_strategy"),
+                        },
+                    }
+                    mem.semantic.upsert(
+                        mtype="router_action",
+                        key=key,
+                        value=value,
+                        tags=["router", "guidance"],
+                        agent=self.agent_name,
+                        score_hint=float((guidance or {}).get("score", 0.0) if isinstance(guidance, dict) else 0.0),
+                        extra={"source": "cal"},
+                    )
+            except Exception:
+                pass
+            return guidance
         except Exception:
             # Fallback to original implementation
             return self._build_router_guidance_fallback(context)
@@ -619,7 +663,7 @@ class CrossAgentLearner(BaseAgent):
         if not int(STRATEGY_SHARING_ENABLED) == 1:
             return {"status": "strategy_sharing_disabled"}
         
-        # Find relevant strategies for the target agent
+        # Find relevant strategies for the target agent (in-memory)
         relevant_strategies = []
         
         for strategy_key, strategies in self.learning_memory["successful_strategies"].items():
@@ -629,19 +673,29 @@ class CrossAgentLearner(BaseAgent):
                     if self._is_strategy_relevant(strategy, context):
                         relevant_strategies.append(strategy)
         
+        # Augment with memory-backed strategies from semantic/episodic
+        memory_recos = []
+        try:
+            memory_recos = self._recommend_from_memory(target_agent, context)
+        except Exception:
+            memory_recos = []
+
         # Sort by performance score
-        relevant_strategies.sort(key=lambda x: x["performance_score"], reverse=True)
+        relevant_strategies.sort(key=lambda x: x.get("performance_score", 0.0), reverse=True)
         
         # Prepare strategy recommendations
         recommendations = []
-        for strategy in relevant_strategies[:3]:  # Top 3 strategies
+        for strategy in relevant_strategies[:3]:  # Top 3 in-memory
             recommendation = {
                 "strategy_type": strategy["pattern"]["type"],
-                "performance_score": strategy["pattern"]["performance_score"],
+                "performance_score": strategy.get("pattern", {}).get("performance_score", strategy.get("performance_score", 0.0)),
                 "context_elements": strategy["pattern"]["context_elements"],
                 "implementation_hints": self._generate_implementation_hints(strategy)
             }
             recommendations.append(recommendation)
+
+        # Add memory-driven recommendations (already normalized to same shape)
+        recommendations.extend(memory_recos[:3])
         
         # Track strategy sharing
         self.performance_metrics["strategies_shared"] += len(recommendations)
@@ -658,6 +712,147 @@ class CrossAgentLearner(BaseAgent):
             "recommendations": recommendations,
             "timestamp": datetime.now().isoformat()
         }
+
+    # -------------------------
+    # Memory integration utils
+    # -------------------------
+    def _memory(self):
+        if self._mem is None:
+            self._mem = get_memory()
+        return self._mem
+
+    def _infer_query_type(self, context: Dict[str, Any]) -> str:
+        q = (context or {}).get("query") or ""
+        ql = str(q).lower()
+        if any(k in ql for k in ["art.", "§", "abs."]):
+            return "legal_citation"
+        if any(k in ql for k in ["eu", "richtlinie", "verordnung", "tfeu", "aeuv"]):
+            return "constitutional_eu"
+        if any(k in ql for k in ["grundgesetz", "verfassung", "gg"]):
+            return "constitutional"
+        return "general"
+
+    def _persist_learning_to_memory(self, agent_name: str, findings: List[Finding], analysis: Dict[str, Any]) -> None:
+        mem = self._memory()
+        quality = analysis.get("quality_metrics", {}) or {}
+        perf = float(analysis.get("performance_score", 0.0) or 0.0)
+        ctx = analysis.get("context", {}) or {}
+        qtype = self._infer_query_type(ctx)
+
+        # 1) Write retrieval priors (from context) to semantic memory
+        try:
+            priors: Dict[str, Any] = {}
+            cols = ctx.get("collections") or []
+            if isinstance(cols, list) and cols:
+                wts = {c: 1.0/len(cols) for c in cols}
+                priors = {"collection_weights": wts, "rerank_passes": 1}
+            if priors:
+                mem.semantic.upsert(
+                    mtype="retrieval_prior",
+                    key=qtype,
+                    value={"weights": priors.get("collection_weights"), "rerank_passes": priors.get("rerank_passes", 1)},
+                    tags=["prior", "router"],
+                    agent=self.agent_name,
+                    score_hint=perf,
+                    extra={"quality": quality},
+                )
+        except Exception:
+            pass
+
+        # 2) Write success/failure patterns
+        try:
+            for pat in analysis.get("success_patterns", []) or []:
+                key = f"{agent_name}_{pat.get('type','pattern')}"
+                mem.semantic.upsert(
+                    mtype="success_pattern",
+                    key=key,
+                    value=pat,
+                    tags=["success", qtype],
+                    agent=agent_name,
+                    score_hint=perf,
+                    extra={"quality": quality},
+                )
+            for fail in analysis.get("failure_modes", []) or []:
+                reasons = "_".join(fail.get("failure_reasons", []) or ["unknown"]).strip("_")
+                key = f"{agent_name}_{reasons or 'failure'}"
+                mem.semantic.upsert(
+                    mtype="failure_pattern",
+                    key=key,
+                    value=fail,
+                    tags=["failure", qtype],
+                    agent=agent_name,
+                    score_hint=max(0.0, 1.0 - perf),
+                    extra={"quality": quality},
+                )
+        except Exception:
+            pass
+
+        # 3) Write episodic episodes for each finding
+        try:
+            metrics = (ctx.get("metrics_current") or {}) if isinstance(ctx, dict) else {}
+            for fd in findings or []:
+                d = fd.dict() if hasattr(fd, "dict") else (fd if isinstance(fd, dict) else {"issue": str(fd)})
+                issue = d.get("issue", "")
+                cits = d.get("citations", []) or []
+                first_cit = (cits[0] if isinstance(cits, list) and cits else "")
+                text = f"{issue} | {d.get('severity','info')} | {first_cit} | RFI={float(metrics.get('RFI', 0.0) or 0.0):.2f}"
+                record = {"query": issue, "finding": d, "meta": {"agent": agent_name, "qtype": qtype}}
+                mem.save_episode_from_record(record, metrics or {})
+        except Exception:
+            pass
+
+    def _load_semantic_priors_for_context(self, context: Dict[str, Any]) -> Dict[str, Any]:
+        """Read retrieval_priors from semantic memory for the given context/query type."""
+        qtype = self._infer_query_type(context)
+        try:
+            res = self._memory().semantic.search(qtype, limit=4, mtype="retrieval_prior")
+            priors: Dict[str, Any] = {}
+            for row in res or []:
+                p = row.get("payload", {}) or {}
+                w = p.get("value", {}).get("weights") or p.get("weights") or {}
+                for k, v in (w.items() if isinstance(w, dict) else []):
+                    priors[k] = max(priors.get(k, 0.0), float(v))
+            # normalize
+            s = sum(priors.values()) or 0.0
+            if s > 0:
+                priors = {k: v/s for k, v in priors.items()}
+            return {"collection_weights": priors}
+        except Exception:
+            return {}
+
+    def _recommend_from_memory(self, target_agent: str, context: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Suggest strategies from semantic/episodic memory for the target agent."""
+        recos: List[Dict[str, Any]] = []
+        q = str((context or {}).get("query") or "")
+        # 1) Semantic success patterns
+        try:
+            rows = self._memory().semantic.search(target_agent, limit=6, mtype="success_pattern")
+            for r in rows or []:
+                pat = r.get("payload", {}).get("value") or r.get("payload", {})
+                if isinstance(pat, dict):
+                    recos.append({
+                        "strategy_type": pat.get("type", "success_pattern"),
+                        "performance_score": float(r.get("score", 0.0) or 0.0),
+                        "context_elements": pat.get("context_elements", {}),
+                        "implementation_hints": self._generate_implementation_hints({"pattern": pat}),
+                    })
+        except Exception:
+            pass
+        # 2) Episodic nearest episodes to current query
+        try:
+            if q:
+                rows = self._memory().episodic.search(q, limit=4)
+                for r in rows or []:
+                    payload = r.get("payload", {}) or {}
+                    recos.append({
+                        "strategy_type": "episodic_prior",
+                        "performance_score": float(r.get("score", 0.0) or 0.0),
+                        "context_elements": payload.get("record_meta", {}),
+                        "implementation_hints": ["Reuse canonical sources and evidence combination from nearest episodes"],
+                    })
+        except Exception:
+            pass
+        return recos
     
     def _is_strategy_relevant(self, strategy: Dict[str, Any], context: Dict[str, Any]) -> bool:
         """Check if a strategy is relevant to the given context."""

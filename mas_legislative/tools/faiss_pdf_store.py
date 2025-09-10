@@ -14,7 +14,18 @@ import shutil
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mas_legislative.config import EMBEDDING_MODEL, OPENAI_API_KEY
+from mas_legislative.config import ENABLE_PDF_FAISS_INDEXING, PDF_ANCHOR_EXACT_BOOST, PDF_ANCHOR_WINDOW_BOOST, PDF_ANCHOR_TITLE_BOOST, PDF_RERANKER_TOPN
+from mas_legislative.config import PDF_CHUNK_BATCH_CHARS, ENABLE_PDF_ANCHOR_WINDOWS, PDF_ANCHOR_WINDOWS_MAX
+from mas_legislative.config import PDF_INDEX_IN_SUBPROCESS
 from mas_legislative.config import get_retrieval_profile
+from mas_legislative.config import RERANKER_MODEL
+try:
+    # Optional flags; keep defaults if missing
+    from mas_legislative.config import RERANKER_IN_SUBPROCESS, RERANKER_TOPN as _RERANKER_TOPN
+    RERANKER_IN_SUBPROCESS = int(RERANKER_IN_SUBPROCESS)
+    RERANKER_TOPN = int(_RERANKER_TOPN)
+except Exception:
+    RERANKER_IN_SUBPROCESS = 1
 from mas_legislative.utils.logger import logger
 from mas_legislative.utils.text_sanitizer import sanitize_pdf_text
 
@@ -34,6 +45,57 @@ except ImportError:
         "suggestion": "Install faiss-cpu and langchain-community"
     })
 
+def _faiss_index_worker(json_path: str, out_dir: str, model: str, api_key: str, batch_chars: int) -> None:
+    """Top-level worker to build a FAISS index in a subprocess (picklable target).
+
+    Reads a JSON list of {text, metadata} and writes a FAISS store to out_dir.
+    """
+    import json as j
+    from langchain_community.vectorstores import FAISS as _FAISS
+    from langchain.schema import Document as _Doc
+    from langchain_openai import OpenAIEmbeddings as _Emb
+    try:
+        try:
+            import faiss as _f
+            try:
+                _f.omp_set_num_threads(1)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        with open(json_path, "r", encoding="utf-8") as rf:
+            raw = j.load(rf)
+        docs = [_Doc(page_content=it.get("text", ""), metadata=it.get("metadata", {})) for it in raw]
+        emb = _Emb(model=model, openai_api_key=api_key)
+        # Simple chunked build inside worker to respect token budgets
+        MAX = int(batch_chars)
+        batches: list[list[_Doc]] = []
+        cur: list[_Doc] = []
+        nchar = 0
+        for dd in docs:
+            c = len(dd.page_content)
+            if nchar + c > MAX and cur:
+                batches.append(cur)
+                cur = [dd]
+                nchar = c
+            else:
+                cur.append(dd)
+                nchar += c
+        if cur:
+            batches.append(cur)
+        if not batches:
+            return  # nothing to do
+        vs = _FAISS.from_documents(batches[0], emb)
+        for b in batches[1:]:
+            bs = _FAISS.from_documents(b, emb)
+            vs.merge_from(bs)
+        vs.save_local(out_dir)
+    except Exception as _err:
+        import sys as _s
+        print(f"[FAISS_WORKER_ERROR] {_err}", file=_s.stderr)
+        raise
+
+
 class PDFVectorStore:
     """FAISS-based vector store for PDF content with semantic search capabilities"""
     
@@ -48,6 +110,10 @@ class PDFVectorStore:
         # Sparse lexical index (TF-IDF as BM25-lite)
         self._sparse_vectorizer = None
         self._sparse_matrix = None
+        # Anchor inventory extracted from PDF text (compact tokens like §13(1)s2, Art23(1), ECLI..., Rn123)
+        self._anchor_inventory: List[str] = []
+        # Count of synthetic anchor-window documents added to the vector store
+        self._anchor_docs_count: int = 0
         
         if self.available:
             try:
@@ -83,10 +149,11 @@ class PDFVectorStore:
         Returns:
             True if successfully loaded, False otherwise
         """
-        if not self.available:
+        if not self.available or int(ENABLE_PDF_FAISS_INDEXING) != 1:
             logger.log_error("FAISS_PDF", Exception("FAISS not available"), {
                 "action": "load_pdf_content",
-                "fallback": "chunk_based_processing"
+                "fallback": "chunk_based_processing_or_sparse_only",
+                "enabled": int(ENABLE_PDF_FAISS_INDEXING)
             })
             return False
             
@@ -110,6 +177,11 @@ class PDFVectorStore:
         try:
             # Store full content
             self.pdf_content = pdf_text
+            # Build anchor inventory early for downstream boosting
+            try:
+                self._anchor_inventory = extract_pdf_anchors(self.pdf_content)
+            except Exception:
+                self._anchor_inventory = []
             
             # Create intelligent chunks optimized for legal content
             chunks = self._create_intelligent_legal_chunks(pdf_text)
@@ -131,6 +203,58 @@ class PDFVectorStore:
                     }
                 )
                 self.documents.append(doc)
+
+            # Create additional compact anchor-window documents to improve pinpoint recall
+            # These windows are short contexts around statutory/case anchors and will be searchable separately
+            try:
+                if int(ENABLE_PDF_ANCHOR_WINDOWS) == 1:
+                    anchor_windows: List[Document] = []
+                    win_id = 0
+                    for base in chunks:
+                        ctype = base.get("type")
+                        if ctype not in ("paragraph", "article", "randnummer"):
+                            continue
+                        txt: str = base.get("text", "")
+                        if not txt or len(txt) < 120:
+                            continue
+                        # Build a compact window (first ~400 chars) and one centered on the first Abs./Rn hit if available
+                        head = txt[:400].strip()
+                        variants = [head]
+                        try:
+                            m_abs = re.search(r"\b(Abs\.?\s*\d+|Rn\.?\s*\d+)\b", txt, flags=re.IGNORECASE)
+                            if m_abs:
+                                s = max(0, m_abs.start() - 240)
+                                e = min(len(txt), m_abs.end() + 240)
+                                mid = txt[s:e].strip()
+                                if len(mid) >= 120:
+                                    variants.append(mid)
+                        except Exception:
+                            pass
+                        for v in variants[:2]:
+                            anchor_windows.append(Document(
+                                page_content=v,
+                                metadata={
+                                    "chunk_id": len(self.documents) + win_id,
+                                    "pdf_path": pdf_path,
+                                    "chunk_type": "anchor_window",
+                                    "section_title": (base.get("section_title") or "").strip(),
+                                    "start_pos": base.get("start_pos", 0),
+                                    "end_pos": base.get("end_pos", 0),
+                                    "page_id": base.get("page_id"),
+                                    "anchor": base.get("anchor", "")
+                                }
+                            ))
+                            win_id += 1
+                            if win_id >= int(PDF_ANCHOR_WINDOWS_MAX):
+                                break
+                        if win_id >= int(PDF_ANCHOR_WINDOWS_MAX):
+                            break
+                    if anchor_windows:
+                        self.documents.extend(anchor_windows)
+                        self._anchor_docs_count = len(anchor_windows)
+                        logger.log_agent_progress("FAISS_PDF", "anchor_windows_created", f"added={self._anchor_docs_count}")
+            except Exception as _aw_err:
+                logger.log_error("FAISS_PDF", _aw_err, {"action": "build_anchor_windows"})
             
             # Create FAISS vector store with chunked processing for large PDFs
             logger.log_agent_progress("FAISS_PDF", "Creating FAISS vector store with smart chunking")
@@ -637,7 +761,7 @@ class PDFVectorStore:
             return False
         
         try:
-            self.vector_store = FAISS.load_local(path, self.embeddings)
+            self.vector_store = FAISS.load_local(path, self.embeddings, allow_dangerous_deserialization=True)
             logger.log_agent_progress("FAISS_PDF", "Vector store loaded", f"Location: {path}")
             return True
         except Exception as e:
@@ -647,11 +771,50 @@ class PDFVectorStore:
     def _create_chunked_vector_store(self, documents: List[Document]) -> Optional[FAISS]:
         """🔧 Create FAISS vector store with chunked processing to avoid token limits"""
         try:
+            # Optional isolation: build FAISS index in a clean subprocess to avoid OpenMP collisions on macOS
+            if int(PDF_INDEX_IN_SUBPROCESS) == 1:
+                try:
+                    import multiprocessing as _mp
+                    import tempfile as _tf
+                    import json as _json
+                    import shutil as _sh
+                    save_dir = _tf.mkdtemp(prefix="faiss_pdf_store_")
+                    # Serialize documents into a lightweight list of dicts for the worker
+                    payload: list[dict] = [
+                        {"text": d.page_content, "metadata": d.metadata}
+                        for d in documents
+                    ]
+                    payload_path = os.path.join(save_dir, "docs.json")
+                    with open(payload_path, "w", encoding="utf-8") as wf:
+                        _json.dump(payload, wf)
+
+                    ctx = _mp.get_context("spawn")
+                    p = ctx.Process(target=_faiss_index_worker, args=(payload_path, save_dir, EMBEDDING_MODEL, OPENAI_API_KEY or "", int(PDF_CHUNK_BATCH_CHARS)))
+                    logger.log_agent_progress("FAISS_PDF", "subprocess_indexing", f"Spawned worker to build FAISS index in {save_dir}")
+                    p.start(); p.join()
+                    if p.exitcode != 0:
+                        raise RuntimeError(f"Subprocess FAISS build failed with exit code {p.exitcode}")
+                    # Load the built index back into current process
+                    store = FAISS.load_local(save_dir, self.embeddings, allow_dangerous_deserialization=True)
+                    # Cleanup temp dir
+                    try:
+                        _sh.rmtree(save_dir, ignore_errors=True)
+                    except Exception:
+                        pass
+                    logger.log_agent_output("FAISS_PDF", "chunked_vector_store_created", {
+                        "total_documents": len(documents),
+                        "batches_processed": "subprocess",
+                        "success": True
+                    })
+                    return store
+                except Exception as iso_err:
+                    logger.log_error("FAISS_PDF", iso_err, {"action": "subprocess_indexing_failed", "fallback": "in_process"})
+
             # Calculate optimal batch size based on token limits
             # OpenAI embedding API has ~300k token limit per request
             # Estimate ~4 chars per token, aim for ~200k tokens per batch for safety
             
-            MAX_CHARS_PER_BATCH = 200000 * 4  # ~800k characters per batch
+            MAX_CHARS_PER_BATCH = int(PDF_CHUNK_BATCH_CHARS)
             
             batches = []
             current_batch = []
@@ -684,7 +847,13 @@ class PDFVectorStore:
             
             # Add remaining batches
             for i, batch in enumerate(batches[1:], 1):
-                logger.log_agent_progress("FAISS_PDF", "processing_batch", f"Batch {i+1}/{len(batches)}")
+                # progress bar style log
+                bar_total = len(batches)
+                done = i + 1
+                pct = int((done / bar_total) * 100)
+                filled = pct // 5
+                bar = "█" * filled + "░" * (20 - filled)
+                logger.log_agent_progress("FAISS_PDF", "processing_batch", f"Batch {done}/{bar_total}  [{bar}] {pct}%")
                 
                 # Create temporary vector store for this batch
                 batch_store = FAISS.from_documents(batch, self.embeddings)
@@ -785,8 +954,8 @@ def search_pdf_hybrid(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
             top_k = int(prof.get("pdf_top_k", top_k))
     except Exception:
         pass
-    dense = search_pdf_faiss(query, top_k)
-    sparse = search_pdf_sparse(query, top_k)
+    dense = search_pdf_faiss(query, top_k * 2)
+    sparse = search_pdf_sparse(query, top_k * 2)
     # Normalize scores per source and merge by chunk_id preference
     def _norm(res):
         if not res:
@@ -812,6 +981,93 @@ def search_pdf_hybrid(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
         else:
             merged[key] = dict(r)
     out = list(merged.values())
+
+    # Anchor-aware boosting: if query contains statutory/case tokens, boost anchor_window and exact-anchor matches
+    try:
+        q = (query or "")
+        has_anchor = bool(re.search(r"(Art\.?|§|ECLI:|Rn\.)", q, flags=re.IGNORECASE))
+        if has_anchor:
+            # Normalize potential anchor key from query for quick matching
+            qnorm = re.sub(r"\s+", "", q)
+            for r in out:
+                meta = r.get("metadata", {}) or {}
+                a = (meta.get("anchor") or "").strip()
+                boost = 0.0
+                if a and a.lower() in qnorm.lower():
+                    boost += float(PDF_ANCHOR_EXACT_BOOST)
+                if r.get("chunk_type") == "anchor_window":
+                    boost += float(PDF_ANCHOR_WINDOW_BOOST)
+                # soft boost if section title carries the anchor
+                st = (r.get("section_title") or "")
+                if a and a and a.lower() in st.lower():
+                    boost += float(PDF_ANCHOR_TITLE_BOOST)
+                if boost > 0:
+                    base = float(r.get("normalized_score", 0.0) or 0.0)
+                    r["normalized_score"] = min(1.0, base + boost)
+    except Exception:
+        pass
+
+    # Lightweight reranking: try CrossEncoder/BGE reranker, else cosine embedding fallback
+    try:
+        def _embed(txt: str) -> List[float]:
+            try:
+                from mas_legislative.tools.retrieval import embed_text as _emb
+                return _emb(txt)
+            except Exception:
+                return []
+
+        reranked = out
+        try:
+            # Try out-of-process reranking to avoid OpenMP duplication within main process
+            if int(RERANKER_IN_SUBPROCESS) == 1:
+                from mas_legislative.tools.retrieval import _get_reranker as _get_rk
+                rk = _get_rk()
+                if rk and hasattr(rk, "compute_score"):
+                    pairs = [(query, r.get("content", "")[:800]) for r in out[:max(top_k*2, int(PDF_RERANKER_TOPN))]]
+                    scores = rk.compute_score(pairs, normalize=True)
+                    tmp = list(zip(out[:len(scores)], scores))
+                    tmp.sort(key=lambda x: x[1], reverse=True)
+                    reranked = [r for (r, _) in tmp]
+                else:
+                    raise RuntimeError("subprocess reranker unavailable")
+            else:
+                # In-process fallback: BGE FlagReranker → CrossEncoder → cosine
+                from FlagEmbedding import FlagReranker  # type: ignore
+                ce = FlagReranker(RERANKER_MODEL, use_fp16=True)
+                pairs = [(query, r.get("content", "")[:800]) for r in out[:max(top_k*2, int(PDF_RERANKER_TOPN))]]
+                scores = ce.compute_score(pairs, normalize=True)
+                tmp = list(zip(out[:len(scores)], scores))
+                tmp.sort(key=lambda x: x[1], reverse=True)
+                reranked = [r for (r, _) in tmp]
+        except Exception:
+            try:
+                from sentence_transformers import CrossEncoder  # type: ignore
+                ce = CrossEncoder(RERANKER_MODEL)
+                pairs = [(query, r.get("content", "")[:800]) for r in out[:max(top_k*2, int(PDF_RERANKER_TOPN))]]
+                scores = ce.predict(pairs)
+                tmp = list(zip(out[:len(scores)], [float(s) for s in scores]))
+                tmp.sort(key=lambda x: x[1], reverse=True)
+                reranked = [r for (r, _) in tmp]
+            except Exception:
+                # Fallback: cosine between query/content embeddings
+                try:
+                    import numpy as _np
+                    qv = _np.array(_embed(query), dtype=_np.float32)
+                    qn = float(_np.linalg.norm(qv) + 1e-8)
+                    scored = []
+                    for r in out[:max(top_k*2, int(PDF_RERANKER_TOPN))]:
+                        cv = _np.array(_embed(r.get("content", "")[:800]), dtype=_np.float32)
+                        cn = float(_np.linalg.norm(cv) + 1e-8)
+                        cos = float(_np.dot(qv, cv) / (qn * cn)) if qn > 0 and cn > 0 else 0.0
+                        scored.append((r, cos))
+                    scored.sort(key=lambda x: x[1], reverse=True)
+                    reranked = [r for (r, _) in scored]
+                except Exception:
+                    reranked = out
+        out = reranked
+    except Exception:
+        pass
+
     out.sort(key=lambda x: x.get("normalized_score", 0.0), reverse=True)
     return out[:max(1, top_k)]
 
@@ -836,6 +1092,13 @@ def get_faiss_status() -> Dict[str, Any]:
         "last_pdf_path": pdf_vector_store._last_pdf_path,
         "pdf_content_length": len(pdf_vector_store.pdf_content)
     }
+
+def get_anchor_inventory() -> List[str]:
+    """Return extracted anchor tokens for the currently loaded PDF (best-effort)."""
+    try:
+        return list(pdf_vector_store._anchor_inventory or [])
+    except Exception:
+        return []
 
 # ------------------------------
 # Utilities: anchor extraction

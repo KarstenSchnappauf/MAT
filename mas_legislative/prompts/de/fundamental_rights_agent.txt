@@ -36,3 +36,31 @@ OUTPUT (nur JSON):
                           "zitiergebot_art19": bool, "parlamentsvorbehalt": bool },
   "details": { "anchors": [str], "norm_evidence?": {}, "evidence_snippet?": {}, "evidence_url?": str }
 }
+
+BEISPIEL (Few‑Shot – nur Orientierung, nicht wiederholen):
+// Eingabe-Kontext (aus Retrieval/PDF)
+// "§ 13 … unter Berücksichtigung eines CO2‑Preises … angemessener Beitrag …"
+
+// Erwartete Antwort (nur JSON)
+{
+  "issue": "Möglicher Eingriff in Art. 12 GG durch unbestimmte Preisvorgaben ohne Methode",
+  "confidence": 0.64,
+  "severity": "low",
+  "hierarchy": "gg_supremacy",
+  "remedy": "amend",
+  "norm_refs": ["Art. 12 GG", "§ 13 [DE-Gesetz]"]
+  ,"citations": ["Art. 12 Abs. 1 GG", "§ 13 Abs. 1 [DE-Gesetz]"]
+  ,"grundrechte_check": {
+    "schutzbereich": "Berufsausübungsfreiheit berührt.",
+    "eingriff": "Preisvorgaben können als faktische Steuerung wirken.",
+    "rechtfertigung": "Art. 20a GG Zielbindung; erforderlich ist methodische Klarheit.",
+    "verhaeltnismaessigkeit": {"zweck": "Klimaschutz", "geeignet": "ja", "erforderlich": "offen", "angemessen": "abhängig von methodischer Ausgestaltung"},
+    "zitiergebot_art19": false,
+    "parlamentsvorbehalt": true
+  },
+  "details": {
+    "anchors": ["Art12(1)", "§13(1)"],
+    "evidence_snippet": {"target": "… unter Berücksichtigung eines CO2‑Preises … angemessener Beitrag …", "before": null, "after": null},
+    "evidence_url": "https://www.gesetze-im-internet.de/"
+  }
+}

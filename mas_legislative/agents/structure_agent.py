@@ -204,7 +204,7 @@ class AdvancedStructureAgent(BaseAgent):
         """Enhanced structure checking with collision awareness"""
         start_time = time.time()
         
-        logger.log_agent_start("ADVANCED_STRUCTURE_AGENT", "structure_analysis", {
+        logger.log_agent_start("STRUCTURE_AGENT", "structure_analysis", {
             "research_mode": scratchpad.research_mode,
             "collision_findings_available": len(scratchpad.collision_findings),
             "chunk_preview": chunk[:150]
@@ -236,6 +236,11 @@ class AdvancedStructureAgent(BaseAgent):
                     det.setdefault("web_research_results", [])
                     det["web_research_results"] = (det["web_research_results"] or []) + web2["results"][:3]
                     finding.details = det
+        except Exception:
+            pass
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA
+            finding = _BA.ensure_explanation(self, finding, chunk, context, min_sentences=3)
         except Exception:
             pass
         return finding
@@ -296,7 +301,7 @@ class AdvancedStructureAgent(BaseAgent):
             "custom_prompt": scratchpad.custom_prompt
         })
         try:
-            logger.log_agent_ai_message("ADVANCED_STRUCTURE_AGENT", raw, kind="assistant", meta={"stage": "initial_analysis"})
+            logger.log_agent_ai_message("STRUCTURE_AGENT", raw, kind="assistant", meta={"stage": "initial_analysis"})
         except Exception:
             pass
         
@@ -380,6 +385,11 @@ class AdvancedStructureAgent(BaseAgent):
             try:
                 from mas_legislative.agents.base import BaseAgent as _BA
                 f = _BA.ensure_top_level_citations(self, f)
+            except Exception:
+                pass
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                f = _BA.ensure_explanation(self, f, chunk, context, min_sentences=3)
             except Exception:
                 pass
             return f

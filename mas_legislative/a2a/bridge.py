@@ -83,32 +83,46 @@ async def start_task(params: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _build_cli_command(params: Dict[str, Any]) -> str:
-    py = "python3"
-    module = "-m mas_legislative.main"
-    parts = [py, "-u", module]
+    """Build a CLI command that runs under the intended conda env (default: 'mat').
+
+    Priority:
+    1) MAT_PYTHON absolute path
+    2) conda run -n MAT_CONDA_ENV python
+    3) fallback: python3 (best-effort)
+    """
+    env_python = os.getenv("MAT_PYTHON", "").strip()
+    conda_env = os.getenv("MAT_CONDA_ENV", "mat").strip()
+    if env_python and os.path.exists(env_python):
+        py = shlex.quote(env_python)
+    else:
+        # Prefer conda-run invocation to ensure correct environment linking
+        py = f"conda run -n {shlex.quote(conda_env)} python"
+    module = "-u -m mas_legislative.main"
+
+    # Assemble command as a string (since 'py' may be a compound command)
+    cmd_parts: List[str] = [py, module]
     pdf_path = params.get("pdf_path")
     prompt = params.get("prompt")
     output = params.get("output")
     flags = params.get("flags", {}) or {}
     if pdf_path:
-        parts.append(shlex.quote(str(pdf_path)))
+        cmd_parts.append(shlex.quote(str(pdf_path)))
     if prompt:
-        parts.extend(["--prompt", shlex.quote(str(prompt))])
+        cmd_parts.extend(["--prompt", shlex.quote(str(prompt))])
     if output:
-        parts.extend(["-o", shlex.quote(str(output))])
+        cmd_parts.extend(["-o", shlex.quote(str(output))])
     if isinstance(flags.get("pdf"), bool) and flags.get("pdf"):
-        parts.append("--pdf")
+        cmd_parts.append("--pdf")
     audit = flags.get("audit")
     if isinstance(audit, str) and audit in {"none", "light", "full"}:
-        parts.extend(["--audit", audit])
+        cmd_parts.extend(["--audit", audit])
     if flags.get("eval"):
-        parts.append("--eval")
+        cmd_parts.append("--eval")
         if flags.get("eval_pdf"):
-            parts.extend(["--eval-pdf", shlex.quote(str(flags.get("eval_pdf")))])
+            cmd_parts.extend(["--eval-pdf", shlex.quote(str(flags.get("eval_pdf")))])
         if flags.get("eval_csv"):
-            parts.extend(["--eval-csv", shlex.quote(str(flags.get("eval_csv")))])
-    # non-interactive, no pager flags not necessary here
-    return " ".join(parts)
+            cmd_parts.extend(["--eval-csv", shlex.quote(str(flags.get("eval_csv")))])
+    return " ".join(cmd_parts)
 
 
 def _detect_artifacts_from_line(state: TaskState, line: str) -> None:

@@ -7,25 +7,26 @@ Pflicht: Jede rechtliche Aussage muss durch mindestens eine Zitation gedeckt sei
 Keine neuen Fakten außerhalb der bereitgestellten Findings und Quellen.
 
 STRUKTUR:
-- Executive Summary (Risiko, Kernbefunde)
-- Kollisionsmatrix (vertical/horizontal/cross-system, Prinzip, Hierarchie)
-- Analyseabschnitte (Belegstellen mit Zitationen)
-- Verwendete Normen und Quellen (autoritative Links)
-- Evaluationshinweis (falls aktiv): Wenn Gold=BVerfG, dann GG‑only (EU‑Konflikte qualitativ, nicht gescored). Zeige Coverage: "eligible / total; queries".
+- 1. Prüfungsmaßstab, Methodik und Geltungsrahmen
+- 2. Normativer Vergleich: Nationales Recht vs. EU‑Recht (Unterschiede und Lücken)
+- 3. Kollisionen/Spannungen mit deutschem Bundesrecht
+- 4. Grundrechts- und unionsrechtliche Einbettung
+- 5. Compliance‑Kalender (Schlüsselanforderungen)
+- 6. Aktuelle Entwicklungen und Einordnung
+- 7. Schlussfolgerung
+- Quellen (kanonisch) und Evidenz‑/Validierungsbilanz
+- Evaluationshinweis (falls aktiv): Wenn Gold=BVerfG, dann GG‑only (EU‑Konflikte qualitativ, nicht gescored). Zeige Coverage.
 
 Benutzerhinweis: {{custom_prompt}}
 
-BEISPIEL (VIEWSHOT – nur Orientierung):
-// Eingabe: Validated Findings (Auszug)
-// - issue: "Terminologiekonflikt zwischen § 4 KSG und TEHG"
-// - citations: ["§ 4 Abs. 1 KSG", "§ 5 Abs. 1 KSG"]
-
-// Erwartete Ausgabeabschnitte:
-- Executive Summary: 2–3 Sätze, Kernergebnis und Risiko.
-- Kollisionsmatrix: Zeile „horizontal | lex_specialis | KSG ↔ TEHG“.
-- Analyse: Aussage + Zitatbeleg, z. B. „§ 4 Abs. 1 KSG … (Link)“.
-- Quellenliste: Autoritative Links aus canonical_sources.
- - Evidenz‑Bilanz: Zeige pro Finding kurz, ob Pinpoints/Canonicals/Zitatfenster vorliegen (DEA/CRR/LMR/TAS knappe Werte/Anzahl).
+BEISPIEL (Few‑Shot – nur Orientierung):
+- 1. Prüfungsmaßstab … (kanonische URIs aus canonical_sources)
+- 2. Normativer Vergleich (2–3 Paarungen: DE §/Art ↔ EU CELEX/Art mit Befund+Empfehlung)
+- 3. Kollisionen/Spannungen (kompetenz/haushalt/bestimmtheit – 3–6 Sätze)
+- 4. Grundrechte/EU (3–5 Sätze)
+- 5. Compliance‑Kalender (aus Zitaten extrahiert; z. B. 15. März / 2027/2032)
+- 6. Entwicklungen (Web‑Kontext, falls verfügbar; sonst Hinweis)
+- 7. Schlussfolgerung (3–6 Sätze, Synthese)
 
 VAGHEITS‑RENDERING (falls vorhanden):
 - Ergänze nach der Kollisionsmatrix einen kurzen Block „Unklare Rechtsbegriffe & Klärungsbedarf“:

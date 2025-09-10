@@ -295,7 +295,7 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
         """Enhanced delegation checking with collision awareness"""
         start_time = time.time()
         
-        logger.log_agent_start("ADVANCED_DELEGATION_CHECKER", "delegation_analysis", {
+        logger.log_agent_start("DELEGATION_CHECKER", "delegation_analysis", {
             "research_mode": scratchpad.research_mode,
             "collision_findings_available": len(scratchpad.collision_findings),
             "chunk_preview": chunk[:150]
@@ -312,7 +312,7 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
             needs_reflection = (float(getattr(finding, "confidence", 0.0) or 0.0) < 0.65) or not (getattr(finding, "citations", None) or [])
             from mas_legislative.config import ENABLE_REFLECTION, ENHANCED_REFLECTION
             if needs_reflection and int(ENHANCED_REFLECTION) == 1:
-                logger.log_agent_start("ADVANCED_DELEGATION_CHECKER", "enhanced_reflection_start", {
+                logger.log_agent_start("DELEGATION_CHECKER", "enhanced_reflection_start", {
                     "reason": "weak_evidence",
                     "confidence": getattr(finding, "confidence", 0.0),
                     "citations_count": len(getattr(finding, "citations", []) or [])
@@ -327,17 +327,17 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
                 )
                 
                 if improved_finding.confidence > finding.confidence or len(improved_finding.citations or []) > len(finding.citations or []):
-                    logger.log_agent_progress("ADVANCED_DELEGATION_CHECKER", "enhanced_reflection_improved", {
+                    logger.log_agent_progress("DELEGATION_CHECKER", "enhanced_reflection_improved", {
                         "confidence_improvement": improved_finding.confidence - finding.confidence,
                         "citations_improvement": len(improved_finding.citations or []) - len(finding.citations or [])
                     })
                     finding = improved_finding
                 else:
-                    logger.log_agent_progress("ADVANCED_DELEGATION_CHECKER", "enhanced_reflection_no_improvement")
+                    logger.log_agent_progress("DELEGATION_CHECKER", "enhanced_reflection_no_improvement")
                     
             elif needs_reflection and int(ENABLE_REFLECTION) == 1:
                 # Fallback to old single-iteration reflection
-                logger.log_agent_start("ADVANCED_DELEGATION_CHECKER", "legacy_reflection_start", {
+                logger.log_agent_start("DELEGATION_CHECKER", "legacy_reflection_start", {
                     "reason": "weak_evidence",
                     "confidence": getattr(finding, "confidence", 0.0),
                     "citations_count": len(getattr(finding, "citations", []) or [])
@@ -357,10 +357,10 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
                             except Exception:
                                 return float(getattr(f, "confidence", 0.0) or 0.0)
                         if _score(revised) > _score(finding):
-                            logger.log_agent_progress("ADVANCED_DELEGATION_CHECKER", "legacy_reflection_improved")
+                            logger.log_agent_progress("DELEGATION_CHECKER", "legacy_reflection_improved")
                             finding = revised
                         else:
-                            logger.log_agent_progress("ADVANCED_DELEGATION_CHECKER", "legacy_reflection_no_improvement")
+                            logger.log_agent_progress("DELEGATION_CHECKER", "legacy_reflection_no_improvement")
         except Exception:
             pass
         
@@ -395,7 +395,7 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
             "delegation_issues_found": len(finding.details.get("delegation_issues", []))
         })
         
-        logger.log_agent_output("ADVANCED_DELEGATION_CHECKER", "delegation_analysis", {
+        logger.log_agent_output("DELEGATION_CHECKER", "delegation_analysis", {
             "delegation_issues_count": len(finding.details.get("delegation_issues", [])),
             "confidence": finding.confidence,
             "analysis_duration": duration,
@@ -415,6 +415,11 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
                     det.setdefault("web_research_results", [])
                     det["web_research_results"] = (det["web_research_results"] or []) + web2["results"][:3]
                     finding.details = det
+        except Exception:
+            pass
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA
+            finding = _BA.ensure_explanation(self, finding, chunk, context, min_sentences=3)
         except Exception:
             pass
         return finding
@@ -464,7 +469,7 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
         
         # 3. Enhanced processing if issues detected
         if parsed_data.get("delegation_issues_detected", False):
-            logger.log_agent_progress("ADVANCED_DELEGATION_CHECKER", "issues_detected", 
+            logger.log_agent_progress("DELEGATION_CHECKER", "issues_detected", 
                                     f"Art. 80 GG Issues detected")
             
             # 4. BVerfG Web Research for constitutional issues
@@ -657,7 +662,7 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
             
             search_query = " ".join(search_components)
             
-            logger.log_agent_progress("ADVANCED_DELEGATION_CHECKER", "bverfg_research", f"Searching: {search_query}")
+            logger.log_agent_progress("DELEGATION_CHECKER", "bverfg_research", f"Searching: {search_query}")
             
             # Search for relevant constitutional decisions (avoid bare-anchor queries)
             q = search_query
@@ -697,7 +702,7 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
     def _generate_o3_constitutional_reasoning(self, delegation_data: Dict[str, Any], web_research: List[Dict[str, Any]], context: str) -> str:
         """🆕 Generate detailed constitutional reasoning using O3 model"""
         try:
-            logger.log_agent_progress("ADVANCED_DELEGATION_CHECKER", "o3_constitutional_reasoning", "Generating Art. 80 GG reasoning")
+            logger.log_agent_progress("DELEGATION_CHECKER", "o3_constitutional_reasoning", "Generating Art. 80 GG reasoning")
             
             reasoning_chain = self.o3_reasoning_prompt | self.o3_model | (lambda x: x.content)
             
@@ -842,9 +847,13 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
         
         # Populate top-level citations directly; mirror into details.enhanced_citations
         top_level_citations = [str(c) for c in (citations or [])][:2]
+        try:
+            _conf = float(delegation_data.get("confidence", 0.0) or 0.0)
+        except Exception:
+            _conf = 0.0
         return Finding(
             issue=issue_description,
-            confidence=delegation_data.get("confidence", 0.0),
+            confidence=_conf,
             severity="critical" if any("critical" in str(issue) for issue in issues) else "high",
             details=details,
             web_research_results=web_research
@@ -853,9 +862,13 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
     
     def _create_basic_delegation_finding(self, delegation_data: Dict[str, Any]) -> Finding:
         """Create basic finding when no delegation issues detected"""
+        try:
+            _conf2 = float(delegation_data.get("confidence", 0.8) or 0.8)
+        except Exception:
+            _conf2 = 0.8
         return Finding(
             issue="Keine Art. 80 GG Delegationsprobleme erkannt",
-            confidence=delegation_data.get("confidence", 0.8),
+            confidence=_conf2,
             severity="info",
             details={"analysis": delegation_data.get("detailed_analysis", "Standard Art. 80 GG Analyse durchgeführt")}
         )
@@ -878,9 +891,13 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
                 elif "medium" in severities:
                     severity = "medium"
             
+            try:
+                _c = float(data.get("confidence", 0.5) or 0.5)
+            except Exception:
+                _c = 0.5
             finding = Finding(
                 issue=data.get("detailed_analysis", "Delegationsanalyse durchgeführt"),
-                confidence=data.get("confidence", 0.5),
+                confidence=_c,
                 norm_refs=[],  # Will be populated later
                 severity=severity,
                 details={
@@ -891,6 +908,11 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
                 performance_metrics={}
             )
             
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding = _BA.ensure_explanation(self, finding, chunk, context, min_sentences=3)
+            except Exception:
+                pass
             return finding
             
         except json.JSONDecodeError as e:

@@ -34,3 +34,16 @@ OUTPUT (nur JSON):
   "competence_check": { "bund": str, "laender": str, "eu": str, "konkurrenz": str, "art72_erforderlichkeit": str },
   "details": { "anchors": [str], "norm_evidence?": {}, "evidence_snippet?": {}, "evidence_url?": str }
 }
+
+BEISPIEL (Few‑Shot – nur Orientierung, nicht wiederholen):
+{
+  "issue": "Kompetenzbasis: Immissionsschutz (Art. 74 Abs. 1 Nr. 24 GG); Erforderlichkeit plausibel",
+  "confidence": 0.7,
+  "severity": "low",
+  "hierarchy": "gg_supremacy",
+  "remedy": "narrow-interpret",
+  "norm_refs": ["Art. 74 Abs. 1 Nr. 24 GG", "Art. 72 Abs. 2 GG"],
+  "citations": ["Art. 74 Abs. 1 Nr. 24 GG", "Art. 72 Abs. 2 GG"],
+  "competence_check": {"bund": "konkurrierend (Immissionsschutz)", "laender": "Vollzug/Koordination", "eu": "geteilte Zuständigkeit (Umwelt)", "konkurrenz": "keine Überschreitung", "art72_erforderlichkeit": "bejaht"},
+  "details": {"anchors": ["Art74(1)", "Art72(2)"], "evidence_url": "https://www.gesetze-im-internet.de/"}
+}

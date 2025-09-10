@@ -1,6 +1,8 @@
 import os
 import csv
 import re
+import json
+import hashlib
 from typing import Any, Dict, List, Tuple
 
 OFFICIAL_DOMAINS = {
@@ -527,7 +529,64 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
 
 def append_rfi_csv(csv_path: str, meta: Dict[str, Any], metrics: Dict[str, float]) -> None:
     os.makedirs(os.path.dirname(csv_path), exist_ok=True)
-    header = [
+
+    # Build effective config snapshot (sanitized) and a compact hash for quick filtering
+    def _config_snapshot() -> Dict[str, Any]:
+        try:
+            from mas_legislative import config as cfg  # type: ignore
+        except Exception:
+            return {}
+        out: Dict[str, Any] = {}
+        secret_keys = {"OPENAI_API_KEY", "TAVILY_API_KEY"}
+        for name in dir(cfg):
+            if not name.isupper() or name in secret_keys:
+                continue
+            try:
+                val = getattr(cfg, name)
+            except Exception:
+                continue
+            # Keep only JSON-friendly primitives/containers; stringify others
+            if isinstance(val, (str, int, float, bool)):
+                out[name] = val
+            elif isinstance(val, (list, tuple, dict)):
+                try:
+                    json.dumps(val)
+                    out[name] = val
+                except Exception:
+                    out[name] = str(val)
+            else:
+                # Skip modules/callables; keep a repr for traceability
+                out[name] = str(val)
+        # Add active retrieval mode explicitly
+        try:
+            mode = os.getenv("MAS_RETRIEVAL_MODE", getattr(cfg, "DEFAULT_RETRIEVAL_MODE", "standard")).lower()
+            out["MAS_RETRIEVAL_MODE_ACTIVE"] = mode
+        except Exception:
+            pass
+        return out
+
+    cfg_snapshot = _config_snapshot()
+    cfg_json = json.dumps(cfg_snapshot, ensure_ascii=False, sort_keys=True)
+    cfg_hash = hashlib.sha256(cfg_json.encode("utf-8")).hexdigest()[:12]
+
+    # Pull a few high-signal knobs out as dedicated columns for quick filtering
+    try:
+        from mas_legislative import config as _cfg  # type: ignore
+        enable_pdf_faiss = int(getattr(_cfg, "ENABLE_PDF_FAISS_INDEXING", 1))
+        pdf_reranker_topn = int(getattr(_cfg, "PDF_RERANKER_TOPN", getattr(_cfg, "RERANKER_TOPN", 50)))
+        pdf_anchor_exact = float(getattr(_cfg, "PDF_ANCHOR_EXACT_BOOST", 0.18))
+        pdf_anchor_window = float(getattr(_cfg, "PDF_ANCHOR_WINDOW_BOOST", 0.08))
+        pdf_anchor_title = float(getattr(_cfg, "PDF_ANCHOR_TITLE_BOOST", 0.04))
+        mode_active = os.getenv("MAS_RETRIEVAL_MODE", getattr(_cfg, "DEFAULT_RETRIEVAL_MODE", "standard")).lower()
+    except Exception:
+        enable_pdf_faiss = 1
+        pdf_reranker_topn = 50
+        pdf_anchor_exact = 0.18
+        pdf_anchor_window = 0.08
+        pdf_anchor_title = 0.04
+        mode_active = "standard"
+
+    desired_header = [
         "timestamp",
         "pdf_path",
         "report_path",
@@ -540,26 +599,80 @@ def append_rfi_csv(csv_path: str, meta: Dict[str, Any], metrics: Dict[str, float
         "HY",
         "RR",
         "RFI",
+        # Config fields
+        "mode_active",
+        "enable_pdf_faiss",
+        "pdf_reranker_topn",
+        "pdf_anchor_exact_boost",
+        "pdf_anchor_window_boost",
+        "pdf_anchor_title_boost",
+        "config_hash",
+        "config_json",
     ]
-    row = [
-        meta.get("timestamp", ""),
-        meta.get("pdf_path", ""),
-        meta.get("report_path", ""),
-        metrics.get("PAC", 0.0),
-        metrics.get("HMQ", 0.0),
-        metrics.get("LMR", 0.0),
-        metrics.get("CRR", 0.0),
-        metrics.get("DEA", 0.0),
-        metrics.get("TAS", 0.0),
-        metrics.get("HY", 0.0),
-        metrics.get("RR", 0.0),
-        metrics.get("RFI", 0.0),
-    ]
-    write_header = not os.path.exists(csv_path)
+
+    new_row = {
+        "timestamp": meta.get("timestamp", ""),
+        "pdf_path": meta.get("pdf_path", ""),
+        "report_path": meta.get("report_path", ""),
+        "PAC": metrics.get("PAC", 0.0),
+        "HMQ": metrics.get("HMQ", 0.0),
+        "LMR": metrics.get("LMR", 0.0),
+        "CRR": metrics.get("CRR", 0.0),
+        "DEA": metrics.get("DEA", 0.0),
+        "TAS": metrics.get("TAS", 0.0),
+        "HY": metrics.get("HY", 0.0),
+        "RR": metrics.get("RR", 0.0),
+        "RFI": metrics.get("RFI", 0.0),
+        "mode_active": mode_active,
+        "enable_pdf_faiss": enable_pdf_faiss,
+        "pdf_reranker_topn": pdf_reranker_topn,
+        "pdf_anchor_exact_boost": pdf_anchor_exact,
+        "pdf_anchor_window_boost": pdf_anchor_window,
+        "pdf_anchor_title_boost": pdf_anchor_title,
+        "config_hash": cfg_hash,
+        "config_json": cfg_json,
+    }
+
+    # Detect and migrate header if needed
+    migrate = False
+    existing_rows: List[Dict[str, Any]] = []
+    if os.path.exists(csv_path) and os.path.getsize(csv_path) > 0:
+        try:
+            with open(csv_path, "r", encoding="utf-8") as rf:
+                reader = csv.reader(rf)
+                first = next(reader, None)
+                if first is None:
+                    migrate = True
+                else:
+                    existing_header = list(first)
+                    # If headers differ, migrate
+                    if existing_header != desired_header:
+                        migrate = True
+                        # Load existing rows with DictReader for rewrite
+                        rf.seek(0)
+                        dreader = csv.DictReader(rf)
+                        for row in dreader:
+                            existing_rows.append(dict(row))
+        except Exception:
+            migrate = True
+
+    if migrate:
+        with open(csv_path, "w", newline="", encoding="utf-8") as wf:
+            writer = csv.DictWriter(wf, fieldnames=desired_header)
+            writer.writeheader()
+            # Rewrite old rows, padding missing fields
+            for r in existing_rows:
+                padded = {k: r.get(k, "") for k in desired_header}
+                writer.writerow(padded)
+            writer.writerow(new_row)
+        return
+
+    # Append with desired header order (write header if file didn't exist)
+    write_header = not os.path.exists(csv_path) or os.path.getsize(csv_path) == 0
     with open(csv_path, "a", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
+        writer = csv.DictWriter(f, fieldnames=desired_header)
         if write_header:
-            w.writerow(header)
-        w.writerow(row)
+            writer.writeheader()
+        writer.writerow(new_row)
 
 

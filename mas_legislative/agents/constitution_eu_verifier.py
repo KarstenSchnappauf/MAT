@@ -20,12 +20,14 @@ from langchain_core.runnables import (
 )
 
 # Import dual collection search
-from mas_legislative.tools.retrieval import smart_collection_search, dual_collection_search, EU_LAW_COLLECTION, QDRANT_COLLECTION, robust_smart_collection_search
+from mas_legislative.tools.retrieval import smart_collection_search, dual_collection_search, EU_LAW_COLLECTION, QDRANT_COLLECTION, robust_smart_collection_search, to_retrieval_items
 from mas_legislative.tools.tavily_search import search_legal_topic
 from mas_legislative.utils.logger import logger
+import re
 from mas_legislative.utils.prompt_loader import load_prompt
 from langgraph.graph import MessageGraph, END
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
+from mas_legislative.config import TOP_K, get_retrieval_profile
 
 class ConstitutionEUVerifier(BaseAgent):
     def __init__(self):
@@ -494,10 +496,10 @@ class ConstitutionEUVerifier(BaseAgent):
         search_result = robust_smart_collection_search(
             query=chunk,
             collections=collections,
-            top_k=(top_k_override or TOP_K),
+            top_k=(top_k_override or int(get_retrieval_profile().get("top_k_per_collection", TOP_K))),
             confidence_threshold=self.confidence_threshold,
             max_retries=2,
-            enable_deep_web=True
+            enable_deep_web=bool(get_retrieval_profile().get("enable_deep_web", True))
         )
         
         retrieved_docs = search_result.get("results", [])
@@ -564,6 +566,11 @@ class ConstitutionEUVerifier(BaseAgent):
             "needs_additional_search": search_result["needs_additional_search"]
         }
         
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA
+            finding = _BA.ensure_explanation(self, finding, chunk, (de_context + "\n" + eu_context)[:4000], min_sentences=3)
+        except Exception:
+            pass
         return finding, search_context
 
     def _eu_focused_retry(self, chunk: str, base_collections: List[str]) -> Optional[Finding]:
@@ -574,8 +581,13 @@ class ConstitutionEUVerifier(BaseAgent):
             collections=collections,
             collection_weights=weights,
             custom_prompt="",
-            top_k_override=max(24, TOP_K)
+            top_k_override=int(get_retrieval_profile().get("top_k_per_collection", TOP_K))
         )
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA
+            finding = _BA.ensure_explanation(self, finding, chunk, (de_context + "\n" + eu_context)[:4000], min_sentences=3)
+        except Exception:
+            pass
         return finding
 
     def _o3_enforced_pass(self, chunk: str, collections: Optional[List[str]] = None) -> Optional[Finding]:
@@ -586,10 +598,10 @@ class ConstitutionEUVerifier(BaseAgent):
         sr = robust_smart_collection_search(
             query=chunk,
             collections=use_cols,
-            top_k=max(24, TOP_K),
+            top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)),
             confidence_threshold=0.6,
             max_retries=2,
-            enable_deep_web=False
+            enable_deep_web=bool(get_retrieval_profile().get("enable_deep_web", False))
         )
         docs = sr.get("results", [])
         de_context = "\n\n".join([r.get("content", "") for r in docs if r.get("source_collection") == QDRANT_COLLECTION])[:2000]
@@ -663,6 +675,11 @@ class ConstitutionEUVerifier(BaseAgent):
                 "retrieved_documents": [{"content": context, "source_collection": "unknown"}]
             })
             
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding = _BA.ensure_explanation(self, finding, chunk, (de_context + "\n" + eu_context)[:4000], min_sentences=3)
+            except Exception:
+                pass
             return finding
             
         except Exception as e:

@@ -244,7 +244,7 @@ class AdvancedTemporalLogicAgent(BaseAgent):
         """Enhanced temporal checking with collision awareness"""
         start_time = time.time()
         
-        logger.log_agent_start("ADVANCED_TEMPORAL_AGENT", "temporal_analysis", {
+        logger.log_agent_start("TEMPORAL_AGENT", "temporal_analysis", {
             "research_mode": scratchpad.research_mode,
             "collision_findings_available": len(scratchpad.collision_findings),
             "chunk_preview": chunk[:150]
@@ -261,7 +261,7 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             needs_reflection = (float(getattr(finding, "confidence", 0.0) or 0.0) < 0.65) or not (getattr(finding, "citations", None) or [])
             from mas_legislative.config import ENABLE_REFLECTION, ENHANCED_REFLECTION
             if needs_reflection and int(ENHANCED_REFLECTION) == 1:
-                logger.log_agent_start("ADVANCED_TEMPORAL_AGENT", "enhanced_reflection_start", {
+                logger.log_agent_start("TEMPORAL_AGENT", "enhanced_reflection_start", {
                     "reason": "weak_evidence",
                     "confidence": getattr(finding, "confidence", 0.0),
                     "citations_count": len(getattr(finding, "citations", []) or [])
@@ -276,17 +276,17 @@ class AdvancedTemporalLogicAgent(BaseAgent):
                 )
                 
                 if improved_finding.confidence > finding.confidence or len(improved_finding.citations or []) > len(finding.citations or []):
-                    logger.log_agent_progress("ADVANCED_TEMPORAL_AGENT", "enhanced_reflection_improved", {
+                    logger.log_agent_progress("TEMPORAL_AGENT", "enhanced_reflection_improved", {
                         "confidence_improvement": improved_finding.confidence - finding.confidence,
                         "citations_improvement": len(improved_finding.citations or []) - len(finding.citations or [])
                     })
                     finding = improved_finding
                 else:
-                    logger.log_agent_progress("ADVANCED_TEMPORAL_AGENT", "enhanced_reflection_no_improvement")
+                    logger.log_agent_progress("TEMPORAL_AGENT", "enhanced_reflection_no_improvement")
                     
             elif needs_reflection and int(ENABLE_REFLECTION) == 1:
                 # Fallback to old single-iteration reflection
-                logger.log_agent_start("ADVANCED_TEMPORAL_AGENT", "legacy_reflection_start", {
+                logger.log_agent_start("TEMPORAL_AGENT", "legacy_reflection_start", {
                     "reason": "weak_evidence",
                     "confidence": getattr(finding, "confidence", 0.0),
                     "citations_count": len(getattr(finding, "citations", []) or [])
@@ -308,10 +308,10 @@ class AdvancedTemporalLogicAgent(BaseAgent):
                             except Exception:
                                 return float(getattr(f, "confidence", 0.0) or 0.0)
                         if _score(revised) > _score(finding):
-                            logger.log_agent_progress("ADVANCED_TEMPORAL_AGENT", "legacy_reflection_improved")
+                            logger.log_agent_progress("TEMPORAL_AGENT", "legacy_reflection_improved")
                             finding = revised
                         else:
-                            logger.log_agent_progress("ADVANCED_TEMPORAL_AGENT", "legacy_reflection_no_improvement")
+                            logger.log_agent_progress("TEMPORAL_AGENT", "legacy_reflection_no_improvement")
         except Exception:
             pass
         
@@ -360,7 +360,7 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             "lex_posterior_conflicts": len(lex_posterior_conflicts)
         })
         
-        logger.log_agent_output("ADVANCED_TEMPORAL_AGENT", "temporal_analysis", {
+        logger.log_agent_output("TEMPORAL_AGENT", "temporal_analysis", {
             "temporal_issues_count": len(finding.details.get("temporal_issues", [])),
             "lex_posterior_conflicts_count": len(lex_posterior_conflicts),
             "confidence": finding.confidence,
@@ -381,6 +381,11 @@ class AdvancedTemporalLogicAgent(BaseAgent):
                     det.setdefault("web_research_results", [])
                     det["web_research_results"] = (det["web_research_results"] or []) + web2["results"][:3]
                     finding.details = det
+        except Exception:
+            pass
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA
+            finding = _BA.ensure_explanation(self, finding, chunk, context, min_sentences=3)
         except Exception:
             pass
         return finding
@@ -538,6 +543,11 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             try:
                 from mas_legislative.agents.base import BaseAgent as _BA
                 f = _BA.ensure_top_level_citations(self, f)
+            except Exception:
+                pass
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                f = _BA.ensure_explanation(self, f, chunk, context, min_sentences=3)
             except Exception:
                 pass
             return f

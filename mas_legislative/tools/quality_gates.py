@@ -438,14 +438,16 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
                                     "target": str(ev)[:400],
                                     "after": None,
                                     "anchor": token,
-                                    "doc_id": det.get("doc_id", "forced"),
+                                    # Avoid introducing 'forced' doc_id; leave empty to allow later repair/verification pass
+                                    "doc_id": det.get("doc_id", ""),
                                     "url": det.get("evidence_url", "")
                                 }
                 # Ensure evidence_snippet fallback
                 if not det.get("evidence_snippet"):
                     ev = det.get("evidence_text") or (det.get("quote_span", {}) or {}).get("text") or ""
                     if ev:
-                        det["evidence_snippet"] = {"before": None, "target": str(ev)[:400], "after": None, "doc_id": det.get("doc_id", "forced")}
+                        # Avoid 'forced' doc_id; empty doc_id will be repaired in verification pass
+                        det["evidence_snippet"] = {"before": None, "target": str(ev)[:400], "after": None, "doc_id": det.get("doc_id", "")}
                 f.details = det
             except Exception:
                 pass

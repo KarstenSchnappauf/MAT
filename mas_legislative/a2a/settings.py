@@ -15,6 +15,10 @@ _WHITELIST = {
     "COV_MAX_RETRIES": int,
     "COV_MIN_IMPROVEMENT": float,
     "CONSENSUS_CONFIDENCE_BOOST": float,
+    # Memory toggles (UI-managed)
+    "ENABLE_MEMORY_SEMANTIC": int,
+    "ENABLE_MEMORY_EPISODIC": int,
+    "ENABLE_MEMORY_PROCEDURAL": int,
 }
 
 

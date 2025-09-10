@@ -412,7 +412,12 @@ class TavilyLegalSearch:
             }
 
     def _generate_search_queries(self, findings: List[Dict], max_queries: int) -> List[str]:
-        """Generate focused, anchor-driven search queries based on findings"""
+        """Generate focused, anchor-driven search queries based on findings.
+
+        Enhancement: Prefer including a short context snippet (e.g., sentence after the anchor)
+        from the input PDF or the agent's conflicting passages to avoid mis-qualifying
+        bare anchors to the wrong law.
+        """
         import re
         queries: List[str] = []
         seen = set()
@@ -464,13 +469,31 @@ class TavilyLegalSearch:
                 cl = str(c)
                 if re.search(r"§\s*\d+", cl) or re.search(r"Art\.?\s*\d+", cl) or re.search(r"\bRn\.?\s*\d+", cl, flags=re.IGNORECASE):
                     anchors.append(cl)
-            # Normalize and build anchor queries
+
+            # Normalize and build anchor queries (with context when available)
             for a in anchors[:max(1, max_queries//2)]:
                 # Attach law hint to bare paragraph/article
                 a_q = a
                 if law_hint and not re.search(r"\b([A-ZÄÖÜ]{2,6}|AEUV|TFEU|VO|RL)\b|\(EU\)", a_q, flags=re.IGNORECASE):
                     a_q = f"{a} {law_hint}"
-                # Enforce law-qualified queries: skip truly bare anchors
+
+                # Try to build a context-augmented query using sentence/excerpt after the anchor
+                ctx = self._context_snippet_for_anchor(a, finding)
+                if ctx:
+                    qa = f"{a_q} {ctx}".strip()
+                    # Enforce law-qualified if required (same policy as for bare anchors)
+                    if ENFORCE_LAW_QUALIFIED_QUERIES == 1 and not re.search(r"(\b[A-ZÄÖÜ]{2,6}\b|AEUV|TFEU|CELEX:|ECLI:|VO\s*\(EU\)|RL\s*\(EU\))", qa, flags=re.IGNORECASE):
+                        # If still bare, keep context-only variant as last resort (will be filtered later)
+                        pass
+                    _add(qa)
+                    # Also add a focused variant with a legal keyword
+                    if "§" in a_q:
+                        _add(f"{a_q} {ctx} Kommentar Auslegung")
+                    elif re.search(r"art\.", a_q, flags=re.IGNORECASE):
+                        _add(f"{a_q} {ctx} Auslegung Anwendung")
+                    continue  # context variants suffice
+
+                # Fallbacks when no context snippet is available
                 if ENFORCE_LAW_QUALIFIED_QUERIES == 1 and not re.search(r"(\b[A-ZÄÖÜ]{2,6}\b|AEUV|TFEU|CELEX:|ECLI:|VO\s*\(EU\)|RL\s*\(EU\))", a_q, flags=re.IGNORECASE):
                     continue
                 if re.search(r"\bRn\.?\s*(\d+)", a_q, flags=re.IGNORECASE):
@@ -479,6 +502,7 @@ class TavilyLegalSearch:
                     _add(f"{a_q} Auslegung Anwendung")
                 elif "§" in a_q:
                     _add(f"{a_q} Kommentar Auslegung")
+
             # Add direct CELEX/ECLI queries (domain-scoped) if available
             for cx in celex_tokens[:2]:
                 _add(f"{cx} site:eur-lex.europa.eu")
@@ -519,6 +543,125 @@ class TavilyLegalSearch:
             _add("CELEX EU Recht ECLI Verordnung Richtlinie")
 
         return queries[:max_queries]
+
+    def _context_snippet_for_anchor(self, anchor: str, finding: Dict[str, Any], max_len: int = 140) -> str:
+        """Best-effort: derive a short topical snippet near the anchor.
+
+        Preference order:
+        1) Sentence after the anchor in the input PDF (if loaded).
+        2) A conflicting_passage content from the Finding that includes the anchor.
+        3) A short fragment from the Finding issue/details if they include the anchor.
+        """
+        try:
+            # 1) PDF sentence after anchor
+            s = self._extract_pdf_snippet_after_anchor(anchor, max_len=max_len)
+            if s:
+                return s
+        except Exception:
+            pass
+        # 2) Use conflicting passages
+        try:
+            cd = finding.get("collision_data") or {}
+            for p in (cd.get("conflicting_passages") or []):
+                txt = str(p.get("content", "")).strip()
+                if not txt:
+                    continue
+                if self._anchor_matches_text(anchor, txt):
+                    return self._first_sentence_after_anchor(anchor, txt, max_len=max_len)
+        except Exception:
+            pass
+        # 3) Last resort: try details/issue
+        try:
+            blob = " ".join([
+                str(finding.get("issue", ""))[:400],
+                str((finding.get("details") or {}).get("analysis", ""))[:400],
+            ]).strip()
+            if blob and self._anchor_matches_text(anchor, blob):
+                return self._first_sentence_after_anchor(anchor, blob, max_len=max_len)
+        except Exception:
+            pass
+        return ""
+
+    def _extract_pdf_snippet_after_anchor(self, anchor: str, max_len: int = 140) -> str:
+        """Read the sentence (or clause) after an anchor from the currently loaded PDF text.
+
+        Requires that mas_legislative.tools.faiss_pdf_store.pdf_vector_store.pdf_content is available.
+        """
+        try:
+            from mas_legislative.tools.faiss_pdf_store import pdf_vector_store
+            text = getattr(pdf_vector_store, "pdf_content", "") or ""
+            if not text or not isinstance(text, str):
+                return ""
+            if not self._anchor_matches_text(anchor, text):
+                return ""
+            return self._first_sentence_after_anchor(anchor, text, max_len=max_len)
+        except Exception:
+            return ""
+
+    def _anchor_matches_text(self, anchor: str, text: str) -> bool:
+        import re as _re
+        a = str(anchor)
+        try:
+            if "§" in a:
+                m = _re.search(r"§\s*\d+[a-zA-Z]?", a)
+                if not m:
+                    return False
+                num = _re.sub(r"[^0-9a-zA-Z]", "", m.group(0))
+                # match § <num> loosely in text
+                return bool(_re.search(rf"§\s*{_re.escape(num)}\b", text))
+            if "Art" in a or "art" in a.lower():
+                m = _re.search(r"Art\.?\s*\d+[a-zA-Z]?", a, flags=_re.IGNORECASE)
+                if not m:
+                    return False
+                num = _re.sub(r"[^0-9a-zA-Z]", "", m.group(0))
+                return bool(_re.search(rf"Art\.?\s*{_re.escape(num)}\b", text, flags=_re.IGNORECASE))
+            return False
+        except Exception:
+            return False
+
+    def _first_sentence_after_anchor(self, anchor: str, text: str, max_len: int = 140) -> str:
+        """Return a compact sentence/clause that follows immediately after the anchor occurrence."""
+        import re as _re
+        a = str(anchor)
+        # Build a permissive pattern for the anchor itself
+        patterns = []
+        try:
+            if "§" in a:
+                m = _re.search(r"§\s*\d+[a-zA-Z]?", a)
+                if m:
+                    num = _re.sub(r"[^0-9a-zA-Z]", "", m.group(0))
+                    patterns.append(rf"§\s*{_re.escape(num)}(?:[^\S\n].*?)?")
+            if "Art" in a or "art" in a.lower():
+                m = _re.search(r"Art\.?\s*\d+[a-zA-Z]?", a, flags=_re.IGNORECASE)
+                if m:
+                    num = _re.sub(r"[^0-9a-zA-Z]", "", m.group(0))
+                    patterns.append(rf"Art\.?\s*{_re.escape(num)}(?:[^\S\n].*?)?")
+        except Exception:
+            pass
+        if not patterns:
+            return ""
+        # Find first match and then the next sentence boundary
+        for pat in patterns:
+            try:
+                m = _re.search(pat, text, flags=_re.IGNORECASE | _re.DOTALL)
+                if not m:
+                    continue
+                tail = text[m.end():]
+                # sentence boundary: '.', '!', ';', or newline
+                end = len(tail)
+                for sep in ['.', '!', ';', '\n']:
+                    pos = tail.find(sep)
+                    if pos != -1:
+                        end = min(end, pos)
+                snippet = tail[:max(end, 0)].strip()
+                # compress whitespace and cap length
+                snippet = _re.sub(r"\s+", " ", snippet)[:max_len].strip()
+                # Avoid returning empty connectors
+                if len(snippet) >= 12:
+                    return snippet
+            except Exception:
+                continue
+        return ""
 
     def _process_search_results(self, raw_results: List[Dict], query: str) -> List[Dict]:
         """Process and filter search results for legal relevance"""

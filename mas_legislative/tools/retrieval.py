@@ -8,6 +8,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mas_legislative.config import *
+from mas_legislative.tools.memory_store import _QdrantVectorsHelper
 from mas_legislative.config import get_retrieval_profile
 from mas_legislative.utils.logger import logger
 from mas_legislative.utils.text_sanitizer import sanitize_query
@@ -62,6 +63,8 @@ def ensure_law_hint(query: str) -> str:
 client_openai = openai.OpenAI(api_key=OPENAI_API_KEY)
 
 client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=25.0)
+# Helper to resolve vector names per collection (dense/sparse)
+_qv_helper = _QdrantVectorsHelper(client)
 
 # EU Law collection name
 EU_LAW_COLLECTION = "eu_law"
@@ -635,28 +638,88 @@ def _ensure_law_qualified(query: str) -> str:
 
 def sparse_vector(text:str) -> Dict[str, float]:
     """Generate sparse vector with improved token diversity for hybrid search"""
-    # Improved tokenization with better filtering
-    # Guard: try to minimally law-qualify bare anchors to avoid empty lexical arm
+    # Guard: minimally law-qualify bare anchors to avoid empty lexical arm
     text = _ensure_law_qualified(text)
-    tokens = []
+    import re as _re
+
+    # Base tokenization (keep legal punctuation where useful)
+    base_tokens: List[str] = []
     for t in text.split():
-        # Keep alphanumeric tokens and some legal-specific punctuation
-        clean_token = ''.join(c.lower() for c in t if c.isalnum() or c in ['§', '(', ')', '-'])
-        if len(clean_token) >= 2:  # Only tokens with 2+ characters
-            tokens.append(clean_token)
-    
+        clean_token = ''.join(c.lower() for c in t if c.isalnum() or c in ['§', '(', ')', '-', ':', '.'])
+        if len(clean_token) >= 2:
+            base_tokens.append(clean_token)
+
+    # Phrase-level legal anchors (n-grams) to avoid splitting crucial citations
+    phrase_tokens: List[str] = []
+    t_norm = text.lower()
+    # Normalize NIS-2 variants → nis2
+    t_norm = _re.sub(r"nis\s*[- ]?\s*2", "nis2", t_norm)
+    # Article pattern: "art. 21" (+ optional law token)
+    m_art = _re.search(r"\bart\.?\s*(\d+[a-z]?)\b", t_norm)
+    if m_art:
+        art_num = m_art.group(1)
+        phrase_tokens += [f"art_{art_num}", f"art{art_num}"]
+        # Try to bind to a nearby law token (nis2/aeuv/tfeu/gwb/bsig)
+        near = _re.search(r"\b(ni?s2|aeuv|tfeu|gwb|bsig|bsi)\b", t_norm)
+        if near:
+            phrase_tokens.append(f"art_{art_num}_{near.group(1)}")
+    # Paragraph pattern: "§ 24 (2) s 2" / "§ 24 Abs. 2 S. 2"
+    m_par = _re.search(r"§\s*(\d+[a-z]?)", t_norm)
+    if m_par:
+        par = m_par.group(1)
+        absatz = None
+        satz = None
+        m_abs = _re.search(r"\b(abs\.?|absatz)\s*(\d{1,2})\b|\((\d{1,2})\)", t_norm)
+        if m_abs:
+            absatz = m_abs.group(2) or m_abs.group(3)
+        m_s = _re.search(r"\b(satz|s\.)\s*(\d{1,2})\b|s(\d{1,2})\b", t_norm)
+        if m_s:
+            satz = m_s.group(2) or m_s.group(3)
+        phrase_tokens.append(f"par_{par}")
+        if absatz:
+            phrase_tokens.append(f"par_{par}_abs{absatz}")
+        if absatz and satz:
+            phrase_tokens.append(f"par_{par}_abs{absatz}_s{satz}")
+    # CELEX and ECLI should be kept intact as single tokens
+    for pat in [r"\bcelex:[0-9a-z]+\b", r"\becli:[^\s]+\b"]:
+        for m in _re.finditer(pat, t_norm, flags=_re.IGNORECASE):
+            phrase_tokens.append(m.group(0))
+
+    # Agent-proposed hints (from env SPARSE_HINTS as JSON list or comma-separated)
+    agent_hints: List[str] = []
+    try:
+        import os as _os
+        raw = _os.getenv("SPARSE_HINTS", "").strip()
+        if raw:
+            try:
+                j = json.loads(raw)
+                if isinstance(j, list):
+                    agent_hints = [str(x).strip().lower() for x in j if str(x).strip()]
+                elif isinstance(j, dict):
+                    # flatten top-level values
+                    for v in j.values():
+                        if isinstance(v, list):
+                            agent_hints.extend([str(x).strip().lower() for x in v if str(x).strip()])
+                        elif isinstance(v, str) and v.strip():
+                            agent_hints.append(v.strip().lower())
+            except Exception:
+                # fallback: comma/pipe-separated
+                agent_hints = [s.strip().lower() for s in _re.split(r"[,|]", raw) if s.strip()]
+    except Exception:
+        agent_hints = []
+
+    # Build counts including phrases, base tokens and agent hints
+    tokens = base_tokens + phrase_tokens + agent_hints
     counts = Counter(tokens)
-    
-    # Apply TF-IDF-like weighting with better normalization
-    total_tokens = len(tokens)
-    result = {}
+
+    # TF‑IDF-like weighting; give phrase tokens a boost (more discriminative)
+    total_tokens = max(1, len(tokens))
+    result: Dict[str, float] = {}
     for token, count in counts.items():
-        # Weight by frequency and token length for better diversity
-        # Normalize to 0-1 range for better hybrid search performance
-        weight = (count / total_tokens) * (1 + len(token) * 0.1)
-        # Ensure weights are in reasonable range for Qdrant
-        weight = min(weight, 1.0)
-        result[token] = float(weight)
+        base_w = (count / total_tokens) * (1 + min(len(token), 20) * 0.10)
+        if token in phrase_tokens or token in agent_hints:
+            base_w *= 1.6  # phrase boost
+        result[token] = float(min(base_w, 1.0))
     
     # DEBUG: Log sparse vector generation
     logger.log_agent_reasoning("RETRIEVAL", 
@@ -1080,24 +1143,93 @@ def _search_single_collection(query: str, collection_name: str, top_k: int, payl
         collection_info = client.get_collection(collection_name)
         # Fix: Properly access VectorParams structure
         dense_vector_size = "N/A"
-        sparse_vector_size = "N/A"
-        
-        if hasattr(collection_info.config.params, 'vectors'):
-            vectors_config = collection_info.config.params.vectors
-            if hasattr(vectors_config, 'vectors'):
-                # Access the default vector size
-                if "" in vectors_config.vectors:
-                    dense_vector_size = vectors_config.vectors[""].size
-                # Access the lexical vector size if it exists
-                if "lexical" in vectors_config.vectors:
-                    sparse_vector_size = vectors_config.vectors["lexical"].size
-        
+        sparse_vector_status = "disabled"
+        sparse_vector_names: List[str] = []
+
+        params = getattr(getattr(collection_info, "config", None), "params", None)
+        if params is not None:
+            vectors_cfg = getattr(params, "vectors", None)
+            # ---- Dense vector size detection ----
+            if vectors_cfg is not None:
+                # Case 1: single VectorParams object with .size
+                size_attr = getattr(vectors_cfg, "size", None)
+                if isinstance(size_attr, (int, float)):
+                    try:
+                        dense_vector_size = int(size_attr)
+                    except Exception:
+                        dense_vector_size = size_attr
+                else:
+                    # Case 2: dict or wrapper with .vectors dict
+                    vc_dict = None
+                    if isinstance(vectors_cfg, dict):
+                        vc_dict = vectors_cfg
+                    elif hasattr(vectors_cfg, "vectors") and isinstance(getattr(vectors_cfg, "vectors"), dict):
+                        vc_dict = getattr(vectors_cfg, "vectors")
+                    if isinstance(vc_dict, dict) and vc_dict:
+                        # Prefer helper-resolved dense name, else unnamed "" or first item
+                        dn = None
+                        try:
+                            names = _qv_helper.vector_names(collection_name)
+                            dn = getattr(names, "dense", None)
+                        except Exception:
+                            dn = None
+                        if dn and dn in vc_dict and hasattr(vc_dict[dn], "size"):
+                            try:
+                                dense_vector_size = int(getattr(vc_dict[dn], "size"))
+                            except Exception:
+                                dense_vector_size = getattr(vc_dict[dn], "size")
+                        elif "" in vc_dict and hasattr(vc_dict[""], "size"):
+                            try:
+                                dense_vector_size = int(getattr(vc_dict[""], "size"))
+                            except Exception:
+                                dense_vector_size = getattr(vc_dict[""], "size")
+                        else:
+                            # Fallback: first vector entry
+                            try:
+                                first_val = next(iter(vc_dict.values()))
+                                if hasattr(first_val, "size"):
+                                    try:
+                                        dense_vector_size = int(getattr(first_val, "size"))
+                                    except Exception:
+                                        dense_vector_size = getattr(first_val, "size")
+                            except Exception:
+                                pass
+
+            # ---- Sparse vectors presence/names ----
+            sparse_cfg = None
+            for attr_name in ("sparse_vectors", "sparse_vectors_config"):
+                val = getattr(params, attr_name, None)
+                if val is not None:
+                    sparse_cfg = val
+                    break
+            if sparse_cfg is not None:
+                if isinstance(sparse_cfg, dict):
+                    try:
+                        sparse_vector_names = list(sparse_cfg.keys())
+                    except Exception:
+                        sparse_vector_names = []
+                elif hasattr(sparse_cfg, "vectors") and isinstance(getattr(sparse_cfg, "vectors"), dict):
+                    try:
+                        sparse_vector_names = list(getattr(sparse_cfg, "vectors").keys())
+                    except Exception:
+                        sparse_vector_names = []
+                else:
+                    # Fallback: use helper-resolved name if available
+                    try:
+                        names = _qv_helper.vector_names(collection_name)
+                        if getattr(names, "sparse", None):
+                            sparse_vector_names = [names.sparse]
+                    except Exception:
+                        pass
+                sparse_vector_status = "enabled" if sparse_vector_names or sparse_cfg is not None else "disabled"
+
         logger.log_agent_reasoning("RETRIEVAL", 
             f"Collection info for {collection_name}",
             {
                 "collection": collection_name,
                 "vector_size": dense_vector_size,
-                "sparse_vector_size": sparse_vector_size,
+                "sparse_vector_size": ("dynamic" if (sparse_vector_status == "enabled") else "disabled"),
+                "sparse_vector_names": sparse_vector_names,
                 "points_count": collection_info.points_count,
                 "status": collection_info.status
             }
@@ -1169,6 +1301,9 @@ def _search_single_collection(query: str, collection_name: str, top_k: int, payl
         
         # Use proper Qdrant hybrid search with both dense and sparse vectors
         from qdrant_client.models import SparseVector, Prefetch, FusionQuery, Fusion
+
+        # Resolve vector names for this collection
+        names = _qv_helper.vector_names(collection_name)
         
         # Create proper sparse vector for Qdrant
         if sparse_vec:
@@ -1182,7 +1317,7 @@ def _search_single_collection(query: str, collection_name: str, top_k: int, payl
                 top_k_sparse = 256
             for token, weight in sorted(sparse_vec.items(), key=lambda kv: kv[1], reverse=True)[:max(1, top_k_sparse)]:
                 # Stable hash to positive 32-bit space; avoid modulo wrap collisions
-                idx = abs(hash(("lexical", token))) % 1_000_000
+                idx = abs(hash(((names.sparse or "lexical"), token))) % 1_000_000
                 # Accumulate weights if collisions still occur
                 index_to_weight[idx] = float(index_to_weight.get(idx, 0.0) + float(weight))
 
@@ -1203,18 +1338,30 @@ def _search_single_collection(query: str, collection_name: str, top_k: int, payl
                 prefetch_mult = int(prof.get("hybrid_prefetch_multiplier", 2))
             except Exception:
                 prefetch_mult = 2
-            prefetch = [
+            prefetch = []
+            # Explicitly specify vector names when available
+            prefetch.append(
                 Prefetch(
                     query=qdrant_sparse,
-                    using="lexical",
+                    using=(names.sparse or "lexical"),
                     limit=top_k * max(1, prefetch_mult),
-                ),
-                Prefetch(
-                    query=dense_vec,
-                    using="",
-                    limit=top_k * max(1, prefetch_mult),
-                ),
-            ]
+                )
+            )
+            if names.dense:
+                prefetch.append(
+                    Prefetch(
+                        query=dense_vec,
+                        using=names.dense,
+                        limit=top_k * max(1, prefetch_mult),
+                    )
+                )
+            else:
+                prefetch.append(
+                    Prefetch(
+                        query=dense_vec,
+                        limit=top_k * max(1, prefetch_mult),
+                    )
+                )
             
             # Execute hybrid search with RRF fusion
             try:
@@ -1264,7 +1411,7 @@ def _search_single_collection(query: str, collection_name: str, top_k: int, payl
                     # IMPORTANT: use NamedSparseVector for sparse search to satisfy pydantic schema
                     sparse_results = client.search(
                         collection_name=collection_name,
-                        query_vector=rest.NamedSparseVector(name="lexical", vector=rest.SparseVector(indices=sparse_indices, values=sparse_values)),
+                        query_vector=rest.NamedSparseVector(name=(names.sparse or "lexical"), vector=rest.SparseVector(indices=sparse_indices, values=sparse_values)),
                         limit=top_k * 2,
                         with_payload=True,
                         query_filter=payload_filter,
@@ -1603,8 +1750,18 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
         "confidence_threshold": confidence_threshold
     })
     
-    # Bias eu_law weight for EU/Verfassung keywords ONLY when both collections are present
+    # Respect mode/profile for top_k and weighting
     weights = None
+    try:
+        import os as _os
+        prof = get_retrieval_profile()
+        mode = str(_os.getenv("MAS_RETRIEVAL_MODE", "")).lower()
+        if mode == "intelligent":
+            top_k = int(prof.get("top_k_per_collection", top_k))
+    except Exception:
+        pass
+
+    # Bias eu_law weight for EU/Verfassung keywords ONLY when both collections are present (skip boost in intelligent mode)
     ql = clean_q.lower()
     if (
         EU_LAW_COLLECTION in (collections or [])
@@ -1614,8 +1771,14 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
             any(k in ql for k in ["2018/841", "2018/842", "2018/1999", "2021/1119", "lulucf", "effort sharing", "esr", "governance"])
         )
     ):
-        weights = {c: (0.8 if c == EU_LAW_COLLECTION else 0.2) for c in collections}
-        top_k = max(top_k, 24)
+        try:
+            import os as _os
+            if str(_os.getenv("MAS_RETRIEVAL_MODE", "")).lower() != "intelligent":
+                weights = {c: (0.8 if c == EU_LAW_COLLECTION else 0.2) for c in collections}
+                top_k = max(top_k, 24)
+        except Exception:
+            weights = {c: (0.8 if c == EU_LAW_COLLECTION else 0.2) for c in collections}
+            top_k = max(top_k, 24)
 
     # Respect global EU disable
     try:
@@ -1897,8 +2060,8 @@ def robust_smart_collection_search(
     # Load profile defaults
     try:
         prof = get_retrieval_profile()
-        if not top_k:
-            top_k = int(prof.get("top_k_per_collection", TOP_K))
+        # Always align with profile to ensure mode-specific top_k applies
+        top_k = int(prof.get("top_k_per_collection", top_k))
         max_retries = int(prof.get("max_retries", max_retries))
         enable_deep_web = bool(prof.get("enable_deep_web", enable_deep_web))
     except Exception:

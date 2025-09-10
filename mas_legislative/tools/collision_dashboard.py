@@ -495,7 +495,11 @@ Erstelle eine präzise Executive Summary basierend auf den Kollisionsbefunden:
                     matrix_lines.append(f"- ... und {len(collision.affected_norms) - 3} weitere")
                 
                 matrix_lines.append(f"**Lösungsprinzipien:** {', '.join(collision.applicable_principles)}")
-                matrix_lines.append(f"**Confidence:** {collision.confidence:.2f}")
+                try:
+                    conf_val = float(getattr(collision, "confidence", 0.0) or 0.0)
+                except Exception:
+                    conf_val = 0.0
+                matrix_lines.append(f"**Confidence:** {conf_val:.2f}")
                 matrix_lines.append("")
         
         return "\n".join(matrix_lines)
@@ -596,7 +600,11 @@ Erstelle eine kurze, verständliche Übersicht (ohne Handlungsempfehlungen):
             findings_lines.append(f"## 📄 **Kollisionsbefund #{i}**")
             findings_lines.append(f"**Typ:** {collision.collision_type}")
             findings_lines.append(f"**Schweregrad:** {collision.collision_severity}")
-            findings_lines.append(f"**Confidence:** {collision.confidence:.2f}")
+            try:
+                conf_val2 = float(getattr(collision, "confidence", 0.0) or 0.0)
+            except Exception:
+                conf_val2 = 0.0
+            findings_lines.append(f"**Confidence:** {conf_val2:.2f}")
             findings_lines.append("")
             
             # Affected norms with enhanced details

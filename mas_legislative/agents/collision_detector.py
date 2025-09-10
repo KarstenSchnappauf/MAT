@@ -557,6 +557,11 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 # Note: Scratchpad update will be handled by the calling workflow
                 finding.collision_data = collision_data
             
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding = _BA.ensure_explanation(self, finding, chunk, context, min_sentences=3)
+            except Exception:
+                pass
             return finding
         except Exception:
             # Fallback to basic finding
@@ -583,7 +588,7 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
         """
         start_time = time.time()
 
-        logger.log_agent_start("ADVANCED_COLLISION_DETECTOR", "lcel_collision_analysis", {
+        logger.log_agent_start("COLLISION_DETECTOR", "lcel_collision_analysis", {
             "research_mode": scratchpad.research_mode,
             "chunk_preview": chunk[:150],
             "custom_prompt_provided": bool(scratchpad.custom_prompt),
@@ -601,9 +606,9 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 # Provide custom_prompt explicitly for prompt templates
                 "custom_prompt": getattr(scratchpad, "custom_prompt", "")
             })
-            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "LCEL_CHAIN_SUCCESS", "LCEL collision chain completed successfully")
+            logger.log_agent_progress("COLLISION_DETECTOR", "LCEL_CHAIN_SUCCESS", "LCEL collision chain completed successfully")
         except Exception as lcel_err:
-            logger.log_error("ADVANCED_COLLISION_DETECTOR", lcel_err, {"action": "lcel_chain_fallback"})
+            logger.log_error("COLLISION_DETECTOR", lcel_err, {"action": "lcel_chain_fallback"})
             # Fallback to standard mode
             finding = self._run_standard_mode(chunk, context, scratchpad)
 
@@ -612,7 +617,7 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             needs_reflection = (float(getattr(finding, "confidence", 0.0) or 0.0) < 0.65) or not (getattr(finding, "citations", None) or [])
             from mas_legislative.config import ENABLE_REFLECTION, ENHANCED_REFLECTION
             if needs_reflection and int(ENHANCED_REFLECTION) == 1:
-                logger.log_agent_start("ADVANCED_COLLISION_DETECTOR", "enhanced_reflection_start", {
+                logger.log_agent_start("COLLISION_DETECTOR", "enhanced_reflection_start", {
                     "reason": "weak_evidence",
                     "confidence": getattr(finding, "confidence", 0.0),
                     "citations_count": len(getattr(finding, "citations", []) or [])
@@ -627,17 +632,17 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 )
                 
                 if improved_finding.confidence > finding.confidence or len(improved_finding.citations or []) > len(finding.citations or []):
-                    logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "enhanced_reflection_improved", {
+                    logger.log_agent_progress("COLLISION_DETECTOR", "enhanced_reflection_improved", {
                         "confidence_improvement": improved_finding.confidence - finding.confidence,
                         "citations_improvement": len(improved_finding.citations or []) - len(finding.citations or [])
                     })
                     finding = improved_finding
                 else:
-                    logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "enhanced_reflection_no_improvement")
+                    logger.log_agent_progress("COLLISION_DETECTOR", "enhanced_reflection_no_improvement")
                     
             elif needs_reflection and int(ENABLE_REFLECTION) == 1:
                 # Fallback to old single-iteration reflection
-                logger.log_agent_start("ADVANCED_COLLISION_DETECTOR", "legacy_reflection_start", {
+                logger.log_agent_start("COLLISION_DETECTOR", "legacy_reflection_start", {
                     "reason": "weak_evidence",
                     "confidence": getattr(finding, "confidence", 0.0),
                     "citations_count": len(getattr(finding, "citations", []) or [])
@@ -657,10 +662,10 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                             except Exception:
                                 return float(getattr(f, "confidence", 0.0) or 0.0)
                         if _score(revised) > _score(finding):
-                            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "legacy_reflection_improved")
+                            logger.log_agent_progress("COLLISION_DETECTOR", "legacy_reflection_improved")
                             finding = revised
                         else:
-                            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "legacy_reflection_no_improvement")
+                            logger.log_agent_progress("COLLISION_DETECTOR", "legacy_reflection_no_improvement")
         except Exception:
             pass
 
@@ -689,7 +694,7 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
         except Exception:
             pass
 
-        logger.log_agent_output("ADVANCED_COLLISION_DETECTOR", "collision_analysis", {
+        logger.log_agent_output("COLLISION_DETECTOR", "collision_analysis", {
             "collision_detected": bool(finding.collision_data),
             "confidence": finding.confidence,
             "analysis_duration": duration
@@ -716,6 +721,11 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                         finding.details = det
                     except Exception:
                         pass
+        except Exception:
+            pass
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA
+            finding = _BA.ensure_explanation(self, finding, chunk, context, min_sentences=3)
         except Exception:
             pass
         return finding
@@ -755,10 +765,12 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             if not clean_query:
                 clean_query = (_sft(chunk) or "")[:300]
                 clean_query = clean_query.strip()
+            from mas_legislative.config import get_retrieval_profile
+            _k = int(get_retrieval_profile().get("top_k_per_collection", TOP_K))
             rs = robust_smart_collection_search(
                 query=clean_query,
                 collections=cols,
-                top_k=TOP_K,
+                top_k=_k,
                 confidence_threshold=self.confidence_threshold,
                 max_retries=1,
                 enable_deep_web=False,
@@ -769,7 +781,7 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 retrieved = dual_collection_search(
                     query=clean_query,
                     collections=cols,
-                    top_k=TOP_K,
+                    top_k=_k,
                     collection_weights=planned_wts if isinstance(planned_wts, dict) else None,
                 ) or []
                 retrieval_diag["fallback"] = "dual_collection_search"
@@ -827,7 +839,7 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             })
         except Exception as e:
             # Retrieval is best-effort; do not fail the agent
-            logger.log_error("ADVANCED_COLLISION_DETECTOR", e, {
+            logger.log_error("COLLISION_DETECTOR", e, {
                 "action": "retrieval_failed",
                 "error_type": type(e).__name__,
                 "error_details": str(e),
@@ -858,7 +870,7 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             "custom_prompt": scratchpad.custom_prompt
         })
         try:
-            logger.log_agent_ai_message("ADVANCED_COLLISION_DETECTOR", raw, kind="assistant", meta={"stage": "initial_analysis"})
+            logger.log_agent_ai_message("COLLISION_DETECTOR", raw, kind="assistant", meta={"stage": "initial_analysis"})
         except Exception:
             pass
 
@@ -867,7 +879,7 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
 
         # 3. Enhanced processing if collision detected
         if parsed_data.get("collision_detected", False):
-            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "collision_detected", 
+            logger.log_agent_progress("COLLISION_DETECTOR", "collision_detected", 
                                     f"Type: {parsed_data.get('collision_type')}, Severity: {parsed_data.get('collision_severity')}")
 
             # 4. EuGH/BGH Web Research if required
@@ -987,14 +999,15 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                                     "token": cit,
                                     "canonical_uri": "https://www.gesetze-im-internet.de/",
                                     "publisher": "Gesetze-im-Internet",
-                                    "verified": "forced"
+                                    # Defer verification flag; verification pass will check accessibility
+                                    "verified": "approx"
                                 })
                             elif "Art." in cit:
                                 canon.append({
                                     "token": cit,
                                     "canonical_uri": "https://eur-lex.europa.eu/",
                                     "publisher": "EUR-Lex",
-                                    "verified": "forced"
+                                    "verified": "approx"
                                 })
                     finding.canonical_sources = canon
                 
@@ -1035,7 +1048,8 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                             "before": None,
                             "after": None,
                             "anchor": cit,
-                            "doc_id": "forced",
+                            # Avoid 'forced' doc_id; verification pass will repair
+                            "doc_id": "",
                             "paragraph_used": True
                         }
                     det["norm_evidence"] = norm_evidence
@@ -1059,7 +1073,7 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             cleaned_response = self._clean_json_response(raw_response)
             return json.loads(cleaned_response)
         except json.JSONDecodeError as e:
-            logger.log_error("ADVANCED_COLLISION_DETECTOR", e, {
+            logger.log_error("COLLISION_DETECTOR", e, {
                 "action": "json_parsing",
                 "raw_response_preview": raw_response[:200],
                 "cleaned_preview": self._clean_json_response(raw_response)[:200]
@@ -1160,7 +1174,7 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             else:
                 search_query = f"BGH Rechtskollision {collision_data.get('collision_type')} {' '.join(collision_data.get('affected_norms', []))}"
 
-            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "web_research", f"Searching: {search_query}")
+            logger.log_agent_progress("COLLISION_DETECTOR", "web_research", f"Searching: {search_query}")
 
             # Search for relevant court decisions (avoid bare-anchor queries)
             q = search_query
@@ -1200,14 +1214,14 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 })
 
         except Exception as e:
-            logger.log_error("ADVANCED_COLLISION_DETECTOR", e, {"action": "web_research"})
+            logger.log_error("COLLISION_DETECTOR", e, {"action": "web_research"})
 
         return research_results
 
     def _generate_o3_reasoning(self, collision_data: Dict[str, Any], web_research: List[Dict[str, Any]], context: str) -> str:
         """🆕 Generate detailed reasoning using O3 model"""
         try:
-            logger.log_agent_progress("ADVANCED_COLLISION_DETECTOR", "o3_reasoning", "Generating detailed logical reasoning")
+            logger.log_agent_progress("COLLISION_DETECTOR", "o3_reasoning", "Generating detailed logical reasoning")
 
             reasoning_chain = self.o3_reasoning_prompt | self.o3_model | (lambda x: x.content)
 
@@ -1217,7 +1231,7 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 "qdrant_context": context[:1000]  # Limit context
             })
             try:
-                logger.log_agent_ai_message("ADVANCED_COLLISION_DETECTOR", reasoning, kind="o3_reasoning", meta={"stage": "collision_reasoning"})
+                logger.log_agent_ai_message("COLLISION_DETECTOR", reasoning, kind="o3_reasoning", meta={"stage": "collision_reasoning"})
             except Exception:
                 pass
 
@@ -1231,7 +1245,7 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             return reasoning
 
         except Exception as e:
-            logger.log_error("ADVANCED_COLLISION_DETECTOR", e, {"action": "o3_reasoning"})
+            logger.log_error("COLLISION_DETECTOR", e, {"action": "o3_reasoning"})
             return "O3-Reasoning nicht verfügbar - Fallback auf Standard-Analyse"
 
     def _format_enhanced_citations(self, collision_data: Dict[str, Any], web_research: List[Dict[str, Any]]) -> List[str]:

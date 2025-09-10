@@ -148,10 +148,12 @@ class FundamentalRightsAgent(BaseAgent):
             cols = _get_cols("FUNDAMENTAL_RIGHTS_AGENT")
         except Exception:
             cols = [QDRANT_COLLECTION]
+        from mas_legislative.config import get_retrieval_profile
+        _k = int(get_retrieval_profile().get("top_k_per_collection", TOP_K))
         rs = robust_smart_collection_search(
             query=chunk,
             collections=cols,
-            top_k=max(12, TOP_K),
+            top_k=_k,
             confidence_threshold=self.confidence_threshold,
             max_retries=1,
             enable_deep_web=False,
@@ -316,6 +318,11 @@ class FundamentalRightsAgent(BaseAgent):
                     canon0 = to_canonical_sources(resolve_links_for_citations(cits0))
                     if canon0:
                         finding.canonical_sources = canon0
+            except Exception:
+                pass
+            try:
+                from mas_legislative.agents.base import BaseAgent as _BA
+                finding = _BA.ensure_explanation(self, finding, chunk, (ctx or context or ""), min_sentences=3)
             except Exception:
                 pass
             return finding

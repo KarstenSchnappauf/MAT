@@ -1,8 +1,15 @@
 import argparse, os, sys
+import json
 from dotenv import load_dotenv
 
 # Ensure environment variables (including LangSmith tracing) are loaded before any other imports
 load_dotenv(os.getenv("ENV_FILE", ".env"))
+
+# macOS OpenMP duplicate runtime mitigation (OMP Error #15)
+# Ensure this is set before importing any libraries that may load libomp
+if sys.platform == "darwin":
+    os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+    os.environ.setdefault("OMP_NUM_THREADS", os.getenv("OMP_NUM_THREADS", "1"))
 
 # Proactively disable LangSmith tracing if endpoint is unreachable to avoid noisy multipart errors
 def _maybe_disable_langsmith_tracing():
@@ -36,11 +43,14 @@ sys.path = [p for p in sys.path if 'deer-flow' not in p]
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from graph.mas_graph_faiss import build_faiss_graph
+from graph.mas_graph_faiss import build_minimal_graph
 from config import OUTPUT_REPORT, OUTPUT_DIR
 from utils.logger import logger
 from mas_legislative.utils.audit import LangChainAuditCallbackHandler, AuditManager
 from mas_legislative.tools import md_to_pdf as mdpdf
 from datetime import datetime
+from langgraph.errors import GraphRecursionError
+from mas_legislative.agents.explainer import ExplainerAgent
 
 def main():
     parser = argparse.ArgumentParser(description="Run Legislative MAS (PDF or prompt-only)")
@@ -49,7 +59,7 @@ def main():
     parser.add_argument("--prompt", type=str, default="", help="Custom analysis instructions for the AI system")
     parser.add_argument("--pdf", action="store_true", help="Also export a nicely formatted PDF next to the Markdown report")
     parser.add_argument("--audit", choices=["none", "light", "full"], default=os.getenv("MAS_AUDIT_LOG_LEVEL", "light"), help="Audit log level for JSONL run logs (overrides MAS_AUDIT_LOG_LEVEL)")
-    parser.add_argument("--mode", choices=["standard", "detailed"], default=os.getenv("MAS_RETRIEVAL_MODE", "standard"), help="Retrieval/Research mode: standard (faster) or detailed (max quality)")
+    parser.add_argument("--mode", choices=["standard", "detailed", "intelligent"], default=os.getenv("MAS_RETRIEVAL_MODE", "standard"), help="Retrieval/Research mode: standard (faster), detailed (max quality), intelligent (judge-driven micro-loops)")
     parser.add_argument("--agents", choices=["auto", "all"], default=os.getenv("MAS_AGENTS", "auto"), help="Agent scheduling: auto (planner decides) or all (force full sequence)")
     # Evaluation flags
     parser.add_argument("--eval", action="store_true", help="Run evaluation after analysis (RAGAS by default; LCGS if RAGAS=0)")
@@ -94,13 +104,18 @@ def main():
         # Expose agent scheduling mode for graph
         if args.agents:
             os.environ["MAS_AGENTS"] = args.agents
-        # RFI-max defaults
-        # Default to detailed retrieval profile for stronger FAISS/hybrid coverage and reranking
+        # RFI-max defaults (mode-agnostic where requested)
+        # Default to detailed if not explicitly set via CLI/env
         os.environ.setdefault("MAS_RETRIEVAL_MODE", "detailed")
         os.environ.setdefault("ENABLE_RERANKER", "1")
         os.environ.setdefault("ENABLE_HYDE", "1")
         os.environ.setdefault("HYDE_TRIGGER_BARE_ANCHOR_ONLY", "0")
-        os.environ.setdefault("HYDE_FORCE", "1")
+        # Mode-sensitive HyDE defaults: in intelligent mode, avoid global forcing for micro-loops
+        if str(os.getenv("MAS_RETRIEVAL_MODE", "")).lower() == "intelligent":
+            os.environ.setdefault("HYDE_FORCE", "0")
+        else:
+            os.environ.setdefault("HYDE_FORCE", "1")
+        os.environ.setdefault("ENABLE_REFERENCE_EXPANSION", "1")
         os.environ.setdefault("EVAL_STRICT", "0")
         os.environ.setdefault("REQUIRE_CANONICAL", "1")
         # Enforce strict dual-evidence by default to avoid low-substance reports
@@ -109,7 +124,6 @@ def main():
         os.environ.setdefault("MAS_AGENTS", "auto")
         os.environ.setdefault("INTENT_REFORMULATION_MAX", "1")
         os.environ.setdefault("COV_MAX_RETRIES", "1")
-        os.environ.setdefault("ENABLE_REFERENCE_EXPANSION", "1")
         os.environ.setdefault("RERANKER_TOPN", "20")
         os.environ.setdefault("PDF_MIN_NORM_SCORE", "0.35")
         os.environ.setdefault("MAX_CONTEXT_CHUNKS", "4")
@@ -168,11 +182,71 @@ def main():
         # Normal graph execution
         # Pass callback handler to LangChain runtime if supported by the compiled graph
         # Many LangGraph executors forward callbacks through LCEL runnables.
+        # Robust execution with partial-state streaming and graceful fallback on recursion
+        latest_state: dict = {}
         try:
-            final_state = workflow.invoke(initial_state, config={"recursion_limit": 35, "callbacks": [callback_handler]})
-        except TypeError:
-            # Fallback if 'callbacks' not supported in this build
-            final_state = workflow.invoke(initial_state, config={"recursion_limit": 35})
+            # Prefer streaming to capture partial progress for fallback reporting
+            try:
+                for update in workflow.stream(initial_state, config={"recursion_limit": 35, "callbacks": [callback_handler]}):  # type: ignore[attr-defined]
+                    if isinstance(update, dict):
+                        # Merge partial diffs into latest_state
+                        for _node, diff in update.items():
+                            if isinstance(diff, dict):
+                                latest_state.update(diff)
+            except TypeError:
+                # If callbacks not supported in this build
+                for update in workflow.stream(initial_state, config={"recursion_limit": 35}):  # type: ignore[attr-defined]
+                    if isinstance(update, dict):
+                        for _node, diff in update.items():
+                            if isinstance(diff, dict):
+                                latest_state.update(diff)
+            # After successful stream, treat the accumulated state as final
+            final_state = latest_state
+        except GraphRecursionError as gre:
+            # Graceful degradation: synthesize a report from whatever we have
+            logger.log_error("SYSTEM", gre, {"action": "graph_recursion_limit", "note": "Graceful fallback to best-effort report"})
+            # Try to build a best-effort report from validated findings or findings
+            findings = []
+            try:
+                findings = latest_state.get("validated_findings") or latest_state.get("findings") or []
+            except Exception:
+                findings = []
+
+            report_md = ""
+            if findings:
+                try:
+                    payload = json.dumps([
+                        f if isinstance(f, dict) else (f.dict() if hasattr(f, "dict") else {}) for f in findings
+                    ], ensure_ascii=False)
+                    explainer = ExplainerAgent()
+                    # Prefer deterministic structured renderer
+                    try:
+                        report_md = explainer.render_structured_report(payload)
+                    except Exception:
+                        report_md = explainer.run(payload, custom_prompt=latest_state.get("custom_prompt", ""))
+                except Exception as ex:
+                    logger.log_error("EXPLAINER", ex, {"action": "fallback_render"})
+                    report_md = "# Bericht (Fallback)\n\nEin Fehler trat während der Analyse auf (Recursion Limit). Ein vollständiger Bericht konnte nicht generiert werden."
+            else:
+                # No findings captured → minimal graph fallback to ensure some output
+                try:
+                    mg = build_minimal_graph()
+                    try:
+                        fallback_state = mg.invoke({k: v for k, v in initial_state.items() if k in ("pdf_path", "custom_prompt")})  # type: ignore[attr-defined]
+                    except TypeError:
+                        # Older builds may not support invoke(); try stream once
+                        fallback_state = {}
+                        for upd in mg.stream({k: v for k, v in initial_state.items() if k in ("pdf_path", "custom_prompt")}):  # type: ignore[attr-defined]
+                            if isinstance(upd, dict):
+                                for _n, d in upd.items():
+                                    if isinstance(d, dict):
+                                        fallback_state.update(d)
+                    report_md = fallback_state.get("report_md", "# Bericht (Fallback)\n\nKeine Inhalte verfügbar.")
+                except Exception as ex:
+                    logger.log_error("SYSTEM", ex, {"action": "minimal_graph_fallback"})
+                    report_md = "# Bericht (Fallback)\n\nEin Fehler trat während der Analyse auf (Recursion Limit)."
+
+            final_state = {**latest_state, "report_md": report_md}
 
         # Ensure output directory exists
         out_dir = os.path.dirname(args.output) or OUTPUT_DIR

@@ -71,19 +71,25 @@ BEISPIEL (VIEWSHOT – nur Orientierung, nicht wiederholen):
 
 // Erwartete Antwort (nur JSON)
 {
-  "issue": "Mögliche Normenkollision: § 4 KSG (Jahresemissionsgesamtmengen) vs. ETS-Pflichten (TEHG)",
+  "issue": "Mögliche Normenkollision: § 4 [DE-Gesetz] (Jahresemissionsgesamtmengen) vs. ETS‑Pflichten (TEHG)",
   "confidence": 0.68,
-  "norm_refs": ["§ 4 KSG", "§ 5 KSG", "TEHG § 7"],
+  "norm_refs": ["§ 4 [DE-Gesetz]", "§ 5 [DE-Gesetz]", "TEHG § 7"],
   "severity": "medium",
   "constitutional_analysis": "Kein offenkundiger GG‑Verstoß; Art. 20a GG als Zielnorm.",
-  "eu_law_analysis": "ETS‑Pflichten sind unionsrechtlich determiniert; KSG wirkt planerisch. Lex specialis: TEHG/ETS vor.",
+  "eu_law_analysis": "ETS‑Pflichten sind unionsrechtlich determiniert; nationale Pfade wirken planerisch. Lex specialis: TEHG/ETS vor.",
   "final_assessment": "Kompatibel bei klarstellender Auslegung (planerische Steuerung).",
   "remedy": "amend",
   "hierarchy": "lex_specialis",
-  "citations": ["§ 4 Abs. 1 KSG", "§ 5 Abs. 1 KSG"],
+  "citations": ["§ 4 Abs. 1 [DE-Gesetz]", "TEHG § 7 Abs. 1"],
   "details": {
-    "anchors": ["§4(1)", "§5(1)"],
-    "policy_note": false
+    "anchors": ["§4(1)", "§7(1) TEHG"],
+    "norm_evidence": {
+      "§4(1)": {"target": "… Jahresemissionsgesamtmengen …", "url": "https://www.gesetze-im-internet.de/"},
+      "§7(1) TEHG": {"target": "… Zuteilung von Berechtigungen …", "url": "https://www.gesetze-im-internet.de/"}
+    },
+    "canonical_sources": [
+      {"token": "TEHG §7", "canonical_uri": "https://www.gesetze-im-internet.de/tehg/__7.html"}
+    ]
   }
 }
 
