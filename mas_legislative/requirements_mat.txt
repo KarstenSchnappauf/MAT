@@ -28,3 +28,9 @@ bert-score>=0.3.13
 sentence-transformers>=2.6.0
 transformers>=4.41.0
 sacrebleu>=2.4.0
+torch>=2.2.0
+scipy>=1.11.0
+# Optional: ColBERT sidecar for late interaction reranking (inference without index)
+colbert-ai>=0.2.19
+# Optional: rank-bm25 for lightweight BM25 scoring over Top-N (no Lucene index)
+rank-bm25>=0.2.2

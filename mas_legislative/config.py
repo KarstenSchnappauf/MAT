@@ -48,8 +48,8 @@ AGENT_MODEL = os.getenv("AGENT_MODEL", "gpt-5")  # unified default per-agent mod
 # Reasoning/generation controls
 AGENT_TEMPERATURE = float(os.getenv("AGENT_TEMPERATURE", "0.0"))
 O3_REASONING_TEMPERATURE = float(os.getenv("O3_REASONING_TEMPERATURE", "1.0"))
-REASONING_EFFORT = os.getenv("REASONING_EFFORT", "low")  # global fallback; per-agent overrides below
-REASONING_FORCE = int(os.getenv("REASONING_FORCE", "0"))  # 1 = always run O3 reasoning passes
+REASONING_EFFORT = os.getenv("REASONING_EFFORT", "high")  # global fallback; per-agent overrides below
+REASONING_FORCE = int(os.getenv("REASONING_FORCE", "1"))  # 1 = always run O3 reasoning passes
 # Central reflection toggle (agents will use this instead of reading env directly)
 ENABLE_REFLECTION = int(os.getenv("ENABLE_REFLECTION", "1"))
 
@@ -79,6 +79,20 @@ CANONICAL_STRICT = int(os.getenv("CANONICAL_STRICT", "1"))
 # Require ECLI/Randnummer for case-law by default
 REQUIRE_ECLI_RN = int(os.getenv("REQUIRE_ECLI_RN", "1"))
 
+# Intelligent enforcement toggles (soft by default; pre-report gating can be hard)
+INTELLIGENT_ENFORCEMENT = int(os.getenv("INTELLIGENT_ENFORCEMENT", "1"))
+INTELLIGENT_CANONICALS = int(os.getenv("INTELLIGENT_CANONICALS", "1"))
+INTELLIGENT_PINPOINTS = int(os.getenv("INTELLIGENT_PINPOINTS", "1"))
+INTELLIGENT_DUAL_EVIDENCE = int(os.getenv("INTELLIGENT_DUAL_EVIDENCE", "1"))
+
+# Report pre-gating thresholds (intelligent hard gating before rendering)
+REPORT_MIN_CRR = float(os.getenv("REPORT_MIN_CRR", "0.55"))
+REPORT_MIN_DEA = float(os.getenv("REPORT_MIN_DEA", "0.50"))
+REPORT_GATING_ENABLED = int(os.getenv("REPORT_GATING_ENABLED", "1"))
+REPORT_DOWNGRADE_ON_FAIL = int(os.getenv("REPORT_DOWNGRADE_ON_FAIL", "1"))
+LOW_TAS_TAU = float(os.getenv("LOW_TAS_TAU", "0.30"))
+TAVILY_WHITELIST_ONLY_ON_LOW_TAS = int(os.getenv("TAVILY_WHITELIST_ONLY_ON_LOW_TAS", "1"))
+
 # Retrieval
 TOP_K = int(os.getenv("TOP_K", "16"))
 CONFIDENCE_LOW = 0.6
@@ -92,7 +106,7 @@ ENABLE_RERANKER = int(os.getenv("ENABLE_RERANKER", "1"))
 # multiple OpenMP runtimes within the main analysis process (macOS/libomp safety)
 RERANKER_IN_SUBPROCESS = int(os.getenv("RERANKER_IN_SUBPROCESS", "1"))
 RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-large")
-RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "50"))
+RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "40"))
 
 # PDF-specific reranker pool (falls back to global TopN)
 PDF_RERANKER_TOPN = int(os.getenv("PDF_RERANKER_TOPN", str(RERANKER_TOPN)))
@@ -146,7 +160,7 @@ ENABLE_HYDE = int(os.getenv("ENABLE_HYDE", "1"))
 # Defaulting to gpt-5 avoids nonexistent/minimal variants that can return empty content
 HYDE_MODEL = os.getenv("HYDE_MODEL", "gpt-5")
 HYDE_MAX_TOKENS = int(os.getenv("HYDE_MAX_TOKENS", "120"))
-HYDE_TRIGGER_BARE_ANCHOR_ONLY = int(os.getenv("HYDE_TRIGGER_BARE_ANCHOR_ONLY", "0"))  # Changed from 1 to 0
+HYDE_TRIGGER_BARE_ANCHOR_ONLY = int(os.getenv("HYDE_TRIGGER_BARE_ANCHOR_ONLY", "1"))  # Changed from 1 to 0
 HYDE_BLEND_ALPHA = float(os.getenv("HYDE_BLEND_ALPHA", "0.7"))
 HYDE_ALLOW_GENERAL = int(os.getenv("HYDE_ALLOW_GENERAL", "1"))  # Changed from 0 to 1
 
@@ -187,7 +201,7 @@ RETRIEVAL_PROFILES = {
         "reranker_topn": 16,
         "enable_dense_cosine_rescore": True,
         "rerank_passes": 1,
-        "max_retries": 1,
+        "max_retries": 2,
         "enable_deep_web": False,
         "pdf_top_k": 8,
     },
@@ -218,6 +232,26 @@ AS_OF_DATE = os.getenv("AS_OF_DATE", "")
 # - TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION: Add negative filters (-GG -Grundgesetz) when context is not constitutional
 ENFORCE_LAW_QUALIFIED_QUERIES = int(os.getenv("ENFORCE_LAW_QUALIFIED_QUERIES", "1"))
 TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION = int(os.getenv("TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION", "1"))
+
+# Verification-first (CoVe) gating and early-stop configuration
+# These thresholds govern early acceptance and escalation behavior across agents
+COVE_ENABLED = int(os.getenv("COVE_ENABLED", "1"))
+COVE_CONF_TAU = float(os.getenv("COVE_CONF_TAU", "0.75"))
+COVE_PINPOINT_MIN = int(os.getenv("COVE_PINPOINT_MIN", "1"))
+COVE_CANONICAL_REQ = int(os.getenv("COVE_CANONICAL_REQ", "1"))
+
+# Agent-level retry budgeting (per agent within a run)
+# For intelligent mode the default is 2 as requested
+MAX_AGENT_RETRIES = int(os.getenv("MAX_AGENT_RETRIES", "2"))
+
+# Diminishing-returns threshold: stop when confidence improvement falls below this delta
+IMPROVEMENT_TAU = float(os.getenv("IMPROVEMENT_TAU", "0.07"))
+
+# Consensus early-stop threshold (share of produced agent findings that agree)
+CONSENSUS_STOP_TAU = float(os.getenv("CONSENSUS_STOP_TAU", "0.66"))
+
+# Web fallback confidence minimum (used by retrieval fallback policy)
+WEB_FALLBACK_MIN_CONF = float(os.getenv("WEB_FALLBACK_MIN_CONF", "0.50"))
 
 # Reference expansion (optional cascade over inter-law references)
 # When enabled, the retrieval layer will inspect top results for referenced norms/laws and
@@ -252,7 +286,7 @@ HDR_ART19_REQUIRED = int(os.getenv("HDR_ART19_REQUIRED", "1"))
 
 # Chunking
 MAX_CHUNK_TOKENS = 800
-CHUNK_OVERLAP = 50
+CHUNK_OVERLAP = 80
 
 # ContextGate (intra-PDF context filtering) and consensus controls
 # - PDF_MIN_NORM_SCORE: minimal normalized score (0..1) a PDF chunk must have to be included in agent context
@@ -301,7 +335,7 @@ EARLY_EXIT_UNSUPPORTED_MAX = float(os.getenv("EARLY_EXIT_UNSUPPORTED_MAX", "0.10
 ESCALATION_MAX_LEVEL = int(os.getenv("ESCALATION_MAX_LEVEL", "3"))
 
 # 3) Bayesian Optimization per Agent (Hyperparameter Tuner)
-BAYESIAN_TUNER_ENABLED = int(os.getenv("BAYESIAN_TUNER_ENABLED", "0"))
+BAYESIAN_TUNER_ENABLED = int(os.getenv("BAYESIAN_TUNER_ENABLED", "1"))
 BO_MAX_TRIALS = int(os.getenv("BO_MAX_TRIALS", "60"))
 BO_OBJECTIVE = os.getenv("BO_OBJECTIVE", "RFI_minus_cost_time")  # internal selector
 BO_LAMBDA_TIME = float(os.getenv("BO_LAMBDA_TIME", "0.10"))  # penalty weight for runtime
@@ -340,8 +374,8 @@ WEB_SEARCH_EU_DOMAIN_WHITELIST: list[str] = _parse_domain_list(
 
 # Cross-Agent Learning Configuration (Phase 3)
 CROSS_AGENT_LEARNING_ENABLED = os.getenv("MAS_CROSS_AGENT_LEARNING_ENABLED", "1")
-LEARNING_MEMORY_SIZE = os.getenv("MAS_LEARNING_MEMORY_SIZE", "100")
-PATTERN_DETECTION_THRESHOLD = os.getenv("MAS_PATTERN_DETECTION_THRESHOLD", "3")
+LEARNING_MEMORY_SIZE = os.getenv("MAS_LEARNING_MEMORY_SIZE", "1000")
+PATTERN_DETECTION_THRESHOLD = os.getenv("MAS_PATTERN_DETECTION_THRESHOLD", "1")
 STRATEGY_SHARING_ENABLED = os.getenv("MAS_STRATEGY_SHARING_ENABLED", "1")
 COLLECTIVE_IMPROVEMENT_TRACKING = os.getenv("MAS_COLLECTIVE_IMPROVEMENT_TRACKING", "1")
 

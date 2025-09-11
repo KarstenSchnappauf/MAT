@@ -18,6 +18,11 @@ from mas_legislative.config import (
     HDR_CLARITY_TAU,
     HDR_SCOPE_REQUIRED,
     HDR_ART19_REQUIRED,
+    # intelligent soft enforcement toggles
+    INTELLIGENT_ENFORCEMENT,
+    INTELLIGENT_CANONICALS,
+    INTELLIGENT_PINPOINTS,
+    INTELLIGENT_DUAL_EVIDENCE,
 )
 import math
 
@@ -482,7 +487,7 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
                 if isinstance(f.details, dict):
                     f.details.setdefault("evidence_validation", ev)
                 # Enforce in strict dual-evidence mode
-                if STRICT_DUAL_EVIDENCE and not passed:
+                if STRICT_DUAL_EVIDENCE and not passed and not bool(INTELLIGENT_DUAL_EVIDENCE):
                     if strict_eval:
                         blocked.append({
                             "issue": f.issue,
@@ -527,7 +532,8 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
                     return ""
             has_official = any(_domain(x.get("canonical_uri", "")) in official_domains for x in canon)
             only_mirrors = canon and not has_official
-            if REQUIRE_CANONICAL and only_mirrors and CANONICAL_STRICT:
+            # Intelligent soft enforcement: prefer downgrades/annotations over blocking to avoid data loss
+            if REQUIRE_CANONICAL and only_mirrors and CANONICAL_STRICT and not bool(int(os.getenv("INTELLIGENT_ENFORCEMENT", "1"))):
                 if strict_eval:
                     blocked.append({
                         "issue": f.issue,
@@ -542,7 +548,7 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
                     f.details = dict(f.details or {})
                     f.details.setdefault("policy_note", True)
                     f.details.setdefault("validation_warning", "missing_canonical_source")
-            if REQUIRE_CANONICAL and only_mirrors and not CANONICAL_STRICT:
+            if REQUIRE_CANONICAL and only_mirrors and (not CANONICAL_STRICT or bool(INTELLIGENT_CANONICALS)):
                 f.confidence = max(0.0, float(getattr(f, "confidence", 0.5)) - 0.15)
                 if isinstance(f.details, dict):
                     f.details.setdefault("source_policy", {"official_available": False, "mirrors_blocked": False})
@@ -613,6 +619,26 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
             pass
 
         if not disable_hierarchy:
+            # Intelligent rule-based collision_type/hierarchy assignment
+            try:
+                # Derive collision_type when missing using tokens from citations/issue/details
+                hay = " ".join([
+                    getattr(f, "issue", "") or "",
+                    " ".join([str(x) for x in (getattr(f, "citations", []) or [])]),
+                    json.dumps(getattr(f, "details", {}) or {}, ensure_ascii=False) if isinstance(getattr(f, "details", {}), dict) else "",
+                ]).lower()
+                is_eu = any(x in hay for x in ["celex:", "eur-lex", "richtlinie (eu)", "verordnung (eu)"])
+                has_para = ("§" in hay)
+                if not getattr(f, "collision_type", None):
+                    if is_eu and has_para:
+                        f.collision_type = "vertical"
+                    elif is_eu and not has_para:
+                        f.collision_type = "cross_system"
+                    elif ("lex specialis" in hay) or any(k in hay for k in ["spezialnorm", "lex_specialis"]):
+                        f.collision_type = "horizontal"
+                # Then tag hierarchy via existing heuristic
+            except Exception:
+                pass
             f = hierarchy_tagger(f)
         # Mapping/EU competence guards after citations are present
         f = _norm_article_mapping_guard(f)

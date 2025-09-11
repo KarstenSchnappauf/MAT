@@ -320,12 +320,28 @@ class BaseAgent(ABC):
         
         # Initialize O3 model for self-critique if enabled
         self.o3_model = None
+        # Resolve default model/effort for this concrete agent (fallback-safe)
+        try:
+            from mas_legislative.config import get_agent_model, get_agent_effort
+            key = self._agent_config_key()
+            self.model_name = getattr(self, 'model_name', get_agent_model(key))
+            self.reasoning_effort = getattr(self, 'reasoning_effort', get_agent_effort(key))
+        except Exception:
+            # Fallbacks when config helpers unavailable
+            self.model_name = getattr(self, 'model_name', AGENT_MODEL)
+            self.reasoning_effort = getattr(self, 'reasoning_effort', 'low')
+        # Ensure an llm handle exists for LCEL chains; subclasses may override
+        try:
+            if not hasattr(self, 'llm') or self.llm is None:
+                self.llm = self._make_llm(effort_override=self.reasoning_effort)
+        except Exception:
+            pass
         if int(O3_SELF_CRITIQUE) == 1:
             try:
                 from langchain_openai import ChatOpenAI
                 from mas_legislative.config import OPENAI_API_KEY
                 self.o3_model = ChatOpenAI(
-                    model=AGENT_MODEL,
+                    model=self.model_name or AGENT_MODEL,
                     temperature=O3_REASONING_TEMPERATURE,
                     openai_api_key=OPENAI_API_KEY
                 )
@@ -336,6 +352,38 @@ class BaseAgent(ABC):
         self.scratchpad_lock = threading.Lock()
         self.agent_name = self.__class__.__name__
         self.performance_tracker = {}
+
+    # ---- Agent configuration helpers ----
+    def _agent_config_key(self) -> str:
+        """Map class name to CONFIG KEY (CamelCase -> UPPER_SNAKE)."""
+        name = self.__class__.__name__
+        s = re.sub(r'(?<!^)(?=[A-Z])', '_', name).upper()
+        return s
+
+    def _make_llm(self, effort_override: Optional[str] = None):
+        """Create an LLM handle (kept modular for future backends).
+
+        Notes:
+        - For GPT‑5/O-family, prefer temperature=1 for richer reasoning
+        - Effort value is stored on the instance for prompt routing (no API arg dependency)
+        """
+        try:
+            from langchain_openai import ChatOpenAI
+            from mas_legislative.config import OPENAI_API_KEY, AGENT_TEMPERATURE
+            model = getattr(self, 'model_name', None) or 'gpt-5'
+            eff = (effort_override or getattr(self, 'reasoning_effort', 'low') or 'low').lower()
+            self.reasoning_effort = eff
+            temp = 1 if str(model).lower().startswith(("o", "gpt-5")) else float(AGENT_TEMPERATURE)
+            return ChatOpenAI(model=model, temperature=temp, openai_api_key=OPENAI_API_KEY)
+        except Exception:
+            return None
+
+    def reconfigure_llm(self, effort_override: Optional[str] = None) -> None:
+        """Rebuild internal llm with a new effort for the next call only."""
+        try:
+            self.llm = self._make_llm(effort_override=effort_override)
+        except Exception:
+            pass
 
     def apply_global_prompt_rules(self) -> None:
         """Append the global analysis directive to any known system prompt attributes exactly once."""
@@ -368,7 +416,8 @@ class BaseAgent(ABC):
                 scratchpad_context=lambda x: self._extract_scratchpad_context(x.get("scratchpad")),
                 rfi_metrics=lambda x: self._get_current_rfi_metrics(x.get("scratchpad")),
                 legal_markers=lambda x: self._detect_legal_markers(x.get("chunk", "")),
-                complexity_indicators=lambda x: self._assess_complexity_indicators(x)
+                complexity_indicators=lambda x: self._assess_complexity_indicators(x),
+                pre_reasoning=lambda x: self._generate_pre_reasoning(x)
             )
             # Phase 2: Conditional Prompt Selection and LLM Processing
             | RunnableBranch(
@@ -393,6 +442,35 @@ class BaseAgent(ABC):
             # Phase 7: Final Finding Enhancement
             | RunnableLambda(self._finalize_enhanced_finding)
         )
+
+    def _generate_pre_reasoning(self, x: Dict[str, Any]) -> str:
+        """Optionally generate L2M+SC rationale to prime GPT‑5 based on effort.
+
+        Activated when self.reasoning_effort in {"medium","high"}.
+        """
+        try:
+            eff = (getattr(self, 'reasoning_effort', 'low') or 'low').lower()
+            if eff not in {"medium", "high"}:
+                return ""
+            chunk = str(x.get("chunk", "") or "")
+            context = str(x.get("context", "") or "")
+            issue = (str(x.get("agent_key", "")) + ":" + chunk[:120]) if x.get("agent_key") else chunk[:120]
+            steps = self._l2m_generate_steps(issue, chunk, context) or []
+            l2m = "\n".join(f"- {s}" for s in steps[:6])
+            cands = self._sc_generate_candidates(issue, chunk, context, k=2) or []
+            # Log reasoning for audit
+            try:
+                from mas_legislative.utils.logger import logger as _lg
+                if l2m:
+                    _lg.log_agent_ai_message(self.__class__.__name__.upper(), l2m[:600], kind="reasoning", meta={"phase": "l2m_pre"})
+                if cands:
+                    _lg.log_agent_ai_message(self.__class__.__name__.upper(), " | ".join(cands)[:600], kind="reasoning", meta={"phase": "sc_pre"})
+            except Exception:
+                pass
+            combined = (l2m + ("\n\nCANDIDATES:\n- " + "\n- ".join(cands) if cands else "")).strip()
+            return combined[:1200]
+        except Exception:
+            return ""
     
     def _extract_scratchpad_context(self, scratchpad) -> Dict[str, Any]:
         """Extract relevant context from scratchpad for conditional chains."""
@@ -507,6 +585,73 @@ class BaseAgent(ABC):
     def _create_web_validation_chain(self):
         """Create LCEL chain for web validation."""
         return RunnableLambda(self._validate_web_sources)
+
+    # Verification-first gating (CoVe): early-stop / escalate policy
+    def should_gate_stop(self, finding: "Finding", context_metrics: Dict[str, Any] | None = None) -> str:
+        """Return 'stop'|'continue'|'escalate' based on confidence, pinpoints, and canonicals.
+
+        - stop: accept finding; skip retries/web if confidence and evidence are sufficient
+        - continue: allow one lightweight retry if budget allows
+        - escalate: permit deep retrieval/web-enhanced pass
+        """
+        try:
+            import os
+            from mas_legislative.config import (
+                COVE_ENABLED,
+                COVE_CONF_TAU,
+                COVE_PINPOINT_MIN,
+                COVE_CANONICAL_REQ,
+            )
+        except Exception:
+            # Safe defaults if config import fails
+            COVE_ENABLED = 1  # type: ignore
+            COVE_CONF_TAU = 0.75  # type: ignore
+            COVE_PINPOINT_MIN = 1  # type: ignore
+            COVE_CANONICAL_REQ = 1  # type: ignore
+
+        if int(COVE_ENABLED or 0) == 0:
+            return "continue"
+
+        # Extract metrics
+        try:
+            conf = float(getattr(finding, "confidence", 0.0) or 0.0)
+        except Exception:
+            conf = 0.0
+        try:
+            citations = getattr(finding, "citations", []) if hasattr(finding, "citations") else []
+            if not isinstance(citations, list):
+                citations = []
+            pinpoints = len([c for c in citations if isinstance(c, (str, int))])
+        except Exception:
+            pinpoints = 0
+        try:
+            canon_list = getattr(finding, "canonical_sources", []) if hasattr(finding, "canonical_sources") else []
+            if not isinstance(canon_list, list):
+                canon_list = []
+            canon = 0
+            for src in canon_list:
+                try:
+                    if isinstance(src, dict) and src.get("canonical_uri"):
+                        canon += 1
+                except Exception:
+                    continue
+        except Exception:
+            canon = 0
+
+        # Optional context flag from previous steps indicating more sources are needed
+        needs_more = False
+        try:
+            cm = getattr(finding, "confidence_metrics", None)
+            if cm and hasattr(cm, "needs_additional_sources"):
+                needs_more = bool(cm.needs_additional_sources)
+        except Exception:
+            needs_more = False
+
+        if (conf >= float(COVE_CONF_TAU)) and (pinpoints >= int(COVE_PINPOINT_MIN)) and (canon >= int(COVE_CANONICAL_REQ)):
+            return "stop"
+        if needs_more or (pinpoints == 0) or (canon == 0):
+            return "escalate"
+        return "continue"
     
     def _validate_citations(self, output: str) -> Dict[str, Any]:
         """Validate and enhance citations from LLM output."""
@@ -750,7 +895,7 @@ class BaseAgent(ABC):
         """Create enhanced analysis chain."""
         enhanced_prompt = ChatPromptTemplate.from_messages([
             ("system", "{enhanced_prompt}"),
-            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nFühre eine erweiterte Analyse durch.")
+            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nPRE-REASONING:\n{pre_reasoning}\n\nFühre eine erweiterte Analyse durch.")
         ])
         return (
             RunnablePassthrough.assign(
@@ -764,7 +909,7 @@ class BaseAgent(ABC):
         """Create collision-aware analysis chain."""
         collision_prompt = ChatPromptTemplate.from_messages([
             ("system", "{collision_prompt}"),
-            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nBerücksichtige Kollisions-Kontext.")
+            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nPRE-REASONING:\n{pre_reasoning}\n\nBerücksichtige Kollisions-Kontext.")
         ])
         return (
             RunnablePassthrough.assign(
@@ -778,7 +923,7 @@ class BaseAgent(ABC):
         """Create deep research analysis chain."""
         deep_prompt = ChatPromptTemplate.from_messages([
             ("system", "{deep_prompt}"),
-            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nFühre eine tiefgreifende Recherche durch.")
+            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nPRE-REASONING:\n{pre_reasoning}\n\nFühre eine tiefgreifende Recherche durch.")
         ])
         return (
             RunnablePassthrough.assign(
@@ -792,7 +937,7 @@ class BaseAgent(ABC):
         """Create custom-enhanced analysis chain."""
         custom_prompt = ChatPromptTemplate.from_messages([
             ("system", "{custom_prompt}"),
-            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nBerücksichtige Benutzer-Anweisungen.")
+            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nPRE-REASONING:\n{pre_reasoning}\n\nBerücksichtige Benutzer-Anweisungen.")
         ])
         return (
             RunnablePassthrough.assign(
@@ -806,7 +951,7 @@ class BaseAgent(ABC):
         """Create standard analysis chain."""
         standard_prompt = ChatPromptTemplate.from_messages([
             ("system", "{standard_prompt}"),
-            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nAnalysiere systematisch.")
+            ("user", "CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nPRE-REASONING:\n{pre_reasoning}\n\nAnalysiere systematisch.")
         ])
         return (
             RunnablePassthrough.assign(
@@ -815,6 +960,40 @@ class BaseAgent(ABC):
             | standard_prompt
             | self.llm
         )
+
+    # ------------------------------
+    # Lightweight CoVe verification
+    # ------------------------------
+    def _create_cove_verification_chain(self):
+        """Create a minimal chain that verifies a claim against evidence snippets.
+
+        Input expects: {
+          'claim': str,
+          'evidence_snippets': list[str],
+          'citations': list[str]
+        }
+        Output: JSON string with keys: supported(bool), pinpoint_ok(bool), notes(str)
+        """
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", "Du prüfst juristische Aussagen gegen Textbelege. Antworte strikt als kompaktes JSON."),
+            ("human", (
+                "CLAIM:\n{claim}\n\nEVIDENCE (max 3):\n- {e1}\n- {e2}\n- {e3}\n\nCITATIONS:\n{citations}\n\n"
+                "Bewerte: (1) Wird die Kernaussage durch die Belege gestützt? (2) Enthalten die Zitate präzise Pinpoints (ECLI+Rn. oder §/Art.+Abs./Satz)?\n"
+                "Gib NUR JSON: {\"supported\":bool, \"pinpoint_ok\":bool, \"notes\":str}"
+            ))
+        ])
+        def _prepare(x: Dict[str, Any]) -> Dict[str, Any]:
+            ev = [str(s) for s in (x.get('evidence_snippets') or []) if s]
+            ev = ev[:3] + [""]*3
+            return {
+                "claim": str(x.get('claim',''))[:800],
+                "e1": ev[0][:500],
+                "e2": ev[1][:500],
+                "e3": ev[2][:500],
+                "citations": ", ".join([str(c) for c in (x.get('citations') or [])])[:400]
+            }
+        llm = self._primary_llm() or self.llm
+        return (RunnableLambda(_prepare) | prompt | llm | (lambda x: x.content))
     
     def update_scratchpad(self, scratchpad: AgentScratchpad, insights: List[str], 
                          collision_data: Optional[CollisionData] = None) -> None:
@@ -1128,6 +1307,11 @@ class BaseAgent(ABC):
                 det["explanation"] = best
                 finding.details = det
                 finding.explanation = best
+                try:
+                    from mas_legislative.utils.logger import logger as _lg
+                    _lg.log_agent_ai_message(self.__class__.__name__.upper(), best[:800], kind="reasoning", meta={"phase": "explanation_final"})
+                except Exception:
+                    pass
             return finding
         except Exception:
             return finding

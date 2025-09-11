@@ -568,15 +568,99 @@ class ExplainerAgent(BaseAgent):
         inp = os.getenv("CURRENT_PDF_PATH", "(prompt-only)")
         lines.append(f"- Eingabe: {inp}")
 
+        # Mini-Checkliste (7 Punkte) je Finding – vor der Kurzfassung
+        try:
+            def _first_sentence(text: str) -> str:
+                t = (text or "").strip()
+                if not t:
+                    return ""
+                import re as _re
+                parts = _re.split(r"(?<=[.!?])\s+", t)
+                return parts[0].strip()
+
+            def _citlist(f: Dict[str, Any]) -> str:
+                c = [str(x) for x in (f.get('citations') or []) if isinstance(x, (str,int))]
+                return ", ".join(c[:3])
+
+            def _canonlist(f: Dict[str, Any]) -> List[str]:
+                det = f.get('details') or {}
+                rows = det.get('canonical_sources') if isinstance(det, dict) else []
+                out: List[str] = []
+                if isinstance(rows, list):
+                    for r in rows[:3]:
+                        if isinstance(r, dict) and r.get('canonical_uri'):
+                            out.append(r.get('canonical_uri'))
+                return out
+
+            def _dual_windows(f: Dict[str, Any]) -> List[str]:
+                det = f.get('details') or {}
+                ev = det.get('norm_evidence') if isinstance(det, dict) else {}
+                out: List[str] = []
+                if isinstance(ev, dict):
+                    for k, v in list(ev.items())[:2]:
+                        tgt = (v or {}).get('target') if isinstance(v, dict) else None
+                        if tgt:
+                            out.append(_first_sentence(str(tgt)))
+                # Fallback to generic quote_span
+                if not out and isinstance(det, dict) and isinstance(det.get('quote_span'), dict):
+                    qs = det.get('quote_span') or {}
+                    out.append(_first_sentence(str(qs.get('text') or '')))
+                return [x for x in out if x][:2]
+
+            def _doctrine(f: Dict[str, Any]) -> str:
+                pr = (f.get('principle') or '')
+                if pr:
+                    return str(pr)
+                docs = f.get('doctrine') or []
+                if isinstance(docs, list) and docs:
+                    return ", ".join([str(x) for x in docs])
+                return str(f.get('hierarchy') or '')
+
+            def _conf_text(f: Dict[str, Any]) -> str:
+                try:
+                    val = float(f.get('confidence', 0.0) or 0.0)
+                    return f"{val:.2f}"
+                except Exception:
+                    return str(f.get('confidence', ''))
+
+            lines.append("\n## Mini‑Checkliste pro Finding (7‑Punkte‑Karten)")
+            for idx, f in enumerate(data, 1):
+                lines.append(f"\n### Finding {idx}")
+                lines.append(f"- **Claim**: {_first_sentence(f.get('issue') or '')}")
+                lines.append(f"- **Pinpoints**: {_citlist(f)}")
+                wins = _dual_windows(f)
+                if wins:
+                    for i, w in enumerate(wins, 1):
+                        lines.append(f"- **Dual‑Evidence {i}**: \"*{w}*\"")
+                else:
+                    lines.append("- **Dual‑Evidence**: (kein Zitatfenster gefunden)")
+                lines.append(f"- **Doktrin**: {_doctrine(f)}")
+                lines.append(f"- **Auswirkung**: {_impact_text(f)}")
+                lines.append(f"- **Confidence**: {_conf_text(f)}")
+                cl = _canonlist(f)
+                if cl:
+                    lines.append(f"- **Canonical‑URLs**: {', '.join(cl)}")
+                else:
+                    lines.append("- **Canonical‑URLs**: (keine)")
+        except Exception:
+            pass
+
         # Kurzfassung (wie Referenzbericht)
         lines.append("\nKurzfassung")
         lines.append(f"- **Risikoampel**: {_ampel(data)}")
         if highlights:
             lines.append("- **Top‑3 Befunde**:")
             for i, h in enumerate(highlights, 1):
+                # Enforce 1‑1‑1: Claim, Rechtsgrund (first pinpoint), Impact
+                claim = (str(h.get('issue','')).strip() or 'Befund').split('\n')[0]
+                try:
+                    cits = [str(c) for c in (h.get('citations') or [])]
+                    rg = cits[0] if cits else ''
+                except Exception:
+                    rg = ''
                 impact = _impact_text(h)
-                reasoning_inline = _human_reasoning_for_finding(h)
-                lines.append(f"  - {i}. {impact} (Risk: {h.get('severity','')}) — Begründung: {reasoning_inline}")
+                entry = f"  - {i}. {claim}" + (f" — Rechtsgrund: {rg}" if rg else "") + f" — Impact: {impact}"
+                lines.append(entry)
         steps = _next_steps()
         if steps:
             lines.append("- **Sofort‑Next‑Steps**:")
@@ -828,7 +912,8 @@ class ExplainerAgent(BaseAgent):
                 _cards("Vertikale Kollisionen", vertical)
                 _cards("Temporale Kollisionen", temporal)
                 _cards("Horizontale Kollisionen", horizontal)
-                _cards("Unklassifizierte Kollisionen", others)
+                # Remove unclassified section to enforce strict matrices
+                # _cards("Unklassifizierte Kollisionen", others)
                 return block
 
             def _render_gaps() -> List[str]:
@@ -1108,7 +1193,7 @@ class ExplainerAgent(BaseAgent):
         _cards("Temporale Kollisionen", temporal)
         _cards("Horizontale Kollisionen", horizontal)
         # Fallback: show unklassifizierte, wenn Klassifikation fehlte
-        _cards("Unklassifizierte Kollisionen", others)
+        # _cards("Unklassifizierte Kollisionen", others)
 
         # Lückenanalyse
         lines.append("\n## 5. Lückenanalyse (Gaps)")

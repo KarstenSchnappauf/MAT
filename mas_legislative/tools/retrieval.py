@@ -395,7 +395,14 @@ def _infer_law_hint_from_context(query: str, retrieved_context: Optional[List[Di
 
 def _expand_query_intelligently(query: str, query_type: str, 
                                retrieved_context: List[Dict] = None) -> List[str]:
-    """Law‑hint aware expansion: prefer a single, qualified anchor query over many variants."""
+    """Law‑hint aware expansion: prefer a single, qualified anchor query over many variants.
+
+    When REASONING_FORCE=1 or NEXT_AGENT_EFFORT in {medium,high} (via env or logger hint),
+    augment with a compact GPT‑5 rewrite focusing on:
+      - Pinpoint tokens (Art./§/Abs./Satz)
+      - CELEX/ECLI completion
+      - Glossary terms from norm_normalizer
+    """
     
     expanded_queries = []
     
@@ -477,7 +484,49 @@ def _expand_query_intelligently(query: str, query_type: str,
         if q.lower() not in seen:
             seen.add(q.lower())
             unique_queries.append(q)
-    
+
+    # Optional GPT‑5 rewrite for high‑effort contexts
+    try:
+        force = str(os.getenv("REASONING_FORCE", "0")) == "1"
+        # Allow logger to hint effort in-process
+        eff = str(getattr(logger, "NEXT_AGENT_EFFORT", "")).lower()
+        high_effort = eff in ("medium", "high")
+        if force or high_effort:
+            base = unique_queries[0] if unique_queries else query
+            gloss = []
+            try:
+                from mas_legislative.tools.norm_normalizer import build_term_glossary
+                gloss = list((build_term_glossary(query) or {}).keys())[:4]
+            except Exception:
+                gloss = []
+            sys_prompt = (
+                "Formuliere eine präzise juristische Suchanfrage mit Pinpoint‑Tokens. "
+                "Vervollständige fehlende CELEX/ECLI‑Marker, falls eindeutig. Keine Sätze, nur Query."
+            )
+            user_prompt = base
+            if gloss:
+                user_prompt += "\n\nGlossar‑Begriffe: " + ", ".join(gloss)
+            kwargs = {
+                "model": os.getenv("GPT5_REWRITER_MODEL", AGENT_MODEL),
+                "messages": [
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 1.0,
+            }
+            try:
+                kwargs["max_completion_tokens"] = 60
+                resp = client_openai.chat.completions.create(**kwargs)
+            except Exception:
+                kwargs.pop("max_completion_tokens", None)
+                kwargs["max_tokens"] = 60
+                resp = client_openai.chat.completions.create(**kwargs)
+            rew = (resp.choices[0].message.content or "").strip()
+            if rew and rew.lower() not in seen:
+                unique_queries.insert(0, rew)
+    except Exception as e:
+        logger.log_error("RETRIEVAL", e, {"action": "gpt5_query_rewrite_failed"})
+
     return unique_queries[:5]  # Limit to 5 queries
 
 def _get_reranker():
@@ -868,7 +917,7 @@ def _enrich_bundes_metadata(collection_name: str, payload: Dict[str, Any]) -> Di
     })
     return enriched
 
-def dual_collection_search(query: str, collections: List[str] = None, top_k: int = TOP_K, collection_weights: Dict[str, float] = None, *, payload_filter: Any = None) -> List[Dict]:
+def dual_collection_search(query: str, collections: List[str] = None, top_k: int = TOP_K, collection_weights: Dict[str, float] = None, *, payload_filter: Any = None, payload_filter_map: Dict[str, Any] = None) -> List[Dict]:
     """
     Advanced dual collection search with intelligent result fusion
     
@@ -915,15 +964,60 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
             logger.log_agent_progress("RETRIEVAL", f"Searching collection: {collection}")
             
             # Get results from this collection
-            collection_results = _search_single_collection(clean_q, collection, top_k, payload_filter=payload_filter)
+            _filter_for_collection = None
+            try:
+                if isinstance(payload_filter_map, dict):
+                    _filter_for_collection = payload_filter_map.get(collection)
+            except Exception:
+                _filter_for_collection = None
+            collection_results = _search_single_collection(clean_q, collection, top_k, payload_filter=_filter_for_collection or payload_filter)
             
             # Add collection metadata and apply weighting
             weight = collection_weights.get(collection, 1.0)
+            # Per-collection normalization before merging (prevents cross-collection dominance)
+            try:
+                raw_scores = [float(r.get('score', 0.0) or 0.0) for r in collection_results] or [0.0]
+                lo_c, hi_c = min(raw_scores), max(raw_scores)
+                rng_c = (hi_c - lo_c) if (hi_c - lo_c) > 1e-6 else 1.0
+            except Exception:
+                lo_c = 0.0; rng_c = 1.0
             for result in collection_results:
+                original = float(result.get('score', 0.0) or 0.0)
+                collection_norm = (original - lo_c) / rng_c
                 result['source_collection'] = collection
-                result['original_score'] = result['score']
-                result['weighted_score'] = result['score'] * weight
+                result['original_score'] = original
+                # normalized per collection for downstream
+                result['normalized_score'] = collection_norm
+                # evidence/pinpoint aware light boosting
+                try:
+                    boost = 0.0
+                    meta = result.get('metadata', {}) or {}
+                    parent = result.get('parent_law', {}) or {}
+                    if collection == QDRANT_COLLECTION and (meta.get('pinpoint') or meta.get('anchor')):
+                        boost += 0.05
+                    if collection == EU_LAW_COLLECTION and (parent.get('oj_reference') or parent.get('regulation_number')):
+                        boost += 0.05
+                    # Optional as-of-date penalty when available
+                    asof = os.getenv('AS_OF_DATE', '').strip()
+                    if asof:
+                        from datetime import datetime
+                        def _parse(d):
+                            for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y-%m"):
+                                try:
+                                    return datetime.strptime(str(d)[:10], fmt)
+                                except Exception:
+                                    pass
+                            return None
+                        cand = parent.get('version_date') or meta.get('version_date') or parent.get('adoption_date')
+                        dt = _parse(cand) if cand else None
+                        asdt = _parse(asof)
+                        if dt and asdt and dt < asdt:
+                            boost -= 0.03
+                except Exception:
+                    boost = 0.0
+                # Weighted fusion uses per-collection normalized score
                 result['collection_weight'] = weight
+                result['weighted_score'] = max(0.0, collection_norm + boost) * weight
             
             all_results.extend(collection_results)
             collection_performances[collection] = {
@@ -943,32 +1037,13 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
                 "results_found": 0
             }
     
-    # Per-query normalization (0..1) using original (unweighted) scores
+    # Global normalization no longer required here; keep diagnostic log
     try:
-        raw_scores = [float(r.get('original_score', 0.0) or 0.0) for r in all_results] or [0.0]
-        lo, hi = min(raw_scores), max(raw_scores)
-        rng = (hi - lo) if (hi - lo) > 1e-6 else 1.0
-        
-        # DEBUG: Log normalization details
-        logger.log_agent_reasoning("RETRIEVAL", 
-            f"Score normalization: raw_scores={raw_scores[:5]}..., range={lo:.6f} to {hi:.6f}, rng={rng:.6f}",
-            {
-                "total_scores": len(raw_scores),
-                "unique_raw_scores": len(set(raw_scores)),
-                "normalization_range": rng
-            }
-        )
-        
-        for r in all_results:
-            s = float(r.get('original_score', 0.0) or 0.0)
-            r['normalized_score'] = (s - lo) / rng
-    except Exception as e:
-        logger.log_error("RETRIEVAL", e, {
-            "normalization_error": str(e),
-            "fallback": "using_weighted_score"
-        })
-        for r in all_results:
-            r['normalized_score'] = float(r.get('weighted_score', 0.0) or 0.0)
+        logger.log_agent_reasoning("RETRIEVAL",
+            "Per-collection normalization applied; skipping global normalization",
+            {"collections": collections, "total": len(all_results)})
+    except Exception:
+        pass
 
     # Optional metadata filters (law hint / CELEX / negative boilerplate / as-of)
     if ENABLE_META_FILTERS:
@@ -1032,15 +1107,51 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
         rerank_passes = int(prof.get("rerank_passes", 1))
     except Exception:
         rerank_passes = 1
-    for _ in range(max(1, rerank_passes)):
-        all_results = _apply_reranker(clean_q, all_results)
-    # Optional ColBERT-like late interaction rerank
     try:
-        from mas_legislative.config import ENABLE_COLBERT
-        if int(ENABLE_COLBERT) == 1:
-            all_results = _apply_colbert_late_interaction(clean_q, all_results, top_k=max(20, top_k))
+        reranker_topn = int(prof.get("reranker_topn", 50))
     except Exception:
-        pass
+        reranker_topn = 50
+    for _ in range(max(1, rerank_passes)):
+        all_results = _apply_reranker(clean_q, all_results, top_k=reranker_topn)
+
+    # Sidecar SPLADE & ColBERT reranking with fusion (no Qdrant index changes)
+    try:
+        from mas_legislative.config import ENABLE_SPLADE, ENABLE_COLBERT
+        from mas_legislative.tools.splade_sidecar import score_topn as _splade_score
+        from mas_legislative.tools.colbert_sidecar import score_topn as _colbert_score
+        from mas_legislative.tools.fusion import normalize as _norm, weighted_sum as _ws
+
+        # Limit expensive scoring to Top-M
+        M = max(50, min(200, reranker_topn))
+        candidates = all_results[:M]
+
+        bm25_like = {str(r.get('doc_id', r.get('id', ''))): float(r.get('normalized_score', r.get('weighted_score', 0.0))) for r in candidates}
+        maps = []
+        weights = []
+        # Base lexical-ish signal
+        maps.append(bm25_like)
+        weights.append(1.0)
+        # SPLADE
+        if int(ENABLE_SPLADE) == 1:
+            sp = _splade_score(clean_q, candidates)
+            maps.append(_norm(sp))
+            weights.append(1.2)
+        # ColBERT
+        if int(ENABLE_COLBERT) == 1:
+            cb = _colbert_score(clean_q, candidates)
+            maps.append(_norm(cb))
+            weights.append(1.4)
+        if len(maps) >= 1:
+            fused = _ws(maps, weights)
+            # Write fused score back (keep dense/weighted as tie-breakers)
+            for r in candidates:
+                did = str(r.get('doc_id', r.get('id', '')))
+                r['weighted_score'] = float(0.7 * fused.get(did, 0.0) + 0.3 * float(r.get('weighted_score', 0.0)))
+            # Resort after fusion
+            all_results = sorted(all_results, key=lambda x: x['weighted_score'], reverse=True)
+    except Exception as _e:
+        # Graceful degradation: keep existing ranking
+        logger.log_error("RETRIEVAL", _e, {"action": "sidecar_fusion_failed"})
     final_results = all_results[:top_k]
 
     # Log comprehensive results
@@ -1299,71 +1410,89 @@ def _search_single_collection(query: str, collection_name: str, top_k: int, payl
             }
         )
         
-        # Use proper Qdrant hybrid search with both dense and sparse vectors
+        # Use proper Qdrant hybrid search with both dense and sparse arms.
+        # Adopt TextQuery/NamedTextQuery for the lexical arm to avoid local hashing mismatches.
         from qdrant_client.models import SparseVector, Prefetch, FusionQuery, Fusion
+        try:
+            # Optional: available on newer client versions
+            from qdrant_client.models import NamedTextQuery as _NamedTextQuery  # type: ignore
+        except Exception:
+            _NamedTextQuery = None  # type: ignore
+        try:
+            from qdrant_client.models import TextQuery as _TextQuery  # type: ignore
+        except Exception:
+            _TextQuery = None  # type: ignore
 
         # Resolve vector names for this collection
         names = _qv_helper.vector_names(collection_name)
-        
-        # Create proper sparse vector for Qdrant
-        if sparse_vec:
-            # Build indices with de-duplication and cap to top-N tokens
-            # Map (stable) token hash to accumulated weight to ensure unique indices
-            index_to_weight: Dict[int, float] = {}
-            # Keep top 256 tokens by weight for sparse query
-            try:
-                top_k_sparse = int(os.getenv("SPARSE_QUERY_TOP_TOKENS", "256"))
-            except Exception:
-                top_k_sparse = 256
-            for token, weight in sorted(sparse_vec.items(), key=lambda kv: kv[1], reverse=True)[:max(1, top_k_sparse)]:
-                # Stable hash to positive 32-bit space; avoid modulo wrap collisions
-                idx = abs(hash(((names.sparse or "lexical"), token))) % 1_000_000
-                # Accumulate weights if collisions still occur
-                index_to_weight[idx] = float(index_to_weight.get(idx, 0.0) + float(weight))
 
-            # Sort indices for determinism and validation friendliness
-            sparse_indices = sorted(index_to_weight.keys())
-            sparse_values = [float(index_to_weight[i]) for i in sparse_indices]
-            
-            # Create sparse vector in proper Qdrant format
-            qdrant_sparse = SparseVector(
-                indices=sparse_indices,
-                values=sparse_values
-            )
-            
-            # Use prefetch for hybrid search
-            # Use profile-controlled prefetch multiplier
-            try:
-                prof = get_retrieval_profile()
-                prefetch_mult = int(prof.get("hybrid_prefetch_multiplier", 2))
-            except Exception:
-                prefetch_mult = 2
-            prefetch = []
-            # Explicitly specify vector names when available
-            prefetch.append(
-                Prefetch(
-                    query=qdrant_sparse,
-                    using=(names.sparse or "lexical"),
-                    limit=top_k * max(1, prefetch_mult),
-                )
-            )
-            if names.dense:
-                prefetch.append(
-                    Prefetch(
-                        query=dense_vec,
-                        using=names.dense,
-                        limit=top_k * max(1, prefetch_mult),
-                    )
-                )
+        # Decide sparse query strategy
+        sparse_query_obj = None
+        sparse_query_mode = "none"
+        use_text_query = str(names.sparse or "").lower() == "lexical"
+        if use_text_query:
+            # Prefer server-side tokenization for lexical arm
+            if _NamedTextQuery is not None:
+                sparse_query_obj = _NamedTextQuery(name=(names.sparse or "lexical"), text=query)  # type: ignore
+                sparse_query_mode = "text_named"
+            elif _TextQuery is not None:
+                sparse_query_obj = _TextQuery(text=query, using=(names.sparse or "lexical"))  # type: ignore
+                sparse_query_mode = "text"
+        else:
+            # Keep custom sparse for non-lexical sparse slots (e.g., sparse_1)
+            if sparse_vec:
+                index_to_weight: Dict[int, float] = {}
+                try:
+                    top_k_sparse = int(os.getenv("SPARSE_QUERY_TOP_TOKENS", "256"))
+                except Exception:
+                    top_k_sparse = 256
+                for token, weight in sorted(sparse_vec.items(), key=lambda kv: kv[1], reverse=True)[:max(1, top_k_sparse)]:
+                    idx = abs(hash(((names.sparse or "lexical"), token))) % 1_000_000
+                    index_to_weight[idx] = float(index_to_weight.get(idx, 0.0) + float(weight))
+                sparse_indices = sorted(index_to_weight.keys())
+                sparse_values = [float(index_to_weight[i]) for i in sparse_indices]
+                sparse_query_obj = SparseVector(indices=sparse_indices, values=sparse_values)
+                sparse_query_mode = "indices"
+
+        # Build prefetch list for hybrid query_points
+        try:
+            prof = get_retrieval_profile()
+            # Adaptive prefetch: anchors or very short queries → boost lexical breadth
+            is_anchor = bool(re.search(r"^(\s*(?:art\.|artikel|§)\s*\d+)", query, flags=re.IGNORECASE))
+            prefetch_mult = int(prof.get("hybrid_prefetch_multiplier", 2))
+            if is_anchor or len(query) < 24:
+                prefetch_mult = max(prefetch_mult, 3)
+        except Exception:
+            prefetch_mult = 2
+        prefetch = []
+        if sparse_query_obj is not None:
+            if use_text_query:
+                # TextQuery already binds to the lexical arm
+                prefetch.append(Prefetch(query=sparse_query_obj, limit=top_k * max(1, prefetch_mult)))
             else:
-                prefetch.append(
-                    Prefetch(
-                        query=dense_vec,
-                        limit=top_k * max(1, prefetch_mult),
-                    )
+                prefetch.append(Prefetch(query=sparse_query_obj, using=(names.sparse or "lexical"), limit=top_k * max(1, prefetch_mult)))
+        if names.dense:
+            prefetch.append(Prefetch(query=dense_vec, using=names.dense, limit=top_k * max(1, prefetch_mult)))
+        else:
+            prefetch.append(Prefetch(query=dense_vec, limit=top_k * max(1, prefetch_mult)))
+
+        # Optional Lexical-only top-up for anchor-like queries
+        lexical_topup = []
+        try:
+            if (is_anchor if 'is_anchor' in locals() else False) and (use_text_query and _NamedTextQuery is not None):
+                topup = client.search(
+                    collection_name=collection_name,
+                    query=_NamedTextQuery(name=(names.sparse or "lexical"), text=query),  # type: ignore
+                    limit=min(8, top_k),
+                    with_payload=True,
+                    query_filter=payload_filter,
                 )
-            
-            # Execute hybrid search with RRF fusion
+                lexical_topup = topup or []
+        except Exception:
+            lexical_topup = []
+
+        # Execute hybrid or fall back progressively
+        if prefetch:
             try:
                 result = client.query_points(
                     collection_name=collection_name,
@@ -1375,31 +1504,31 @@ def _search_single_collection(query: str, collection_name: str, top_k: int, payl
                 )
                 hits = result.points
                 fusion_method = "hybrid_rrf_native"
-                
-                # Post-process scores to add diversity and avoid discrete values
+                # Slight de-dup randomness for score diversity
                 if hits:
-                    # Get original scores and add slight variation
                     import random
-                    random.seed(hash(query) % 1000000)  # Deterministic but varied
-                    
-                    for i, hit in enumerate(hits):
-                        # Add small random variation (±2%) to break discrete scores
+                    random.seed(hash(query) % 1000000)
+                    for h in hits:
                         variation = 1.0 + (random.random() - 0.5) * 0.04
-                        hit.score = hit.score * variation
-                    
-                    # Sort by new scores
+                        h.score = h.score * variation
                     hits = sorted(hits, key=lambda x: x.score, reverse=True)
-                
+                # Merge lexical top-up when present
+                if lexical_topup:
+                    seen = {str(getattr(h, 'id', '')) for h in hits}
+                    for r in lexical_topup:
+                        rid = str(getattr(r, 'id', ''))
+                        if rid not in seen:
+                            hits.append(type('Hit', (), {'id': r.id, 'score': float(r.score) * 0.95, 'payload': r.payload})())
+                            seen.add(rid)
             except Exception as rrf_error:
                 logger.log_error("RETRIEVAL", rrf_error, {
                     "collection": collection_name,
                     "fusion_method": "RRF",
-                    "fallback": "weighted_average"
+                    "fallback": "weighted_average",
+                    "sparse_query_mode": sparse_query_mode,
                 })
-                
-                # Fallback to weighted average fusion for better score diversity
+                # Weighted-average manual fusion fallback
                 try:
-                    # Get separate results and combine manually
                     dense_results = client.search(
                         collection_name=collection_name,
                         query_vector=dense_vec,
@@ -1407,64 +1536,69 @@ def _search_single_collection(query: str, collection_name: str, top_k: int, payl
                         with_payload=True,
                         query_filter=payload_filter,
                     )
-                    
-                    # IMPORTANT: use NamedSparseVector for sparse search to satisfy pydantic schema
-                    sparse_results = client.search(
-                        collection_name=collection_name,
-                        query_vector=rest.NamedSparseVector(name=(names.sparse or "lexical"), vector=rest.SparseVector(indices=sparse_indices, values=sparse_values)),
-                        limit=top_k * 2,
-                        with_payload=True,
-                        query_filter=payload_filter,
-                    )
-                    
-                    # Combine results with weighted scoring
+                    # Prefer TextQuery for lexical; else fallback to NamedSparseVector with indices if available
+                    try:
+                        if _NamedTextQuery is not None and use_text_query:
+                            sparse_results = client.search(
+                                collection_name=collection_name,
+                                query=_NamedTextQuery(name=(names.sparse or "lexical"), text=query),  # type: ignore
+                                limit=top_k * 2,
+                                with_payload=True,
+                                query_filter=payload_filter,
+                            )
+                        elif _TextQuery is not None and use_text_query:
+                            sparse_results = client.search(
+                                collection_name=collection_name,
+                                query=_TextQuery(text=query, using=(names.sparse or "lexical")),  # type: ignore
+                                limit=top_k * 2,
+                                with_payload=True,
+                                query_filter=payload_filter,
+                            )
+                        else:
+                            # indices fallback if we built them
+                            if isinstance(sparse_query_obj, SparseVector):
+                                sparse_results = client.search(
+                                    collection_name=collection_name,
+                                    query_vector=rest.NamedSparseVector(
+                                        name=(names.sparse or "lexical"),
+                                        vector=rest.SparseVector(indices=list(getattr(sparse_query_obj, 'indices', []) or []), values=list(getattr(sparse_query_obj, 'values', []) or [])),
+                                    ),
+                                    limit=top_k * 2,
+                                    with_payload=True,
+                                    query_filter=payload_filter,
+                                )
+                            else:
+                                sparse_results = []
+                    except Exception:
+                        sparse_results = []
+
                     combined = {}
                     for r in dense_results:
                         combined[r.id] = {"dense_score": r.score, "sparse_score": 0.0, "payload": r.payload}
-                    
-                    for r in sparse_results:
+                    for r in (sparse_results or []):
                         if r.id in combined:
                             combined[r.id]["sparse_score"] = r.score
                         else:
                             combined[r.id] = {"dense_score": 0.0, "sparse_score": r.score, "payload": r.payload}
-                    
-                    # Calculate weighted scores (70% dense, 30% sparse) with normalization
                     scored_results = []
                     for doc_id, data in combined.items():
-                        # Normalize scores to 0-1 range for better diversity
                         dense_norm = data["dense_score"] / max(1.0, max(r.score for r in dense_results))
-                        sparse_norm = data["sparse_score"] / max(1.0, max(r.score for r in sparse_results)) if sparse_results else 0.0
-                        
-                        # Weighted combination with slight randomization for diversity
+                        sparse_norm = data["sparse_score"] / max(1.0, max(r.score for r in (sparse_results or [type('X', (), {'score':1.0})()])) ) if sparse_results else 0.0
                         import random
                         random.seed(hash(f"{query}_{doc_id}") % 1000000)
-                        random_factor = 1.0 + (random.random() - 0.5) * 0.1  # ±5% variation
-                        weighted_score = (dense_norm * 0.7 + sparse_norm * 0.3) * random_factor
-                        
-                        scored_results.append((doc_id, weighted_score, data["payload"]))
-                    
-                    # Sort by weighted score and take top_k
+                        random_factor = 1.0 + (random.random() - 0.5) * 0.1
+                        scored_results.append((doc_id, (dense_norm * 0.7 + sparse_norm * 0.3) * random_factor, data["payload"]))
                     scored_results.sort(key=lambda x: x[1], reverse=True)
                     hits = [type('Hit', (), {'id': r[0], 'score': r[1], 'payload': r[2]})() for r in scored_results[:top_k]]
                     fusion_method = "weighted_average_fallback"
-                    
-                    logger.log_agent_reasoning("RETRIEVAL", 
-                        f"Using weighted average fallback for {collection_name} due to RRF issues",
-                        {
-                            "collection": collection_name,
-                            "fusion_method": fusion_method,
-                            "score_variation": "weighted_average_with_randomization",
-                            "code_version": "2.0_hybrid_fixed"
-                        }
-                    )
-                    
                 except Exception as fallback_error:
                     logger.log_error("RETRIEVAL", fallback_error, {
                         "collection": collection_name,
                         "fusion_method": "weighted_average_fallback",
-                        "fallback": "dense_only"
+                        "fallback": "dense_only",
+                        "sparse_query_mode": sparse_query_mode,
                     })
-                    # Final fallback to dense-only (with a minimal retry guard)
+                    # Final fallback dense-only
                     def _qdrant_search_safe(*, vec_key: str, vec_val, limit: int) -> list:
                         attempts = 0
                         last_exc = None
@@ -1490,7 +1624,7 @@ def _search_single_collection(query: str, collection_name: str, top_k: int, payl
                     hits = _qdrant_search_safe(vec_key="query_vector", vec_val=dense_vec, limit=top_k)
                     fusion_method = "dense_only_final_fallback"
         else:
-            # Fallback to dense-only if no sparse vector (with minimal retry guard)
+            # No sparse arm available → dense-only
             def _qdrant_search_safe(*, vec_key: str, vec_val, limit: int) -> list:
                 attempts = 0
                 last_exc = None
@@ -1515,15 +1649,7 @@ def _search_single_collection(query: str, collection_name: str, top_k: int, payl
 
             hits = _qdrant_search_safe(vec_key="query_vector", vec_val=dense_vec, limit=top_k)
             fusion_method = "dense_only_fallback"
-            
-            logger.log_agent_reasoning("RETRIEVAL", 
-                f"Falling back to dense-only for {collection_name} (no sparse vector)",
-                {
-                    "collection": collection_name,
-                    "fusion_method": fusion_method,
-                    "code_version": "2.0_hybrid_fixed"
-                }
-            )
+            logger.log_agent_reasoning("RETRIEVAL", f"Falling back to dense-only for {collection_name} (no sparse arm)", {"collection": collection_name, "fusion_method": fusion_method})
         
         # DEBUG: Log Qdrant response details
         logger.log_agent_reasoning("RETRIEVAL", 
@@ -1761,15 +1887,34 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
     except Exception:
         pass
 
-    # Bias eu_law weight for EU/Verfassung keywords ONLY when both collections are present (skip boost in intelligent mode)
+    # Build per-collection payload filter map (DE/EU hints)
+    payload_filter_map = None
+    try:
+        from mas_legislative.tools.query_planner import build_payload_filter as _build_pf
+        spec = _build_pf(clean_q)
+        # Split spec to per-collection filters
+        if spec and isinstance(spec, dict) and spec.get("must"):
+            pf_de = {"must": []}; pf_eu = {"must": []}
+            for cond in spec.get("must", []):
+                key = str(cond.get("key", ""))
+                if key.startswith("parent_law.law_abbreviation"):
+                    pf_de["must"].append(cond)
+                elif key.startswith("parent_law.oj_reference"):
+                    pf_eu["must"].append(cond)
+            payload_filter_map = {}
+            if pf_de["must"]:
+                payload_filter_map[QDRANT_COLLECTION] = pf_de
+            if pf_eu["must"]:
+                payload_filter_map[EU_LAW_COLLECTION] = pf_eu
+    except Exception:
+        payload_filter_map = None
+
+    # Bias eu_law and bundesgesetze weights based on markers when both are present
     ql = clean_q.lower()
     if (
         EU_LAW_COLLECTION in (collections or [])
         and QDRANT_COLLECTION in (collections or [])
-        and (
-            any(k in ql for k in ["eu", "european", "richtlinie", "verordnung", "grundrecht", "verfassung", "aeuv", "grch"]) or
-            any(k in ql for k in ["2018/841", "2018/842", "2018/1999", "2021/1119", "lulucf", "effort sharing", "esr", "governance"])
-        )
+        and any(k in ql for k in ["eu", "european", "richtlinie", "verordnung", "directive", "regulation", "grundrecht", "verfassung", "aeuv", "grch", "celex:"])
     ):
         try:
             import os as _os
@@ -1778,6 +1923,20 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
                 top_k = max(top_k, 24)
         except Exception:
             weights = {c: (0.8 if c == EU_LAW_COLLECTION else 0.2) for c in collections}
+            top_k = max(top_k, 24)
+    elif (
+        EU_LAW_COLLECTION in (collections or []) and QDRANT_COLLECTION in (collections or [])
+        and (
+            ("§" in clean_q) or ("abs" in ql) or any(tok in ql for tok in ["gesetz", "verordnung", "bgb", "bsig", "gg"]) )
+        and not any(k in ql for k in ["eur-lex", "celex", "aeuv", "tfeu", "eugh", "directive", "regulation", "richtlinie"])
+    ):
+        try:
+            import os as _os
+            if str(_os.getenv("MAS_RETRIEVAL_MODE", "")).lower() != "intelligent":
+                weights = {c: (0.8 if c == QDRANT_COLLECTION else 0.2) for c in collections}
+                top_k = max(top_k, 24)
+        except Exception:
+            weights = {c: (0.8 if c == QDRANT_COLLECTION else 0.2) for c in collections}
             top_k = max(top_k, 24)
 
     # Respect global EU disable
@@ -1789,7 +1948,7 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
     except Exception:
         pass
     # Search all collections
-    all_results = dual_collection_search(clean_q, collections, top_k, collection_weights=weights, payload_filter=payload_filter)
+    all_results = dual_collection_search(clean_q, collections, top_k, collection_weights=weights, payload_filter=payload_filter, payload_filter_map=payload_filter_map)
     
     # Assess confidence based on score distribution and collection diversity
     confidence_metrics = _assess_search_confidence(all_results, collections)
@@ -2200,17 +2359,32 @@ def robust_smart_collection_search(
         except Exception:
             pass
 
-    # Deep web fallback
+    # Deep web fallback (force when confidence below env threshold or needs_additional_search True)
     web_results: List[Dict[str, Any]] = []
-    if enable_deep_web:
+    # Read env threshold (default 0.35)
+    try:
+        import os as _os
+        web_tau = float(_os.getenv("WEB_FALLBACK_MIN_CONF", "0.35"))
+    except Exception:
+        web_tau = 0.35
+    force_web = enable_deep_web or (best.get("confidence_metrics", {}).get("overall_confidence", 0.0) < web_tau) or bool(best.get("needs_additional_search"))
+    if force_web:
         try:
             from mas_legislative.tools.tavily_search import TavilyLegalSearch
             tav = TavilyLegalSearch()
             if tav.available:
                 # Use the best variant for web search
                 best_query = attempts[-1]["query"] if attempts else query
-                web_pack = tav.search_specific_legal_topic(best_query, context="EU/DE Gesetzgebung Rechtsentwicklung")
+                # Prefer authoritative domains when confidence is low
+                context_hint = "EU/DE Gesetzgebung Rechtsentwicklung; official domains preferred (eur-lex, curia, gesetze-im-internet, bverfg, juris)"
+                web_pack = tav.search_specific_legal_topic(best_query, context=context_hint)
                 web_results = web_pack.get("results", []) if isinstance(web_pack, dict) else []
+                if web_results:
+                    logger.log_agent_output("RETRIEVAL", "web_fallback_invoked", {
+                        "confidence": best.get("confidence_metrics", {}).get("overall_confidence", 0.0),
+                        "results": len(web_results),
+                        "query": best_query
+                    })
         except Exception as e:
             logger.log_error("RETRIEVAL", e, {"action": "deep_web_fallback"})
 

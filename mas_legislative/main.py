@@ -281,8 +281,24 @@ def main():
             validated = final_state.get("validated_findings") or []
             if not validated:
                 validated = final_state.get("findings", []) or []
-            if not validated:
-                raise RuntimeError("no_validated_findings")
+            # Guard: require both validated findings and at least one authoritative web hit before CAL
+            web_hits = 0
+            try:
+                for f in (validated or []):
+                    if isinstance(f, dict):
+                        det = f.get("details") or {}
+                        if isinstance(det, dict):
+                            web_hits += int(det.get("web_official_hits", 0) or 0)
+            except Exception:
+                web_hits = 0
+            if (not validated) or (web_hits <= 0):
+                # Non-fatal: log and skip CAL rather than raising
+                logger.log_agent_output("CROSS_AGENT_LEARNER", "skip", {
+                    "reason": "insufficient_evidence_for_CAL",
+                    "validated": len(validated),
+                    "web_official_hits": int(web_hits)
+                })
+                raise SystemExit  # gentle exit from CAL block
             if not agent_findings:
                 agent_findings = {"ALL_AGENTS": validated}
 
@@ -295,6 +311,8 @@ def main():
 
             logger.log_agent_output("CROSS_AGENT_LEARNER", "synthesis", synthesis)
             logger.log_agent_output("CROSS_AGENT_LEARNER", "patterns", patterns)
+        except SystemExit:
+            pass
         except Exception as cal_err:
             logger.log_error("CROSS_AGENT_LEARNER", cal_err, {"action": "post_workflow_learning"})
 

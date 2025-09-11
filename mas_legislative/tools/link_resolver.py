@@ -32,10 +32,9 @@ def _is_bverfg_or_case(token: str) -> bool:
 
 
 def _nis2_article_link(article_num: Optional[str]) -> Tuple[str, str]:
-    # CELEX deterministic link for NIS-2
+    # CELEX deterministic link for NIS-2; article anchors are unstable → return document-level canonicals
     base_celex = "https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:32022L2555"
     base_eli = "https://eur-lex.europa.eu/eli/dir/2022/2555/oj"
-    # Stable article anchors on EUR-Lex vary; provide base doc links as deterministic sources
     return base_celex, base_eli
 
 
@@ -99,7 +98,7 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
     seen = set()
     # Context flags: detect presence of specific instruments to disambiguate Art.-Tokens
     law_blob = " \n".join(tokens)
-    has_nis2 = bool(re.search(r"Richtlinie\s*\(EU\)\s*2022/2555|NIS\-?2", law_blob, flags=re.IGNORECASE))
+    has_nis2 = bool(re.search(r"Richtlinie\s*\(EU\)\s*2022/2555|NIS\-?2|CELEX:32022L2555", law_blob, flags=re.IGNORECASE))
     mentions_bsig = bool(re.search(r"\bBSIG\b|BSIG\-E", law_blob))
 
     for token in tokens:
@@ -140,10 +139,10 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
             results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
             continue
 
-        # 3) NIS-2 articles when context mentions NIS-2
+        # 3) NIS-2 articles and bare CELEX token
         m = re.match(r"^Art\.?\s*(\d+)(?:\s*Abs\.?\s*\d+)?", t, flags=re.IGNORECASE)
-        if m and has_nis2:
-            primary, secondary = _nis2_article_link(m.group(1))
+        if (m and has_nis2) or (re.search(r"CELEX:32022L2555", t, flags=re.IGNORECASE)):
+            primary, secondary = _nis2_article_link(m.group(1) if m else None)
             results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
             continue
 
@@ -202,7 +201,7 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
                 continue
 
         # 6) Specific instruments by name
-        if re.search(r"Richtlinie\s*\(EU\)\s*2022/2555", t, flags=re.IGNORECASE):
+        if re.search(r"Richtlinie\s*\(EU\)\s*2022/2555|CELEX:32022L2555", t, flags=re.IGNORECASE):
             primary = "https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:32022L2555"
             secondary = "https://eur-lex.europa.eu/eli/dir/2022/2555/oj"
             results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})

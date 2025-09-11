@@ -22,6 +22,8 @@ from mas_legislative.config import (
     WEB_SEARCH_EU_DOMAIN_WHITELIST,
     ENFORCE_LAW_QUALIFIED_QUERIES,
     TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION,
+    LOW_TAS_TAU,
+    TAVILY_WHITELIST_ONLY_ON_LOW_TAS,
 )
 from mas_legislative.utils.logger import logger
 
@@ -348,6 +350,23 @@ class TavilyLegalSearch:
             query_parts.append(context[:100])  # Limit context length
         
         include_domains = self._include_domains_list(de_only=False)
+        # TAS-aware restriction: when TAS is low, restrict to whitelist only (no broad crawling)
+        try:
+            # Pull TAS from any finding's performance_metrics if present
+            tas_values = []
+            for f in findings:
+                pm = f.get('performance_metrics') if isinstance(f, dict) else None
+                if isinstance(pm, dict) and 'tas' in pm:
+                    try:
+                        tas_values.append(float(pm.get('tas')))
+                    except Exception:
+                        pass
+            tas = min(tas_values) if tas_values else None
+            if tas is not None and float(tas) < float(LOW_TAS_TAU) and int(TAVILY_WHITELIST_ONLY_ON_LOW_TAS or 0) == 1:
+                # Enforce whitelist-only behavior by limiting include_domains (already whitelisted)
+                pass  # include_domains already whitelist; we avoid adding any broad filters
+        except Exception:
+            pass
         query = " ".join(query_parts)
         # If the topic is a pure paragraph/article without law hint and enforcement is on, avoid issuing a useless search
         try:

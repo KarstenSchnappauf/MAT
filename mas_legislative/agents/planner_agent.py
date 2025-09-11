@@ -170,13 +170,25 @@ class AdvancedPlannerAgent(BaseAgent):
             "has_custom_prompt": bool(custom_prompt)
         })
         try:
-            # Determine collections and complexity
-            if document_preview:
-                collections = self.decide_collections(document_preview)
-                complexity = self._assess_complexity(task, document_preview, custom_prompt)
+            from mas_legislative.tools.query_planner import plan_queries
+            qp = plan_queries(task)
+            # Honor intelligent collection hint from planner
+            hinted = qp.get("collections_hint") if isinstance(qp, dict) else None
+            if isinstance(hinted, list) and hinted:
+                collections = [c for c in hinted if c in ["bundesgesetze", "eu_law"]] or ["bundesgesetze"]
             else:
                 collections = ["bundesgesetze", "eu_law"]
-                complexity = self._assess_complexity(task, "", custom_prompt)
+            
+            if not document_preview:
+                document_preview = ""
+            # Decide collections using preview as additional signal
+            doc_cols = self.decide_collections(document_preview)
+            # Merge and dedup
+            merged = []
+            for c in (collections + doc_cols):
+                if c in ["bundesgesetze", "eu_law"] and c not in merged:
+                    merged.append(c)
+            collections = merged or ["bundesgesetze"]
 
             # Respect scope strictly: user prompt can explicitly forbid EU scope regardless of preview
             # Enhanced detection: consider task + custom_prompt + document_preview for inclusion
@@ -202,9 +214,9 @@ class AdvancedPlannerAgent(BaseAgent):
             if not collections:
                 collections = ["bundesgesetze"]
             # Determine research mode based on complexity
-            research_mode = "deep" if complexity in ["high", "critical"] else "standard"
+            research_mode = self._assess_complexity(task, document_preview, custom_prompt)
             # 🆕 O3-Enhanced planning with reasoning traces
-            planning_input = self._create_enhanced_planning_input(task, collections, custom_prompt, complexity)
+            planning_input = self._create_enhanced_planning_input(task, collections, custom_prompt, research_mode)
             
             # Use O3 model for intelligent planning with reasoning traces
             o3_chain = self.o3_planning_prompt | self.o3_model | (lambda x: x.content)
@@ -213,7 +225,7 @@ class AdvancedPlannerAgent(BaseAgent):
                 logger.log_agent_ai_message("PLANNER", planning_json, kind="planning", meta={
                     "stage": "comprehensive_planning",
                     "collections": collections,
-                    "complexity": complexity
+                    "complexity": research_mode
                 })
             except Exception:
                 pass
@@ -221,7 +233,7 @@ class AdvancedPlannerAgent(BaseAgent):
             # 🆕 Log O3 reasoning traces
             self._log_o3_reasoning_trace("planning", planning_json, {
                 "task_preview": task[:150],
-                "complexity": complexity,
+                "complexity": research_mode,
                 "collections": collections
             })
             
@@ -266,7 +278,7 @@ class AdvancedPlannerAgent(BaseAgent):
                     "collision_focus_areas": planning_result.get("collision_focus_areas", ["vertical", "horizontal", "cross_system"]),
                     "dashboard_config": planning_result.get("dashboard_config", {"realtime": True, "detailed_metrics": True}),
                     "reasoning": planning_result.get("reasoning", "Erweiterte kollisionsorientierte Analyse"),
-                    "expected_complexity": planning_result.get("expected_complexity", complexity),
+                    "expected_complexity": planning_result.get("expected_complexity", research_mode),
                     "collection_weights": _pin_weights(planning_result.get("collections", collections))
                 }
                 # Ensure EU verifier is present when EU context is detected
@@ -319,14 +331,14 @@ class AdvancedPlannerAgent(BaseAgent):
                     "collections_count": len(result["collections"]),
                     "agents_count": len(result["agent_sequence"]),
                     "research_mode": result["research_mode"],
-                    "complexity": complexity
+                    "complexity": research_mode
                 })
                 
                 logger.log_agent_output("ADVANCED_PLANNER", "comprehensive_planning", {
                     "planning_successful": True,
                     "research_mode": result["research_mode"],
                     "agent_count": len(result["agent_sequence"]),
-                    "expected_complexity": complexity,
+                    "expected_complexity": research_mode,
                     "planning_duration": duration
                 })
                 

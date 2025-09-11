@@ -1,0 +1,5 @@
+---
+description: nutze bei der implementierung von features so gut es geht frameworks und libraries 
+globs:
+alwaysApply: true
+---

@@ -35,7 +35,7 @@ def classify_intent(prompt: str) -> str:
         return "scope"
     if any(k in p for k in ["ecli", "celex", "zitier", "pinpoint", "randnummer"]):
         return "citation_repair"
-    if any(k in p for k in ["eu-", "union", "verordnung", "richtlinie", "aeuv", "tfeu"]):
+    if any(k in p for k in ["eu-", "union", "verordnung", "richtlinie", "aeuv", "tfeu", "celex:"]):
         return "vertical_conflict"
     return "horizontal_conflict"
 
@@ -114,6 +114,21 @@ def plan_queries(prompt: str, *, enable_eurovoc: bool = True, enable_recitals: b
         if q and q.lower() not in seen:
             seen.add(q.lower()); out.append(q)
     filt = build_payload_filter(prompt)
-    return {"intent": intent, "queries": out[:8], "payload_filter": filt}
+    # Intelligent collection hinting: detect EU tokens vs. German § tokens
+    def _eu_like(s: str) -> bool:
+        t = s.lower()
+        return ("celex:" in t) or (" rl " in t) or ("richtlinie (eu)" in t) or ("verordnung (eu)" in t) or ("aeuv" in t) or ("tfeu" in t) or bool(re.search(r"\bvo\b|\brl\b", t))
+    def _de_like(s: str) -> bool:
+        return ("§" in s) or bool(re.search(r"\bgg\b|\bbgb\b|\bbsig\b|\bksg\b|\bgwb\b", s.lower()))
+    eu_hint = _eu_like(prompt)
+    de_hint = _de_like(prompt)
+    collections: List[str] = []
+    if eu_hint and not de_hint:
+        collections = ["eu_law"]
+    elif de_hint and not eu_hint:
+        collections = ["bundesgesetze"]
+    else:
+        collections = ["bundesgesetze", "eu_law"]
+    return {"intent": intent, "queries": out[:8], "payload_filter": filt, "collections_hint": collections}
 
 

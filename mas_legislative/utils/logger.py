@@ -375,6 +375,11 @@ class AgentLogger:
         # Emit a compact one-liner for machine-parsing
         self._print_with_indent(f"DURATION_MINUTES={total_minutes:.3f}", 1)
         self._print_with_indent(f"{Colors.CYAN}🏁 Completed at:{Colors.RESET} {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", 1)
+        try:
+            from mas_legislative.config import REPORT_MIN_CRR, REPORT_MIN_DEA
+            self._print_with_indent(f"Gating thresholds — CRR>={REPORT_MIN_CRR}, DEA>={REPORT_MIN_DEA}", 1)
+        except Exception:
+            pass
         
         print(f"{Colors.BRIGHT_GREEN}{'='*80}{Colors.RESET}\n")
 
