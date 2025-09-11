@@ -64,8 +64,9 @@ flowchart TD
   C --> D
   D --> CAL["Online Cross‑Agent Guidance"]
   CAL --> E["Agents: Collision/Constitution/Delegation/Temporal/Structure/Language"]
-  E --> F["Judge: Guidance + Retrieval Plan"]
-  F --> G["Phase‑1 Validation: Evidence + Hierarchy"]
+  E --> GATE["CoVe Gate + Retry Budget"]
+  GATE --> F["Judge: Guidance + Retrieval Plan"]
+  F --> G["Phase‑1 Validation: Evidence + Hierarchy + Consensus Stop"]
   G --> H["Explainer: Report (MD/PDF) + Evidence Rendering"]
 ```
 
@@ -1197,10 +1198,10 @@ Mini‑flow: Agent step with CoVe & budget
 flowchart TD
   A[Agent produces finding] --> B{CoVe Gate}
   B -- stop --> C[Accept finding; no retry]
-  B -- continue/escalate --> D{Budget left\nAND Δconf ≤ τ?}
-  D -- yes --> E[Schedule targeted retrieval\n(pending_retrieval_plan)]
+  B -- continue/escalate --> D{Budget left AND delta_conf <= tau?}
+  D -- yes --> E[Schedule targeted retrieval<br/>pending_retrieval_plan]
   D -- no --> F[Block retry]
-  E --> G[Judge/Validate]
+  E --> G[Judge / Validate]
   C --> G
   F --> G
 ```
@@ -1208,10 +1209,10 @@ flowchart TD
 Mini‑flow: Validation with consensus early‑stop
 ```mermaid
 flowchart LR
-  V[validate_findings] --> S[Build signatures\n(issue|citation|type)]
-  S --> R{Top signature ratio ≥\nCONSENSUS_STOP_TAU?}
-  R -- yes --> X[early_exit=True → report]
-  R -- no --> Y[Anchor coverage → Verification]
+  V[validate_findings] --> S[Build signatures<br/>issue / citation / type]
+  S --> R{Top signature ratio >=<br/>CONSENSUS_STOP_TAU?}
+  R -- yes --> X[early_exit = true -> report]
+  R -- no --> Y[Anchor coverage -> Verification]
 ```
 
 

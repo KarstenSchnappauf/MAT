@@ -56,7 +56,7 @@ logs/
 # Generated reports
 
 reports/web_snapshots
-reports/telemetry
+reports/telemetry/splade_cache
 reports/audit
 
 # Temporary files
@@ -80,3 +80,8 @@ datasets/
 
 reports/audit_20250907.jsonl
 reports/audit/*.jsonl
+
+# Audit artifacts (large, non-source)
+reports/audit/*.jsonl
+reports/*.jsonl
+audit_*.jsonl
