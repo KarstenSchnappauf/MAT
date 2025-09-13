@@ -87,6 +87,8 @@ class AgentScratchpad(BaseModel):
     performance_metrics: Dict[str, Any] = {}
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)
+    # Harmonization profile produced by AdvancedHarmonizationAgent
+    harmonization_profile: Dict[str, Any] = {}
 
 # ==========================================================
 # Evidence and Retrieval typing aligned with Qdrant collections

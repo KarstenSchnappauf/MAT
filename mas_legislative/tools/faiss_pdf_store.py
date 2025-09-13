@@ -50,24 +50,47 @@ def _faiss_index_worker(json_path: str, out_dir: str, model: str, api_key: str, 
 
     Reads a JSON list of {text, metadata} and writes a FAISS store to out_dir.
     """
-    import json as j
-    from langchain_community.vectorstores import FAISS as _FAISS
-    from langchain.schema import Document as _Doc
-    from langchain_openai import OpenAIEmbeddings as _Emb
+    import os as _os
+    import json as _j
+    import traceback as _tb
     try:
+        # Stabilize thread settings to avoid OpenMP collisions on macOS
+        _os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+        _os.environ.setdefault("OMP_NUM_THREADS", "1")
+        _os.environ.setdefault("VECLIB_MAXIMUM_THREADS", "1")
+        _os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+        _os.environ.setdefault("MKL_NUM_THREADS", "1")
+        _os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
+        # Ensure output directory exists
+        try:
+            _os.makedirs(out_dir, exist_ok=True)
+        except Exception:
+            pass
+
+        # Imports inside worker to keep parent process clean
         try:
             import faiss as _f
             try:
                 _f.omp_set_num_threads(1)
             except Exception:
                 pass
-        except Exception:
-            pass
+        except Exception as _fe:
+            import sys as _s
+            print(f"[FAISS_WORKER_ERROR] faiss import failed: {_fe}", file=_s.stderr)
+            raise
+
+        from langchain_community.vectorstores import FAISS as _FAISS
+        from langchain.schema import Document as _Doc
+        from langchain_openai import OpenAIEmbeddings as _Emb
+
+        # Load payload
         with open(json_path, "r", encoding="utf-8") as rf:
-            raw = j.load(rf)
+            raw = _j.load(rf)
         docs = [_Doc(page_content=it.get("text", ""), metadata=it.get("metadata", {})) for it in raw]
         emb = _Emb(model=model, openai_api_key=api_key)
-        # Simple chunked build inside worker to respect token budgets
+
+        # Chunked build to respect token/char budgets
         MAX = int(batch_chars)
         batches: list[list[_Doc]] = []
         cur: list[_Doc] = []
@@ -85,14 +108,18 @@ def _faiss_index_worker(json_path: str, out_dir: str, model: str, api_key: str, 
             batches.append(cur)
         if not batches:
             return  # nothing to do
+
+        # Build and save index
         vs = _FAISS.from_documents(batches[0], emb)
         for b in batches[1:]:
             bs = _FAISS.from_documents(b, emb)
             vs.merge_from(bs)
         vs.save_local(out_dir)
+
     except Exception as _err:
         import sys as _s
         print(f"[FAISS_WORKER_ERROR] {_err}", file=_s.stderr)
+        _tb.print_exc(file=_s.stderr)
         raise
 
 

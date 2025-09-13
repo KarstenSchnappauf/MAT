@@ -30,6 +30,8 @@ transformers>=4.41.0
 sacrebleu>=2.4.0
 torch>=2.2.0
 scipy>=1.11.0
+# Optional: BGE FlagReranker for high-quality reranking (preferred when available)
+FlagEmbedding>=1.2.9
 # Optional: ColBERT sidecar for late interaction reranking (inference without index)
 colbert-ai>=0.2.19
 # Optional: rank-bm25 for lightweight BM25 scoring over Top-N (no Lucene index)

@@ -55,7 +55,7 @@ ENABLE_REFLECTION = int(os.getenv("ENABLE_REFLECTION", "1"))
 
 # Enhanced reasoning and reflection settings
 ENHANCED_REFLECTION = int(os.getenv("ENHANCED_REFLECTION", "1"))  # Enable multi-iteration reflection
-MAX_REFLECTION_ITERATIONS = int(os.getenv("MAX_REFLECTION_ITERATIONS", "3"))  # Max reflection cycles
+MAX_REFLECTION_ITERATIONS = int(os.getenv("MAX_REFLECTION_ITERATIONS", "2"))  # Max reflection cycles
 DYNAMIC_CONFIDENCE_THRESHOLDS = int(os.getenv("DYNAMIC_CONFIDENCE_THRESHOLDS", "1"))  # Adaptive thresholds
 O3_SELF_CRITIQUE = int(os.getenv("O3_SELF_CRITIQUE", "1"))  # Use O3 for self-critique
 REASONING_TRACE_LOGGING = int(os.getenv("REASONING_TRACE_LOGGING", "1"))  # Log reasoning traces
@@ -65,7 +65,7 @@ REFLECTION_CONFIDENCE_IMPROVEMENT_THRESHOLD = float(os.getenv("REFLECTION_CONFID
 REFLECTION_CITATION_IMPROVEMENT_THRESHOLD = int(os.getenv("REFLECTION_CITATION_IMPROVEMENT_THRESHOLD", "1"))
 
 # Dual-evidence settings
-EVIDENCE_WINDOW_TOKENS = int(os.getenv("EVIDENCE_WINDOW_TOKENS", "40"))
+EVIDENCE_WINDOW_TOKENS = int(os.getenv("EVIDENCE_WINDOW_TOKENS", "80"))
 EVIDENCE_FUZZY_THRESHOLD = float(os.getenv("EVIDENCE_FUZZY_THRESHOLD", "0.72"))
 EVIDENCE_FUZZY_THRESHOLD_RN = float(os.getenv("EVIDENCE_FUZZY_THRESHOLD_RN", "0.62"))
 REQUIRE_PINPOINT_IN_QUERY = int(os.getenv("REQUIRE_PINPOINT_IN_QUERY", "1"))
@@ -106,30 +106,30 @@ ENABLE_RERANKER = int(os.getenv("ENABLE_RERANKER", "1"))
 # multiple OpenMP runtimes within the main analysis process (macOS/libomp safety)
 RERANKER_IN_SUBPROCESS = int(os.getenv("RERANKER_IN_SUBPROCESS", "1"))
 RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-large")
-RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "40"))
+RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "8"))
 
 # PDF-specific reranker pool (falls back to global TopN)
 PDF_RERANKER_TOPN = int(os.getenv("PDF_RERANKER_TOPN", str(RERANKER_TOPN)))
 
 # Optional advanced retrieval arms (hybrid enhancements)
-ENABLE_SPLADE = int(os.getenv("ENABLE_SPLADE", "1"))  # lexical expansion (SPLADE-like)
+ENABLE_SPLADE = int(os.getenv("ENABLE_SPLADE", "0"))  # lexical expansion (SPLADE-like)
 SPLADE_EXPANSION_STRENGTH = float(os.getenv("SPLADE_EXPANSION_STRENGTH", "0.3"))
-ENABLE_COLBERT = int(os.getenv("ENABLE_COLBERT", "1"))  # late-interaction rerank (ColBERT-like)
+ENABLE_COLBERT = int(os.getenv("ENABLE_COLBERT", "0"))  # late-interaction rerank (ColBERT-like)
 COLBERT_TOPN = int(os.getenv("COLBERT_TOPN", "100"))
 
 # FAISS PDF indexing master switch (1=enabled, 0=disabled)
 ENABLE_PDF_FAISS_INDEXING = int(os.getenv("ENABLE_PDF_FAISS_INDEXING", "1"))
 
 # Anchor-aware boosting knobs for PDF hybrid search
-PDF_ANCHOR_EXACT_BOOST = float(os.getenv("PDF_ANCHOR_EXACT_BOOST", "0.18"))
-PDF_ANCHOR_WINDOW_BOOST = float(os.getenv("PDF_ANCHOR_WINDOW_BOOST", "0.08"))
-PDF_ANCHOR_TITLE_BOOST = float(os.getenv("PDF_ANCHOR_TITLE_BOOST", "0.04"))
+PDF_ANCHOR_EXACT_BOOST = float(os.getenv("PDF_ANCHOR_EXACT_BOOST", "0.25"))
+PDF_ANCHOR_WINDOW_BOOST = float(os.getenv("PDF_ANCHOR_WINDOW_BOOST", "0.12"))
+PDF_ANCHOR_TITLE_BOOST = float(os.getenv("PDF_ANCHOR_TITLE_BOOST", "0.06"))
 
 # Performance knobs for PDF FAISS preprocessing
 PDF_CHUNK_BATCH_CHARS = int(os.getenv("PDF_CHUNK_BATCH_CHARS", str(200000 * 4)))  # ~800k chars default
 ENABLE_PDF_ANCHOR_WINDOWS = int(os.getenv("ENABLE_PDF_ANCHOR_WINDOWS", "1"))
-PDF_ANCHOR_WINDOWS_MAX = int(os.getenv("PDF_ANCHOR_WINDOWS_MAX", "300"))
-PDF_INDEX_IN_SUBPROCESS = int(os.getenv("PDF_INDEX_IN_SUBPROCESS", "1"))  # isolate to avoid OpenMP collisions
+PDF_ANCHOR_WINDOWS_MAX = int(os.getenv("PDF_ANCHOR_WINDOWS_MAX", "220"))
+PDF_INDEX_IN_SUBPROCESS = int(os.getenv("PDF_INDEX_IN_SUBPROCESS", "1"))  # use subprocess with hardened worker (macOS-safe)
 
 # Optional layout-aware PDF anchoring (layoutlm-like)
 ENABLE_LAYOUTLM = int(os.getenv("ENABLE_LAYOUTLM", "0"))
@@ -140,13 +140,13 @@ LAYOUTLM_SENTENCE_WINDOW = int(os.getenv("LAYOUTLM_SENTENCE_WINDOW", "1"))  # be
 # ------------------------------
 ENABLE_QUERY_PLANNER = int(os.getenv("ENABLE_QUERY_PLANNER", "1"))
 QUERY_LOW_SCORE_TAU = float(os.getenv("QUERY_LOW_SCORE_TAU", "0.25"))  # reformulate if top normalized < tau
-ENABLE_RECITAL_ANNEX_HOPS = int(os.getenv("ENABLE_RECITAL_ANNEX_HOPS", "1"))
-ENABLE_EUROVOC_EXPANSION = int(os.getenv("ENABLE_EUROVOC_EXPANSION", "1"))
+ENABLE_RECITAL_ANNEX_HOPS = int(os.getenv("ENABLE_RECITAL_ANNEX_HOPS", "0"))
+ENABLE_EUROVOC_EXPANSION = int(os.getenv("ENABLE_EUROVOC_EXPANSION", "0"))
 EUROVOC_MAX_TERMS = int(os.getenv("EUROVOC_MAX_TERMS", "6"))
-ENABLE_ONTOLOGY_HEURISTICS = int(os.getenv("ENABLE_ONTOLOGY_HEURISTICS", "1"))  # LKIF/LegalRuleML-like rules
+ENABLE_ONTOLOGY_HEURISTICS = int(os.getenv("ENABLE_ONTOLOGY_HEURISTICS", "0"))  # LKIF/LegalRuleML-like rules
 ENABLE_DOCTRINE_SEEDS = int(os.getenv("ENABLE_DOCTRINE_SEEDS", "1"))
 ENABLE_INTENT_MONITORING = int(os.getenv("ENABLE_INTENT_MONITORING", "1"))
-INTENT_REFORMULATION_MAX = int(os.getenv("INTENT_REFORMULATION_MAX", "2"))
+INTENT_REFORMULATION_MAX = int(os.getenv("INTENT_REFORMULATION_MAX", "1"))
 
 # HyDE (Hypothetical Document Embeddings) — ENHANCED for maximum RFI
 # - ENABLE_HYDE: master toggle (FORCED ON for RFI)
@@ -195,13 +195,13 @@ RETRIEVAL_PROFILES = {
     },
     # Intelligent mode: tight, judge-driven micro-retries with selective escalation
     "intelligent": {
-        "top_k_per_collection": 6,
+        "top_k_per_collection": 3,
         "hybrid_prefetch_multiplier": 1,
         "enable_reranker": True,
-        "reranker_topn": 16,
+        "reranker_topn": 8,
         "enable_dense_cosine_rescore": True,
         "rerank_passes": 1,
-        "max_retries": 2,
+        "max_retries": 3,
         "enable_deep_web": False,
         "pdf_top_k": 8,
     },
@@ -215,6 +215,45 @@ def get_retrieval_profile() -> dict:
     """
     mode = os.getenv("MAS_RETRIEVAL_MODE", DEFAULT_RETRIEVAL_MODE).lower()
     return RETRIEVAL_PROFILES.get(mode, RETRIEVAL_PROFILES["standard"])  # fallback to standard
+
+# Supervised retrieval controller: enable and per‑mode budgets
+# Ensures finite, agent‑monitored use of FAISS PDF search and Qdrant retrieval
+RETRIEVAL_SUPERVISOR_ENABLED = int(os.getenv("RETRIEVAL_SUPERVISOR_ENABLED", "1"))
+SUPERVISOR_BUDGETS = {
+    "standard": {
+        "pdf_search_calls": 24,
+        "qdrant_calls": 16,
+        "deep_web_calls": 2,
+        "stall_limit": 2,
+    },
+    "detailed": {
+        "pdf_search_calls": 48,
+        "qdrant_calls": 32,
+        "deep_web_calls": 4,
+        "stall_limit": 3,
+    },
+    "intelligent": {
+        "pdf_search_calls": 12,
+        "qdrant_calls": 10,
+        "deep_web_calls": 5,
+        "stall_limit": 2,
+    },
+}
+
+def get_supervisor_budget() -> dict:
+    mode = os.getenv("MAS_RETRIEVAL_MODE", DEFAULT_RETRIEVAL_MODE).lower()
+    return SUPERVISOR_BUDGETS.get(mode, SUPERVISOR_BUDGETS["standard"])  # fallback to standard
+
+# Optional per‑agent overrides (keys are canonical agent keys in the graph)
+# Example to customize later:
+# SUPERVISOR_AGENT_OVERRIDES = {
+#     "ConstitutionEUVerifier": {"qdrant_calls": 16, "pdf_search_calls": 6, "deep_web_calls": 3},
+#     "AdvancedLanguageReviewer": {"qdrant_calls": 4, "pdf_search_calls": 4, "deep_web_calls": 0},
+# }
+SUPERVISOR_AGENT_OVERRIDES: dict[str, dict] = {}
+
+def get_supervisor_agent_overrides() -> dict:
+    return SUPERVISOR_AGENT_OVERRIDES
 
 # Metadata filters for retrieval (Qdrant payload-based)
 # - LAW_HINT_FILTER: if a law abbreviation is detected in the query (e.g., KSG), enforce parent_law.law_abbreviation == hint for DE collection
@@ -242,10 +281,10 @@ COVE_CANONICAL_REQ = int(os.getenv("COVE_CANONICAL_REQ", "1"))
 
 # Agent-level retry budgeting (per agent within a run)
 # For intelligent mode the default is 2 as requested
-MAX_AGENT_RETRIES = int(os.getenv("MAX_AGENT_RETRIES", "2"))
+MAX_AGENT_RETRIES = int(os.getenv("MAX_AGENT_RETRIES", "3"))
 
 # Diminishing-returns threshold: stop when confidence improvement falls below this delta
-IMPROVEMENT_TAU = float(os.getenv("IMPROVEMENT_TAU", "0.07"))
+IMPROVEMENT_TAU = float(os.getenv("IMPROVEMENT_TAU", "0.1"))
 
 # Consensus early-stop threshold (share of produced agent findings that agree)
 CONSENSUS_STOP_TAU = float(os.getenv("CONSENSUS_STOP_TAU", "0.66"))
@@ -286,7 +325,7 @@ HDR_ART19_REQUIRED = int(os.getenv("HDR_ART19_REQUIRED", "1"))
 
 # Chunking
 MAX_CHUNK_TOKENS = 800
-CHUNK_OVERLAP = 80
+CHUNK_OVERLAP = 90
 
 # ContextGate (intra-PDF context filtering) and consensus controls
 # - PDF_MIN_NORM_SCORE: minimal normalized score (0..1) a PDF chunk must have to be included in agent context
@@ -332,7 +371,7 @@ EARLY_EXIT_RFI_TAU = float(os.getenv("EARLY_EXIT_RFI_TAU", "0.82"))
 EARLY_EXIT_PINPOINT_TAU = float(os.getenv("EARLY_EXIT_PINPOINT_TAU", "0.58"))
 EARLY_EXIT_CANONICAL_TAU = float(os.getenv("EARLY_EXIT_CANONICAL_TAU", "0.70"))
 EARLY_EXIT_UNSUPPORTED_MAX = float(os.getenv("EARLY_EXIT_UNSUPPORTED_MAX", "0.10"))
-ESCALATION_MAX_LEVEL = int(os.getenv("ESCALATION_MAX_LEVEL", "3"))
+ESCALATION_MAX_LEVEL = int(os.getenv("ESCALATION_MAX_LEVEL", "2"))
 
 # 3) Bayesian Optimization per Agent (Hyperparameter Tuner)
 BAYESIAN_TUNER_ENABLED = int(os.getenv("BAYESIAN_TUNER_ENABLED", "1"))
@@ -403,6 +442,7 @@ AGENT_MODEL_MAP = {
     "ADVANCED_LANGUAGE_REVIEWER": os.getenv("ADVANCED_LANGUAGE_REVIEWER_MODEL", "gpt-5"),
     "FUNDAMENTAL_RIGHTS_AGENT": os.getenv("FUNDAMENTAL_RIGHTS_AGENT_MODEL", "gpt-5"),
     "COMPETENCE_AGENT": os.getenv("COMPETENCE_AGENT_MODEL", "gpt-5"),
+    "ADVANCED_HARMONIZATION_AGENT": os.getenv("ADVANCED_HARMONIZATION_AGENT_MODEL", "gpt-5"),
     "EXPLAINER": os.getenv("EXPLAINER_MODEL", "gpt-5"),
 }
 
@@ -419,6 +459,7 @@ AGENT_EFFORT_MAP = {
     "ADVANCED_LANGUAGE_REVIEWER": os.getenv("ADVANCED_LANGUAGE_REVIEWER_EFFORT", "low"),
     "FUNDAMENTAL_RIGHTS_AGENT": os.getenv("FUNDAMENTAL_RIGHTS_AGENT_EFFORT", "low"),
     "COMPETENCE_AGENT": os.getenv("COMPETENCE_AGENT_EFFORT", "low"),
+    "ADVANCED_HARMONIZATION_AGENT": os.getenv("ADVANCED_HARMONIZATION_AGENT_EFFORT", "low"),
     "EXPLAINER": os.getenv("EXPLAINER_EFFORT", "high"),
 }
 
@@ -453,6 +494,7 @@ AGENT_COLLECTIONS_POLICY: dict[str, list[str]] = {
     "FUNDAMENTAL_RIGHTS_AGENT": [QDRANT_COLLECTION],
     # Kompetenz includes Bund/Länder/EU – allow both
     "COMPETENCE_AGENT": [QDRANT_COLLECTION, "eu_law"],
+    "ADVANCED_HARMONIZATION_AGENT": [QDRANT_COLLECTION, "eu_law"],
 }
 
 def _env_list(key: str) -> list[str]:

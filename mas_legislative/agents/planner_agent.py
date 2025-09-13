@@ -30,7 +30,8 @@ class AdvancedPlannerAgent(BaseAgent):
             "Gesetzesprüfung mit SCRATCHPAD-KOORDINATION. Du koordinierst:\n\n"
             
             "**VERFÜGBARE AGENTEN:**\n"
-            "- **AdvancedCollisionDetector**: Hauptkollisionserkennung (läuft IMMER zuerst)\n"
+            "- **AdvancedHarmonizationAgent**: EU-Harmonisierung (Voll-/Mindest-/gemischt) + Öffnungsklauseln (vor Kollision)\n"
+            "- **AdvancedCollisionDetector**: Hauptkollisionserkennung (läuft in der Regel zuerst; bei EU-Kontext nach Harmonization)\n"
             "- **ConstitutionEUVerifier**: Verfassungs- und EU-Rechtsprüfung\n"
             "- **FundamentalRightsAgent**: Grundrechte (Art. 1–19 GG), Verhältnismäßigkeit, Zitiergebot, Wesentlichkeit\n"
             "- **CompetenceAgent**: Kompetenzordnung Bund/Länder/EU (Art. 30, 70–74, 72, 23 GG; AEUV)\n"
@@ -46,8 +47,8 @@ class AdvancedPlannerAgent(BaseAgent):
             "- Custom Prompt wird an alle Agenten weitergereicht\n\n"
             
             "**KOLLISIONS-PRIORISIERUNG:**\n"
-            "1. CollisionDetector läuft IMMER zuerst (Baseline)\n"
-            "2. Weitere Agenten basierend auf erkannten Kollisionstypen\n"
+            "1. EU-Kontext erkannt → HarmonizationAgent vor CollisionDetector einplanen\n"
+            "2. CollisionDetector als Baseline direkt nach Harmonization (oder zuerst, wenn kein EU-Kontext)\n"
             "3. Bei EU-Bezug: ConstitutionEUVerifier mit hoher Priorität\n"
             "4. Bei Delegationskonflikten: DelegationChecker verstärkt\n\n"
             
@@ -244,6 +245,7 @@ class AdvancedPlannerAgent(BaseAgent):
                 
                 # Ensure preferred sequence (collision → constitution → delegation → temporal → structure → language)
                 preferred = [
+                    "AdvancedHarmonizationAgent",
                     "AdvancedCollisionDetector",
                     "ConstitutionEUVerifier",
                     "FundamentalRightsAgent",
@@ -281,13 +283,24 @@ class AdvancedPlannerAgent(BaseAgent):
                     "expected_complexity": planning_result.get("expected_complexity", research_mode),
                     "collection_weights": _pin_weights(planning_result.get("collections", collections))
                 }
-                # Ensure EU verifier is present when EU context is detected
+                # Ensure EU harmonization + verifier are present when EU context is detected
                 eu_context_text = f"{task} {document_preview or ''} {custom_prompt or ''}".lower()
                 eu_triggers = [
                     "eur-lex", "celex", "aeuv", "tfeu", "eugh", "ecli", "union law", "eu-recht", "eu recht",
                     "richtlinie", "verordnung", "directive", "regulation", "eu-norm", "eu norm", "grch", "grundrechtecharta"
                 ]
                 eu_context = ("eu_law" in result["collections"]) or any(t in eu_context_text for t in eu_triggers)
+                if eu_context and "AdvancedHarmonizationAgent" not in result["agent_sequence"]:
+                    seq = result["agent_sequence"]
+                    # place harmonization before collision if collision present; else prepend
+                    try:
+                        i = seq.index("AdvancedCollisionDetector")
+                        if i > 0:
+                            result["agent_sequence"] = seq[:i] + ["AdvancedHarmonizationAgent"] + seq[i:]
+                        else:
+                            result["agent_sequence"].insert(0, "AdvancedHarmonizationAgent")
+                    except ValueError:
+                        result["agent_sequence"].insert(0, "AdvancedHarmonizationAgent")
                 if eu_context and "ConstitutionEUVerifier" not in result["agent_sequence"]:
                     seq = result["agent_sequence"]
                     try:

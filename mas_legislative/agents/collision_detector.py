@@ -351,12 +351,20 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
         """Create specialized chain for EU collision analysis."""
         eu_collision_prompt = ChatPromptTemplate.from_messages([
             ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: EU-KOLLISIONEN\nFokussiere auf EU-Recht vs. deutsches Recht. Prüfe Anwendungsvorrang, Richtlinien-Umsetzung, Verordnungs-Überschneidungen."),
-            ("user", "DRAFT_CHUNK:\n{chunk}\n\nRETRIEVED_CONTEXT:\n{context}\n\nEU_CONTEXT:\n{eu_context}\n\nAnalysiere systematisch auf EU-Kollisionen.")
+            ("user", (
+                "DRAFT_CHUNK:\n{chunk}\n\nRETRIEVED_CONTEXT:\n{context}\n\nEU_CONTEXT:\n{eu_context}\n\n"
+                "HARMONIZATION_PROFILE:\n{harmonization_profile}\n\n"
+                "Beachte strikt: Wenn harmonisation_mode='full' (Vollharmonisierung) → nationale Abweichungen unzulässig, außer ausdrückliche Öffnung."
+                " Bei 'minimum' → Mindeststandard prüfen; strengere nationale Regeln grundsätzlich zulässig."
+                " Bei 'regulation' (Verordnung) → Abweichungen nur bei ausdrücklicher Öffnungspflicht zulässig."
+                " Analysiere systematisch auf EU-Kollisionen."
+            ))
         ])
         
         return (
             RunnablePassthrough.assign(
-                eu_context=lambda x: self._extract_eu_specific_context(x["context"])
+                eu_context=lambda x: self._extract_eu_specific_context(x["context"]),
+                harmonization_profile=lambda x: (getattr(x.get("scratchpad"), "harmonization_profile", {}) if x.get("scratchpad") else {})
             )
             | eu_collision_prompt
             | self.llm
@@ -1461,6 +1469,14 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 cfind = getattr(scratchpad, "collision_findings", []) or []
                 if isinstance(cfind, list) and cfind:
                     parts.append(f"collision_findings={len(cfind)}")
+            except Exception:
+                pass
+            try:
+                hprof = getattr(scratchpad, "harmonization_profile", {}) or {}
+                if isinstance(hprof, dict) and hprof.get("harmonisation_mode"):
+                    parts.append(
+                        f"harmonisation={str(hprof.get('harmonisation_mode')).lower()}; instr={str(hprof.get('instrument_type','')).lower()}"
+                    )
             except Exception:
                 pass
             try:

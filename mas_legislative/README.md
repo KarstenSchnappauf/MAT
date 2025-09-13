@@ -63,7 +63,7 @@ flowchart TD
   B --> D["Planner + Router"]
   C --> D
   D --> CAL["Online Cross‑Agent Guidance"]
-  CAL --> E["Agents: Collision/Constitution/Delegation/Temporal/Structure/Language"]
+  CAL --> E["Agents: Harmonization/Collision/Constitution/Delegation/Temporal/Structure/Language"]
   E --> GATE["CoVe Gate + Retry Budget"]
   GATE --> F["Judge: Guidance + Retrieval Plan"]
   F --> G["Phase‑1 Validation: Evidence + Hierarchy + Consensus Stop"]
@@ -135,7 +135,8 @@ Agent routing (collision‑first, with online guidance before selected agents):
 flowchart LR
   P["Planner"] --> R["Router"]
   R --> CAL["CrossAgentLearner Guidance"]
-  CAL --> C1["CollisionDetector"]
+  CAL --> H1["Harmonization"]
+  R --> CAL --> C1["CollisionDetector"]
   R --> CAL --> C2["Constitution/EU"]
   R --> CAL --> D1["Delegation"]
   R --> CAL --> T1["Temporal"]
@@ -1377,6 +1378,18 @@ The MAS Legislative system employs a sophisticated **3-stage workflow** with **7
   - Prompt‑Kerne: deterministische Weights; zentrale Reflection‑Steuerung; Plan nachvollziehbar loggen.
   - Outputs: `sequence`, `collection_weights`, `planning_reasoning`.
 
+- **HarmonizationAgent (EU Harmonisierungsgrad & Öffnungsklauseln)**
+  - Aufgaben: Rechtsakt‑Typ (Verordnung/Richtlinie/Entscheidung), Harmonisierungsmodus (Voll‑/Mindest‑/gemischt) und Öffnungsklauseln erkennen; CELEX‑Verweise und Pinpoints (Art./Abs./Erwägungsgrund) mitführen; Profil an nachgelagerte Agenten propagieren.
+  - Prompt‑Kerne: Originalzitate (Art./Erwägungsgrund) aus EUR‑Lex‑Kontext; Art. 288 AEUV (Verordnung: unmittelbare Geltung); Vollharmonisierungssignale (z. B. UCPD/CRD Art. 4 „Member States shall not maintain or introduce … provisions diverging …”); Mindestharmonisierung (z. B. 93/13/EWG Art. 8; 2003/88/EG Art. 15 „more favourable/stricter provisions“); sektorale Öffnungen (Art. 193 AEUV Umwelt).
+  - Outputs: `details.harmonization_profile = {instrument_type, harmonisation_mode, opening_clauses[], scope, celex_refs[]}`; Finding (type=note) mit `citations`.
+  - Begründung (APA):
+    - TFEU Art. 288: „A regulation … shall be binding in its entirety and directly applicable …” (`https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:12008E288`).
+    - UCPD Art. 4 (Vollharmonisierung): „Member States shall not maintain or introduce … provisions diverging …” (Directive 2005/29/EC, CELEX:32005L0029).
+    - CRD Art. 4 (Vollharmonisierung): „Member States shall not maintain or introduce …” (Directive 2011/83/EU, CELEX:32011L0083).
+    - WTD Art. 15 (Mindestharmonisierung): „… right to apply or introduce more favourable provisions …” (Directive 2003/88/EC, CELEX:32003L0088).
+    - AEUV Art. 193 (Umwelt‑Öffnung): „… more stringent protective measures …” (CELEX:12008E193).
+    - EuGH C‑261/07 (VTB‑VAB): UCPD als Vollharmonisierung bestätigt (CELEX:62007CJ0261).
+
 - **CollisionDetector (Core)**
   - Aufgaben: Erstprüfung auf vertical/horizontal/cross‑system; Prinzipien lex superior/specialis/posterior; Basisbefunde.
   - Prompt‑Kerne: Pinpoint‑Pflicht; `details.norm_evidence` oder `(evidence_snippet, evidence_url)`; Canonicals; whitelist‑Websuche bei Low‑Conf.
@@ -1902,7 +1915,9 @@ flowchart TD
   V["Phase‑1 Validation"]
 
   %% Core path
-  D --> ACD["CollisionDetector"]
+  D --> HAM["HarmonizationAgent"]
+  R --> HAM --> J --> R
+  R --> ACD["CollisionDetector"]
   R --> ACD --> J --> R
   %% Judge executes retrieval_plan (if present) before next routing
   J --> P["Execute guidance.retrieval_plan\n(queries, collections, top_k, reranker/meta filters)"] --> R
@@ -1918,6 +1933,7 @@ flowchart TD
   R --> V
 
   %% Clickable nodes
+  click HAM href "mas_legislative/agents/harmonization_agent.py" "Open harmonization_agent.py"
   click ACD href "mas_legislative/agents/collision_detector.py" "Open collision_detector.py"
   click CEV href "mas_legislative/agents/constitution_eu_verifier.py" "Open constitution_eu_verifier.py"
   click DEL href "mas_legislative/agents/delegation_checker.py" "Open delegation_checker.py"
@@ -1931,6 +1947,7 @@ flowchart TD
 | Node | Zweck | Link |
 |------|-------|------|
 | CollisionDetector | Primäre Kollisionsanalyse | `mas_legislative/agents/collision_detector.py` |
+| HarmonizationAgent | Ermittelt Voll-/Mindestharmonisierung, Öffnungsklauseln | `mas_legislative/agents/harmonization_agent.py` |
 | ConstitutionEUVerifier | Verfassung/EU‑Konformität | `mas_legislative/agents/constitution_eu_verifier.py` |
 | DelegationChecker | Art. 80 GG (Inhalt/Zweck/Ausmaß) | `mas_legislative/agents/delegation_checker.py` |
 | TemporalAgent | Lex posterior, Übergänge, Fristen | `mas_legislative/agents/temporal_agent.py` |
@@ -3138,6 +3155,36 @@ export CONSENSUS_CONFIDENCE_BOOST=0.1
 ### Konfiguration (env in `config.py`)
 - Reranker: `ENABLE_RERANKER=1`, `RERANKER_MODEL="BAAI/bge-reranker-large"`, `RERANKER_TOPN=50`.
 - Filter: `ENABLE_META_FILTERS=1`, `LAW_HINT_FILTER=1`, `CELEX_FILTER=1`, `NEGATIVE_BOILERPLATE=1`, `AS_OF_DATE=` (optional `YYYY-MM-DD`).
+
+#### MAS Legislative Konfiguration — Retrieval- und Eval‑Loop‑Settings
+
+- Retrieval‑Profile (`MAS_RETRIEVAL_MODE`): steuern die Retrieval‑Intensität. Profile sind in `RETRIEVAL_PROFILES` definiert und werden von `tools/retrieval.py` automatisch angewendet.
+  - Modi: `standard`, `detailed`, `intelligent`.
+  - Schlüsselfelder pro Profil: `top_k_per_collection`, `hybrid_prefetch_multiplier`, `enable_reranker`, `reranker_topn`, `enable_dense_cosine_rescore`, `rerank_passes`, `max_retries` (Retrieval‑Neuversuche pro Agent‑Run), `enable_deep_web`, `pdf_top_k`.
+  - Beispiel (intelligent — knapp, ohne Deep‑Web):
+    - `top_k_per_collection=6`, `hybrid_prefetch_multiplier=1`, `enable_reranker=true`, `reranker_topn=8`, `rerank_passes=1`, `max_retries=1`, `enable_deep_web=false`, `pdf_top_k=8`.
+
+- Eval‑Loop/Micro‑Retries (Judge‑gesteuert): limitiert über `MAX_AGENT_RETRIES` und `IMPROVEMENT_TAU` (Retry nur bei erwartetem Gewinn ≥ Tau). Gilt nach jeder Agenten‑Ausgabe vor einem erneuten Lauf.
+
+- Nützliche Schwellwerte:
+  - `WEB_FALLBACK_MIN_CONF`: Konfidenz‑Schwelle für Web‑Fallback im Retrieval.
+  - `CONSENSUS_CONFIDENCE_BOOST`: Additiver Confidence‑Boost bei Konsens mehrerer Findings.
+
+Beispiele (Shell):
+```bash
+# Profil empfehlen (präzise, sparsam):
+export MAS_RETRIEVAL_MODE=intelligent
+
+# Judge‑gestützte Agent‑Retries (max. eine Wiederholung):
+export MAX_AGENT_RETRIES=1
+export IMPROVEMENT_TAU=0.07
+
+# Optional: konservativer Web‑Fallback und moderater Konsens‑Boost
+export WEB_FALLBACK_MIN_CONF=0.50
+export CONSENSUS_CONFIDENCE_BOOST=0.10
+```
+
+Kurzrationale (APA): Cross‑Encoder‑Reranking erhöht die Top‑K‑Präzision (Nogueira & Cho, 2019; Thakur et al., 2021). Evidenz‑geführte Generate→Critique→Retrieve‑Schleifen steigern Faktentreue, wenn Retries an Evidenz‑Zuwachs gekoppelt sind (Asai et al., 2023).
 
 ### Evidenz aus der Literatur (APA)
 - Nogueira, R., & Cho, K. (2019). Passage re-ranking with BERT. arXiv:1901.04085. — Zeigt, dass Cross‑Encoder‑Reranking die Präzision auf Top‑K signifikant steigert, wenn ein schneller Erstabruf vorangestellt ist.

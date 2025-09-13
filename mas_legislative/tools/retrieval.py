@@ -564,16 +564,61 @@ def _get_reranker():
 
 def _apply_reranker(query: str, results: List[Dict], top_k: int = 20) -> List[Dict]:
     """
-    Apply reranker to results with fallback to original results if reranking fails.
+    Prefer FlagReranker/CrossEncoder for all agents; fall back to injection hook, then score sort.
     """
     try:
-        # Try to use the existing reranker
+        if not results:
+            return []
+        # 1) Built-in reranker (BGE FlagReranker or CrossEncoder)
+        rk = _get_reranker()
+        if rk is not None:
+            try:
+                # Candidate pool: profile TopN or 2x top_k, bounded by result length
+                cand = max(top_k * 2, int(globals().get("RERANKER_TOPN", top_k)))
+                cand = min(len(results), max(1, cand))
+                pairs = []
+                for r in results[:cand]:
+                    txt = (r.get("content", "") or "")
+                    if len(txt) > 800:
+                        txt = txt[:800]
+                    pairs.append((query, txt))
+                scores = None
+                method = "unknown"
+                if hasattr(rk, "compute_score"):
+                    method = "FlagReranker"
+                    scores = rk.compute_score(pairs, normalize=True)
+                elif hasattr(rk, "predict"):
+                    method = "CrossEncoder"
+                    scores = rk.predict(pairs)
+                if scores is not None and len(scores) > 0:
+                    zs = list(zip(results[:len(scores)], [float(s) for s in scores]))
+                    zs.sort(key=lambda x: x[1], reverse=True)
+                    out = [r for (r, _) in zs][:top_k]
+                    # Diagnostics
+                    try:
+                        from mas_legislative.tools.retrieval import embed_text as _emb
+                        import numpy as _np
+                        qv = _np.array(_emb(query), dtype=_np.float32)
+                        def _cos(a, b):
+                            na = float(_np.linalg.norm(a) + 1e-8); nb = float(_np.linalg.norm(b) + 1e-8)
+                            return float(_np.dot(a, b) / (na * nb))
+                        top_texts = [r.get("content", "") for r in out[:3]]
+                        top_vecs = [_np.array(_emb(t), dtype=_np.float32) if t else _np.zeros_like(qv) for t in top_texts]
+                        top_cos = [_cos(qv, v) for v in top_vecs]
+                        logger.log_agent_output("RETRIEVAL", "reranker_top_cos", {
+                            "top_cos": top_cos, "top_k": top_k, "method": method
+                        })
+                    except Exception:
+                        pass
+                    return out
+            except Exception as e:
+                logger.log_error("RETRIEVAL", e, {"action": "apply_reranker_failed"})
+        # 2) Injection hook (kept for compatibility)
         if hasattr(sys.modules.get(__name__), 'rerank_results'):
             before = results[:min(5, len(results))]
             reranked = rerank_results({"results": results}, top_k=top_k)
             after = reranked.get("results", results)
             try:
-                # Log top_cos diagnostics (cosine between query embedding and top reranked content)
                 from mas_legislative.tools.retrieval import embed_text as _emb
                 import numpy as _np
                 qv = _np.array(_emb(query), dtype=_np.float32)
@@ -588,28 +633,27 @@ def _apply_reranker(query: str, results: List[Dict], top_k: int = 20) -> List[Di
                     "top_k": top_k,
                     "before_top_score": before[0].get("score", 0.0) if before else None,
                     "after_top_score": after[0].get("score", 0.0) if after else None,
+                    "method": "injection"
                 })
             except Exception:
                 pass
             return after
-        else:
-            # Fallback: simple sorting by score
-            sorted_res = sorted(results, key=lambda x: x.get("score", 0), reverse=True)[:top_k]
-            try:
-                # Even in fallback, emit top_cos approximations (using content embeddings)
-                from mas_legislative.tools.retrieval import embed_text as _emb
-                import numpy as _np
-                qv = _np.array(_emb(query), dtype=_np.float32)
-                top_texts = [r.get("content", "") for r in sorted_res[:3]]
-                top_vecs = [_np.array(_emb(t), dtype=_np.float32) if t else _np.zeros_like(qv) for t in top_texts]
-                def _cos(a, b):
-                    na = float(_np.linalg.norm(a) + 1e-8); nb = float(_np.linalg.norm(b) + 1e-8)
-                    return float(_np.dot(a, b) / (na * nb))
-                top_cos = [_cos(qv, v) for v in top_vecs]
-                logger.log_agent_output("RETRIEVAL", "reranker_top_cos_fallback", {"top_cos": top_cos, "top_k": top_k})
-            except Exception:
-                pass
-            return sorted_res
+        # 3) Fallback: score sort + cosine diagnostics
+        sorted_res = sorted(results, key=lambda x: x.get("score", 0), reverse=True)[:top_k]
+        try:
+            from mas_legislative.tools.retrieval import embed_text as _emb
+            import numpy as _np
+            qv = _np.array(_emb(query), dtype=_np.float32)
+            top_texts = [r.get("content", "") for r in sorted_res[:3]]
+            top_vecs = [_np.array(_emb(t), dtype=_np.float32) if t else _np.zeros_like(qv) for t in top_texts]
+            def _cos(a, b):
+                na = float(_np.linalg.norm(a) + 1e-8); nb = float(_np.linalg.norm(b) + 1e-8)
+                return float(_np.dot(a, b) / (na * nb))
+            top_cos = [_cos(qv, v) for v in top_vecs]
+            logger.log_agent_output("RETRIEVAL", "reranker_top_cos_fallback", {"top_cos": top_cos, "top_k": top_k})
+        except Exception:
+            pass
+        return sorted_res
     except Exception as e:
         logger.error(f"Reranking failed: {str(e)}, returning original results")
         return results[:top_k]

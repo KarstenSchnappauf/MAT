@@ -40,6 +40,7 @@ from mas_legislative.agents.planner_agent import AdvancedPlannerAgent
 from mas_legislative.agents.base import Finding, ConfidenceMetrics, AgentScratchpad
 from mas_legislative.config import TOP_K, QDRANT_COLLECTION, get_retrieval_profile
 from mas_legislative.agents.constitution_eu_verifier import ConstitutionEUVerifier
+from mas_legislative.agents.harmonization_agent import AdvancedHarmonizationAgent
 from mas_legislative.agents.collision_detector import AdvancedCollisionDetector
 from mas_legislative.agents.delegation_checker import AdvancedDelegationChecker
 from mas_legislative.agents.temporal_agent import AdvancedTemporalLogicAgent
@@ -69,6 +70,108 @@ from mas_legislative.tools.norm_normalizer import (
 from mas_legislative.utils.prompt_loader import load_prompt, get_prompt_info
 import re
 
+# Lightweight Retrieval Supervisor to govern FAISS/Qdrant usage per run
+class _RetrievalSupervisor:
+    def __init__(self, state_ref):
+        self._state = state_ref
+        try:
+            from mas_legislative.config import (
+                RETRIEVAL_SUPERVISOR_ENABLED,
+                get_supervisor_budget,
+                get_supervisor_agent_overrides,
+            )
+            self.enabled = bool(int(RETRIEVAL_SUPERVISOR_ENABLED))
+            self.base_budget = dict(get_supervisor_budget())
+            self.overrides = dict(get_supervisor_agent_overrides())
+        except Exception:
+            self.enabled = True
+            self.base_budget = {"pdf_search_calls": 24, "qdrant_calls": 16, "deep_web_calls": 2, "stall_limit": 2}
+            self.overrides = {}
+        # Per-agent counters and progress
+        self.counters = {}
+        self._last_quality = {}
+        self._stalls = {}
+
+    def _budget_for(self, agent: str) -> dict:
+        b = dict(self.base_budget)
+        if isinstance(self.overrides, dict) and agent in self.overrides:
+            try:
+                ob = self.overrides.get(agent) or {}
+                for k, v in ob.items():
+                    b[k] = v
+            except Exception:
+                pass
+        return b
+
+    def _quality(self) -> float:
+        # Use RFI bundle or fallback to PAC as quality proxy
+        try:
+            rfi = (self._state.get("rfi_metrics") or {}).copy()
+            if not rfi:
+                from mas_legislative.tools.rfi_metrics import compute_rfi_from_state as _rfi
+                rfi = _rfi(self._state) or {}
+            # Composite proxy: balanced of PAC and DEA when available
+            pac = float(rfi.get("PAC", 0.0) or 0.0)
+            dea = float(rfi.get("DEA", 0.0) or 0.0)
+            return (pac + dea) / 2.0 if (pac or dea) else pac
+        except Exception:
+            return 0.0
+
+    def _record_progress(self, agent: str):
+        cur = self._quality()
+        if agent not in self._last_quality:
+            self._last_quality[agent] = cur
+            self._stalls[agent] = 0
+            return
+        # Consider progress if quality improves >= 0.01
+        if cur >= (self._last_quality[agent] + 0.01):
+            self._stalls[agent] = 0
+            self._last_quality[agent] = cur
+        else:
+            self._stalls[agent] = int(self._stalls.get(agent, 0)) + 1
+
+    def allow_pdf(self, agent: str = "SYSTEM") -> bool:
+        if not self.enabled:
+            return True
+        c = self.counters.setdefault(agent, {"pdf_search_calls": 0, "qdrant_calls": 0, "deep_web_calls": 0})
+        b = self._budget_for(agent)
+        if c["pdf_search_calls"] >= int(b.get("pdf_search_calls", 24)):
+            return False
+        if int(self._stalls.get(agent, 0)) >= int(b.get("stall_limit", 2)):
+            return False
+        c["pdf_search_calls"] += 1
+        return True
+
+    def allow_qdrant(self, agent: str = "SYSTEM") -> bool:
+        if not self.enabled:
+            return True
+        c = self.counters.setdefault(agent, {"pdf_search_calls": 0, "qdrant_calls": 0, "deep_web_calls": 0})
+        b = self._budget_for(agent)
+        if c["qdrant_calls"] >= int(b.get("qdrant_calls", 16)):
+            return False
+        if int(self._stalls.get(agent, 0)) >= int(b.get("stall_limit", 2)):
+            return False
+        c["qdrant_calls"] += 1
+        return True
+
+    def allow_web(self, agent: str = "SYSTEM") -> bool:
+        if not self.enabled:
+            return True
+        c = self.counters.setdefault(agent, {"pdf_search_calls": 0, "qdrant_calls": 0, "deep_web_calls": 0})
+        b = self._budget_for(agent)
+        if c["deep_web_calls"] >= int(b.get("deep_web_calls", 2)):
+            return False
+        if int(self._stalls.get(agent, 0)) >= int(b.get("stall_limit", 2)):
+            return False
+        c["deep_web_calls"] += 1
+        return True
+
+    def mark_progress(self, agent: str = "SYSTEM") -> None:
+        try:
+            self._record_progress(agent)
+        except Exception:
+            pass
+
 # Typed graph state to avoid root-channel multi-writes
 class GraphState(TypedDict, total=False):
     pdf_path: str
@@ -96,6 +199,7 @@ class GraphState(TypedDict, total=False):
 # Instantiate only canonical keys to avoid duplicate initialization logs.
 AGENT_MAP = {
     "ConstitutionEUVerifier": ConstitutionEUVerifier(),
+    "AdvancedHarmonizationAgent": AdvancedHarmonizationAgent(),
     "AdvancedCollisionDetector": AdvancedCollisionDetector(),
     "AdvancedDelegationChecker": AdvancedDelegationChecker(),
     "AdvancedTemporalLogicAgent": AdvancedTemporalLogicAgent(),
@@ -108,6 +212,7 @@ AGENT_MAP = {
 # Canonical agent keys and legacy alias mapping are required in several phases
 # Define them at module scope to avoid runtime ordering issues inside the builder
 CANONICAL_AGENT_KEYS = [
+    "AdvancedHarmonizationAgent",
     "AdvancedCollisionDetector",
     "ConstitutionEUVerifier",
     "FundamentalRightsAgent",
@@ -125,6 +230,7 @@ LEGACY_ALIAS = {
     "temporal_agent": "AdvancedTemporalLogicAgent",
     "structure_agent": "AdvancedStructureAgent",
     "language_reviewer": "AdvancedLanguageReviewer",
+    "harmonization_agent": "AdvancedHarmonizationAgent",
 }
 
 def build_faiss_graph():
@@ -134,6 +240,7 @@ def build_faiss_graph():
     planner = AdvancedPlannerAgent()
     explainer = ExplainerAgent()
     judge = EvalAgent()
+    _retrieval_supervisor_instance = {"sup": None}
 
     def preprocess_and_load_faiss(state):
         logger.log_step_progress(1, 4, "Enhanced document preprocessing - PDF to FAISS vector store or prompt-only init")
@@ -184,6 +291,13 @@ def build_faiss_graph():
                 "pdf_path": pdf_path,
                 "faiss_status": faiss_status
             })
+
+        # Initialize retrieval supervisor once per graph run
+        try:
+            if _retrieval_supervisor_instance["sup"] is None:
+                _retrieval_supervisor_instance["sup"] = _RetrievalSupervisor(state)
+        except Exception:
+            pass
 
         # Build partial updates (return only diffs per LangGraph conventions)
         updates = {
@@ -565,6 +679,14 @@ def build_faiss_graph():
                 try:
                     faiss_pinpoints: List[Dict[str, Any]] = []
                     if state.get("faiss_available", False):
+                        # Guarded by RetrievalSupervisor
+                        try:
+                            sup = _retrieval_supervisor_instance.get("sup") or _RetrievalSupervisor(state)
+                            if not sup.allow_pdf(agent_key):
+                                logger.log_agent_progress("FAISS_PDF", "budget_exhausted", "Skipping pdf search due to supervisor budget")
+                                raise RuntimeError("FAISS_PDF_BUDGET_EXHAUSTED")
+                        except Exception:
+                            pass
                         from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
                         from mas_legislative.config import PDF_MIN_NORM_SCORE, MAX_CONTEXT_CHUNKS, get_retrieval_profile
                         # Anchorize query for PDF search using draft anchors if available
@@ -627,6 +749,12 @@ def build_faiss_graph():
                             joined.append(c)
                             total_len += len(c)
                         context_text = "\n\n".join(joined)
+                        try:
+                            if joined:
+                                sup = _retrieval_supervisor_instance.get("sup") or _RetrievalSupervisor(state)
+                                sup.mark_progress(agent_key)
+                        except Exception:
+                            pass
                         # Persist top evidence text for dual-evidence gate
                         try:
                             top_ev = joined[0] if joined else ""
@@ -970,6 +1098,11 @@ def build_faiss_graph():
                     # CRITICAL: Capture retrieval for ALL agents to ensure HMQ > 0
                     try:
                         from mas_legislative.tools.retrieval import robust_smart_collection_search, to_retrieval_items
+                        # Guarded by RetrievalSupervisor
+                        try:
+                            sup = _retrieval_supervisor_instance.get("sup") or _RetrievalSupervisor(state)
+                        except Exception:
+                            sup = None
                         cols = state.get("collections", [QDRANT_COLLECTION])
                         try:
                             if int(os.getenv("ENABLE_QUERY_PLANNER", "1")) == 1:
@@ -978,14 +1111,25 @@ def build_faiss_graph():
                                 _pf = _plan.get("payload_filter") or {}
                                 _best = None
                                 for _q in _qs[:max(1, int(os.getenv("INTENT_REFORMULATION_MAX", "2")) + 1)]:
+                                    if sup and not sup.allow_qdrant(agent_key):
+                                        logger.log_agent_progress(agent_key.upper(), "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
+                                        break
                                     _rs = robust_smart_collection_search(query=_q, collections=cols, top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)), confidence_threshold=0.6, max_retries=3, enable_deep_web=False, payload_filter=_pf)
                                     if not _best or _rs.get("confidence_metrics", {}).get("overall_confidence", 0.0) > _best.get("confidence_metrics", {}).get("overall_confidence", 0.0):
                                         _best = _rs
                                 rs = _best or {"results": []}
                             else:
-                                rs = robust_smart_collection_search(query=chunk_text[:400], collections=cols, top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)), confidence_threshold=0.6, max_retries=3, enable_deep_web=False, payload_filter=_pf)
+                                if sup and not sup.allow_qdrant(agent_key):
+                                    logger.log_agent_progress(agent_key.upper(), "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
+                                    rs = {"results": []}
+                                else:
+                                    rs = robust_smart_collection_search(query=chunk_text[:400], collections=cols, top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)), confidence_threshold=0.6, max_retries=3, enable_deep_web=False, payload_filter=_pf)
                         except Exception:
-                            rs = robust_smart_collection_search(query=chunk_text[:400], collections=cols, top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)), confidence_threshold=0.6, max_retries=3, enable_deep_web=False, payload_filter=_plan.get("payload_filter") if isinstance(_plan, dict) else None)
+                            if sup and not sup.allow_qdrant(agent_key):
+                                logger.log_agent_progress(agent_key.upper(), "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
+                                rs = {"results": []}
+                            else:
+                                rs = robust_smart_collection_search(query=chunk_text[:400], collections=cols, top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)), confidence_threshold=0.6, max_retries=3, enable_deep_web=False, payload_filter=_plan.get("payload_filter") if isinstance(_plan, dict) else None)
                         retrieval_items_for_audit = to_retrieval_items(rs.get("results", []))
                         try:
                             prev = state.get("audit_retrieval", []) or []
@@ -1020,7 +1164,13 @@ def build_faiss_graph():
                             _qs = [chunk_text[:400]]
                         _best = None
                         for _q in _qs[:max(1, int(os.getenv("INTENT_REFORMULATION_MAX", "2")) + 1)]:
-                            _rs = robust_smart_collection_search(
+                            # Supervisor-guarded retrieval call
+                            sup = _retrieval_supervisor_instance.get("sup") or _RetrievalSupervisor(state)
+                            if sup and not sup.allow_qdrant(agent_key):
+                                logger.log_agent_progress(agent_key.upper(), "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
+                                _rs = {"results": []}
+                            else:
+                                _rs = robust_smart_collection_search(
                                 query=_q,
                                 collections=cols,
                                 top_k=max(12, TOP_K//2),
@@ -1894,7 +2044,12 @@ def build_faiss_graph():
                                 topk = int(guid.get("top_k_override") or _prof.get("top_k_per_collection", TOP_K))
                             except Exception:
                                 topk = int(guid.get("top_k_override") or TOP_K)
-                            rs = retr.robust_smart_collection_search(query=query, collections=cols, top_k=topk, confidence_threshold=0.6, max_retries=guid.get("max_retries", 2), enable_deep_web=bool(get_retrieval_profile().get("enable_deep_web", False)))
+                            sup = _retrieval_supervisor_instance.get("sup") or _RetrievalSupervisor(state)
+                            if sup and not sup.allow_qdrant(agent_key):
+                                logger.log_agent_progress(agent_key.upper() if 'agent_key' in locals() else "RETRIEVAL", "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
+                                rs = {"results": []}
+                            else:
+                                rs = retr.robust_smart_collection_search(query=query, collections=cols, top_k=topk, confidence_threshold=0.6, max_retries=guid.get("max_retries", 2), enable_deep_web=bool(get_retrieval_profile().get("enable_deep_web", False)))
                             rdocs = rs.get('results', [])
                             # try to pick a pinpoint-aware metadata
                             new_cits: List[str] = []
@@ -2047,11 +2202,25 @@ def build_faiss_graph():
                         if eval_result.get("decision") == "retry_deep":
                             from mas_legislative.tools.retrieval import robust_smart_collection_search
                             cols = state.get("collections", ["bundesgesetze"]) or ["bundesgesetze"]
-                            rs = robust_smart_collection_search(query=chunk_text, collections=cols, top_k=max(20, TOP_K), confidence_threshold=0.6, max_retries=2, enable_deep_web=True)
+                            sup = _retrieval_supervisor_instance.get("sup") or _RetrievalSupervisor(state)
+                            if sup and not sup.allow_qdrant():
+                                logger.log_agent_progress(agent_key.upper(), "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
+                                rs = {"results": []}
+                            else:
+                                rs = robust_smart_collection_search(query=chunk_text, collections=cols, top_k=max(20, TOP_K), confidence_threshold=0.6, max_retries=2, enable_deep_web=True)
                             combined_sections = [r.get("content", "") for r in rs.get("results", [])]
                             if state.get("faiss_available", False):
-                                from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
-                                pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=16) or []
+                                # Supervisor-guarded FAISS call
+                                try:
+                                    sup2 = _retrieval_supervisor_instance.get("sup") or _RetrievalSupervisor(state)
+                                    if not sup2.allow_pdf(agent_key):
+                                        logger.log_agent_progress("FAISS_PDF", "budget_exhausted", "Skipping pdf search due to supervisor budget")
+                                    else:
+                                        from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
+                                        pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=16) or []
+                                except Exception:
+                                    from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
+                                    pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=16) or []
                                 combined_sections.extend([h.get("content", "") for h in pdf_hits])
                             combined_context = "\n\n".join([c for c in combined_sections if c])[:12000] or context_text
                     except Exception:
@@ -2125,14 +2294,19 @@ def build_faiss_graph():
                 # Low-confidence feedback loop: trigger retrieval retry (selected agents)
                 try:
                     low_conf = getattr(finding, "confidence", 0.0) < 0.5
-                    if low_conf and agent_key in ("ConstitutionEUVerifier", "AdvancedTemporalLogicAgent", "AdvancedStructureAgent", "AdvancedLanguageReviewer"):
+                    if low_conf and agent_key in ("ConstitutionEUVerifier", "AdvancedTemporalLogicAgent", "AdvancedStructureAgent"):
                         logger.log_agent_progress(agent_key.upper(), "low_confidence_feedback", "Attempting retrieval retry via robust search")
                         from mas_legislative.tools.retrieval import robust_smart_collection_search, to_retrieval_items
                         cols = state.get("collections", ["bundesgesetze"]) or ["bundesgesetze"]
                         guid = eval_result.get("guidance", {}) or {}
                         cols = guid.get("collections_override") or cols
                         topk = guid.get("top_k_override") or max(16, TOP_K)
-                        rs = robust_smart_collection_search(query=chunk_text, collections=cols, top_k=topk, confidence_threshold=0.6, max_retries=guid.get("max_retries", 2), enable_deep_web=True)
+                        sup = _retrieval_supervisor_instance.get("sup") or _RetrievalSupervisor(state)
+                        if sup and not sup.allow_qdrant(agent_key):
+                            logger.log_agent_progress(agent_key.upper(), "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
+                            rs = {"results": []}
+                        else:
+                            rs = robust_smart_collection_search(query=chunk_text, collections=cols, top_k=topk, confidence_threshold=0.6, max_retries=guid.get("max_retries", 2), enable_deep_web=True)
                         try:
                             retrieval_items_for_audit = to_retrieval_items(rs.get("results", []))
                             # Ensure enriched metadata and parent_law are preserved for audit
@@ -2149,8 +2323,18 @@ def build_faiss_graph():
                             retrieval_items_for_audit = []
                         combined_sections = []
                         if state.get("faiss_available", False):
-                            from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
-                            pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=16) or []
+                            # Supervisor-guarded FAISS call
+                            try:
+                                sup3 = _retrieval_supervisor_instance.get("sup") or _RetrievalSupervisor(state)
+                                if not sup3.allow_pdf(agent_key):
+                                    logger.log_agent_progress("FAISS_PDF", "budget_exhausted", "Skipping pdf search due to supervisor budget")
+                                    pdf_hits = []
+                                else:
+                                    from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
+                                    pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=16) or []
+                            except Exception:
+                                from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
+                                pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=16) or []
                             combined_sections.extend([h.get("content", "") for h in pdf_hits])
                         combined_sections.extend([r.get("content", "") for r in rs.get("results", [])])
                         combined_context = "\n\n".join([c for c in combined_sections if c])[:12000]
@@ -2478,7 +2662,12 @@ def build_faiss_graph():
         merged_items = []
         for q in qlist[:6]:
             try:
-                rs = robust_smart_collection_search(query=q, collections=cols or [QDRANT_COLLECTION], top_k=topk, confidence_threshold=0.6, max_retries=plan.get("max_retries", 2), enable_deep_web=bool(plan.get("enable_deep_web", True)))
+                sup = _retrieval_supervisor_instance.get("sup") or _RetrievalSupervisor(state)
+                if sup and not sup.allow_qdrant("RETRIEVAL"):
+                    logger.log_agent_progress("RETRIEVAL", "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
+                    rs = {"results": []}
+                else:
+                    rs = robust_smart_collection_search(query=q, collections=cols or [QDRANT_COLLECTION], top_k=topk, confidence_threshold=0.6, max_retries=plan.get("max_retries", 2), enable_deep_web=bool(plan.get("enable_deep_web", True)))
                 items = to_retrieval_items(rs.get("results", []))
                 merged_items.extend(items)
             except Exception:
@@ -2989,7 +3178,12 @@ def build_faiss_graph():
                     q = str(anchor or "").strip()
                     if law_hint and law_hint not in q:
                         q = f"{q} {law_hint}".strip()
-                    res = robust_smart_collection_search(q, collections, top_k=12, max_retries=2, enable_deep_web=False)
+                    sup = _retrieval_supervisor_instance.get("sup") or _RetrievalSupervisor(state)
+                    if sup and not sup.allow_qdrant("RETRIEVAL"):
+                        logger.log_agent_progress("RETRIEVAL", "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
+                        res = {"results": []}
+                    else:
+                        res = robust_smart_collection_search(q, collections, top_k=12, max_retries=2, enable_deep_web=False)
                     results = res.get("results") or []
                     # pick best by normalized score
                     best = None
@@ -3242,7 +3436,16 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
         if state.get("faiss_available", False):
             from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
             from mas_legislative.config import PDF_MIN_NORM_SCORE, MAX_CONTEXT_CHUNKS
-            pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=max(10, TOP_K)) or []
+            # Supervisor-guarded FAISS call in post-validation path
+            try:
+                sup4 = _retrieval_supervisor_instance.get("sup") or _RetrievalSupervisor(state)
+                if not sup4.allow_pdf("POST_VALIDATION"):
+                    logger.log_agent_progress("FAISS_PDF", "budget_exhausted", "Skipping pdf search due to supervisor budget")
+                    pdf_hits = []
+                else:
+                    pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=max(10, TOP_K)) or []
+            except Exception:
+                pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=max(10, TOP_K)) or []
             # ContextGate: filter by normalized score and cap number of chunks
             gated_hits = [h for h in pdf_hits if float(h.get("normalized_score", 0.0)) >= float(PDF_MIN_NORM_SCORE)]
             gated_hits.sort(key=lambda x: float(x.get("normalized_score", 0.0)), reverse=True)
@@ -3406,6 +3609,7 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
 
     # Router function with explicit path map to avoid extra edges
     CANONICAL_AGENT_KEYS = [
+        "AdvancedHarmonizationAgent",
         "AdvancedCollisionDetector",
         "ConstitutionEUVerifier",
         "FundamentalRightsAgent",
@@ -3423,6 +3627,7 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
         "temporal_agent": "AdvancedTemporalLogicAgent",
         "structure_agent": "AdvancedStructureAgent",
         "language_reviewer": "AdvancedLanguageReviewer",
+        "harmonization_agent": "AdvancedHarmonizationAgent",
     }
 
     def routing_function(state) -> str:
@@ -5460,7 +5665,12 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
         merged_items = []
         for q in qlist[:6]:
             try:
-                rs = robust_smart_collection_search(query=q, collections=cols or [QDRANT_COLLECTION], top_k=topk, confidence_threshold=0.6, max_retries=plan.get("max_retries", 2), enable_deep_web=bool(plan.get("enable_deep_web", True)))
+                sup = _retrieval_supervisor_instance.get("sup") or _RetrievalSupervisor(state)
+                if sup and not sup.allow_qdrant("RETRIEVAL"):
+                    logger.log_agent_progress("RETRIEVAL", "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
+                    rs = {"results": []}
+                else:
+                    rs = robust_smart_collection_search(query=q, collections=cols or [QDRANT_COLLECTION], top_k=topk, confidence_threshold=0.6, max_retries=plan.get("max_retries", 2), enable_deep_web=bool(plan.get("enable_deep_web", True)))
                 items = to_retrieval_items(rs.get("results", []))
                 merged_items.extend(items)
             except Exception:
