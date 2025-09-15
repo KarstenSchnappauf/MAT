@@ -53,6 +53,11 @@ REASONING_FORCE = int(os.getenv("REASONING_FORCE", "1"))  # 1 = always run O3 re
 # Central reflection toggle (agents will use this instead of reading env directly)
 ENABLE_REFLECTION = int(os.getenv("ENABLE_REFLECTION", "1"))
 
+# CrossAgentLearner LLM enhancements
+ENABLE_CAL_LLM = int(os.getenv("ENABLE_CAL_LLM", "1"))
+CAL_LLM_MODEL = os.getenv("CAL_LLM_MODEL", AGENT_MODEL)
+CAL_LLM_TEMPERATURE = float(os.getenv("CAL_LLM_TEMPERATURE", "0.0"))
+
 # Enhanced reasoning and reflection settings
 ENHANCED_REFLECTION = int(os.getenv("ENHANCED_REFLECTION", "1"))  # Enable multi-iteration reflection
 MAX_REFLECTION_ITERATIONS = int(os.getenv("MAX_REFLECTION_ITERATIONS", "2"))  # Max reflection cycles
@@ -93,6 +98,11 @@ REPORT_DOWNGRADE_ON_FAIL = int(os.getenv("REPORT_DOWNGRADE_ON_FAIL", "1"))
 LOW_TAS_TAU = float(os.getenv("LOW_TAS_TAU", "0.30"))
 TAVILY_WHITELIST_ONLY_ON_LOW_TAS = int(os.getenv("TAVILY_WHITELIST_ONLY_ON_LOW_TAS", "1"))
 
+# Report filtering (mini-checklist) and dedup controls
+REPORT_MIN_CONFIDENCE = float(os.getenv("REPORT_MIN_CONFIDENCE", "0.5"))
+REPORT_REQUIRE_CANONICAL_REPORT = int(os.getenv("REPORT_REQUIRE_CANONICAL_REPORT", "1"))
+REPORT_DEDUP_ENABLED = int(os.getenv("REPORT_DEDUP_ENABLED", "1"))
+
 # Retrieval
 TOP_K = int(os.getenv("TOP_K", "16"))
 CONFIDENCE_LOW = 0.6
@@ -105,8 +115,10 @@ ENABLE_RERANKER = int(os.getenv("ENABLE_RERANKER", "1"))
 # Run heavy rerankers (FlagEmbedding/CrossEncoder) in an isolated subprocess to avoid
 # multiple OpenMP runtimes within the main analysis process (macOS/libomp safety)
 RERANKER_IN_SUBPROCESS = int(os.getenv("RERANKER_IN_SUBPROCESS", "1"))
-RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-large")
-RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "8"))
+# Default to Gemma2 lightweight reranker for Apple Silicon friendliness
+RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-v2.5-gemma2-lightweight")
+# Slightly larger TopN for improved HMQ on modern chips
+RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "32"))
 
 # PDF-specific reranker pool (falls back to global TopN)
 PDF_RERANKER_TOPN = int(os.getenv("PDF_RERANKER_TOPN", str(RERANKER_TOPN)))
@@ -167,7 +179,7 @@ HYDE_ALLOW_GENERAL = int(os.getenv("HYDE_ALLOW_GENERAL", "1"))  # Changed from 0
 # Retrieval mode profiles (standard vs detailed)
 # Can be switched via env MAS_RETRIEVAL_MODE or CLI --mode
 # DEFAULT CHANGED TO "detailed" for maximum RFI performance
-DEFAULT_RETRIEVAL_MODE = os.getenv("MAS_RETRIEVAL_MODE", "detailed").lower()
+DEFAULT_RETRIEVAL_MODE = os.getenv("MAS_RETRIEVAL_MODE", "intelligent").lower()
 
 # Profiles are intentionally compact and centrally consumed by retrieval layer and FAISS PDF search
 RETRIEVAL_PROFILES = {
@@ -195,15 +207,15 @@ RETRIEVAL_PROFILES = {
     },
     # Intelligent mode: tight, judge-driven micro-retries with selective escalation
     "intelligent": {
-        "top_k_per_collection": 3,
+        "top_k_per_collection": 14,
         "hybrid_prefetch_multiplier": 1,
         "enable_reranker": True,
-        "reranker_topn": 8,
+        "reranker_topn": 30,
         "enable_dense_cosine_rescore": True,
-        "rerank_passes": 1,
-        "max_retries": 3,
-        "enable_deep_web": False,
-        "pdf_top_k": 8,
+        "rerank_passes": 3,
+        "max_retries": 4,
+        "enable_deep_web": True,
+        "pdf_top_k": 14,
     },
 }
 
@@ -236,7 +248,7 @@ SUPERVISOR_BUDGETS = {
         "pdf_search_calls": 12,
         "qdrant_calls": 10,
         "deep_web_calls": 5,
-        "stall_limit": 2,
+        "stall_limit": 4,
     },
 }
 
@@ -244,13 +256,27 @@ def get_supervisor_budget() -> dict:
     mode = os.getenv("MAS_RETRIEVAL_MODE", DEFAULT_RETRIEVAL_MODE).lower()
     return SUPERVISOR_BUDGETS.get(mode, SUPERVISOR_BUDGETS["standard"])  # fallback to standard
 
+# Interactive budget control for escalations
+INTERACTIVE_BUDGET_PROMPT = int(os.getenv("INTERACTIVE_BUDGET_PROMPT", "1"))
+BUDGET_AUTO_APPROVE = int(os.getenv("BUDGET_AUTO_APPROVE", "0"))
+
 # Optional per‑agent overrides (keys are canonical agent keys in the graph)
 # Example to customize later:
 # SUPERVISOR_AGENT_OVERRIDES = {
 #     "ConstitutionEUVerifier": {"qdrant_calls": 16, "pdf_search_calls": 6, "deep_web_calls": 3},
 #     "AdvancedLanguageReviewer": {"qdrant_calls": 4, "pdf_search_calls": 4, "deep_web_calls": 0},
 # }
-SUPERVISOR_AGENT_OVERRIDES: dict[str, dict] = {}
+SUPERVISOR_AGENT_OVERRIDES: dict[str, dict] = {
+    # Tighten LanguageReviewer in intelligent mode to avoid costly deep-web loops
+    "ADVANCEDLANGUAGEREVIEWER": {"deep_web_calls": 1, "stall_limit": 2, "qdrant_calls": 8},
+    # Keep structure/competence mostly offline; allow limited Qdrant only
+    "ADVANCEDSTRUCTUREAGENT": {"deep_web_calls": 0, "qdrant_calls": 8, "pdf_search_calls": 6, "stall_limit": 2},
+    "COMPETENCEAGENT": {"deep_web_calls": 0, "qdrant_calls": 10, "pdf_search_calls": 6, "stall_limit": 2},
+    # Temporal logic: minimal web, moderate qdrant
+    "ADVANCEDTEMPORALLOGICAGENT": {"deep_web_calls": 0, "qdrant_calls": 10, "pdf_search_calls": 6, "stall_limit": 2},
+    # Constitution/EU verifier: allow some web but keep stall_limit tight
+    "CONSTITUTIONEUVERIFIER": {"deep_web_calls": 1, "qdrant_calls": 12, "pdf_search_calls": 6, "stall_limit": 2},
+}
 
 def get_supervisor_agent_overrides() -> dict:
     return SUPERVISOR_AGENT_OVERRIDES
@@ -275,19 +301,23 @@ TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION = int(os.getenv("TAVILY_EXCLUDE_GG_WHEN_
 # Verification-first (CoVe) gating and early-stop configuration
 # These thresholds govern early acceptance and escalation behavior across agents
 COVE_ENABLED = int(os.getenv("COVE_ENABLED", "1"))
-COVE_CONF_TAU = float(os.getenv("COVE_CONF_TAU", "0.75"))
+COVE_CONF_TAU = float(os.getenv("COVE_CONF_TAU", "0.65"))
 COVE_PINPOINT_MIN = int(os.getenv("COVE_PINPOINT_MIN", "1"))
 COVE_CANONICAL_REQ = int(os.getenv("COVE_CANONICAL_REQ", "1"))
 
+# Judge guardrails – escalation thresholds (shares over validated findings)
+ESC_MIN_PINPOINT = float(os.getenv("ESC_MIN_PINPOINT", "0.6"))
+ESC_MIN_CANONICAL = float(os.getenv("ESC_MIN_CANONICAL", "0.6"))
+
 # Agent-level retry budgeting (per agent within a run)
 # For intelligent mode the default is 2 as requested
-MAX_AGENT_RETRIES = int(os.getenv("MAX_AGENT_RETRIES", "3"))
+MAX_AGENT_RETRIES = int(os.getenv("MAX_AGENT_RETRIES", "1"))
 
 # Diminishing-returns threshold: stop when confidence improvement falls below this delta
-IMPROVEMENT_TAU = float(os.getenv("IMPROVEMENT_TAU", "0.1"))
+IMPROVEMENT_TAU = float(os.getenv("IMPROVEMENT_TAU", "0.3"))
 
 # Consensus early-stop threshold (share of produced agent findings that agree)
-CONSENSUS_STOP_TAU = float(os.getenv("CONSENSUS_STOP_TAU", "0.66"))
+CONSENSUS_STOP_TAU = float(os.getenv("CONSENSUS_STOP_TAU", "0.64"))
 
 # Web fallback confidence minimum (used by retrieval fallback policy)
 WEB_FALLBACK_MIN_CONF = float(os.getenv("WEB_FALLBACK_MIN_CONF", "0.50"))
@@ -325,14 +355,14 @@ HDR_ART19_REQUIRED = int(os.getenv("HDR_ART19_REQUIRED", "1"))
 
 # Chunking
 MAX_CHUNK_TOKENS = 800
-CHUNK_OVERLAP = 90
+CHUNK_OVERLAP = 100
 
 # ContextGate (intra-PDF context filtering) and consensus controls
 # - PDF_MIN_NORM_SCORE: minimal normalized score (0..1) a PDF chunk must have to be included in agent context
 # - MAX_CONTEXT_CHUNKS: maximum number of PDF chunks to concatenate into the agent context
 # - CONSENSUS_CONFIDENCE_BOOST: additive boost (0..1) applied to confidence when multiple agents agree
 PDF_MIN_NORM_SCORE = float(os.getenv("PDF_MIN_NORM_SCORE", "0.45"))
-MAX_CONTEXT_CHUNKS = int(os.getenv("MAX_CONTEXT_CHUNKS", "6"))
+MAX_CONTEXT_CHUNKS = int(os.getenv("MAX_CONTEXT_CHUNKS", "10"))
 CONSENSUS_CONFIDENCE_BOOST = float(os.getenv("CONSENSUS_CONFIDENCE_BOOST", "0.1"))
 
 # Chain-of-Verification (COV)
@@ -362,6 +392,14 @@ OUTPUT_REPORT = os.path.join(OUTPUT_DIR, "report.md")
 TELEMETRY_ENABLED = int(os.getenv("TELEMETRY_ENABLED", "1"))  # master switch
 TELEMETRY_LEVEL = os.getenv("TELEMETRY_LEVEL", os.getenv("MAS_AUDIT_LOG_LEVEL", "light")).lower()
 TELEMETRY_PATH = os.getenv("TELEMETRY_PATH", os.path.join(OUTPUT_DIR, "telemetry"))
+
+# 0) Retrieval embedding hygiene & caching (Stage 1)
+# - RETRIEVAL_EMBED_CACHE_SIZE: Max cached embeddings per process (LRU)
+# - RETRIEVAL_EMBED_CACHE_TTL_S: Time-to-live for cache entries in seconds
+# - RETRIEVAL_STRICT_INPUT_VALIDATION: Guard against embedding large JSON/state payloads
+RETRIEVAL_EMBED_CACHE_SIZE = int(os.getenv("RETRIEVAL_EMBED_CACHE_SIZE", "512"))
+RETRIEVAL_EMBED_CACHE_TTL_S = float(os.getenv("RETRIEVAL_EMBED_CACHE_TTL_S", "60"))
+RETRIEVAL_STRICT_INPUT_VALIDATION = int(os.getenv("RETRIEVAL_STRICT_INPUT_VALIDATION", "1"))
 
 # 2) Early Exit with Confidence Gates
 EARLY_EXIT_ENABLED = int(os.getenv("EARLY_EXIT_ENABLED", "1"))

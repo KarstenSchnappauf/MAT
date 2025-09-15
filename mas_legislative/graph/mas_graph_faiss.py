@@ -91,6 +91,10 @@ class _RetrievalSupervisor:
         self.counters = {}
         self._last_quality = {}
         self._stalls = {}
+        # Extra approved budgets (per agent, per resource) granted interactively
+        self._extra: Dict[str, Dict[str, int]] = {}
+        # Remember user-denied budget requests to prevent repeated prompts
+        self._denied: Dict[str, Dict[str, bool]] = {}
 
     def _budget_for(self, agent: str) -> dict:
         b = dict(self.base_budget)
@@ -101,6 +105,13 @@ class _RetrievalSupervisor:
                     b[k] = v
             except Exception:
                 pass
+        # Merge extra approved budget
+        try:
+            x = (self._extra.get(agent) or {})
+            for k, v in x.items():
+                b[k] = int(b.get(k, 0)) + int(v or 0)
+        except Exception:
+            pass
         return b
 
     def _quality(self) -> float:
@@ -136,7 +147,12 @@ class _RetrievalSupervisor:
         c = self.counters.setdefault(agent, {"pdf_search_calls": 0, "qdrant_calls": 0, "deep_web_calls": 0})
         b = self._budget_for(agent)
         if c["pdf_search_calls"] >= int(b.get("pdf_search_calls", 24)):
-            return False
+            # Try interactive budget request
+            if self._maybe_request_budget(agent, "pdf_search_calls"):
+                # refresh budget after approval
+                b = self._budget_for(agent)
+            else:
+                return False
         if int(self._stalls.get(agent, 0)) >= int(b.get("stall_limit", 2)):
             return False
         c["pdf_search_calls"] += 1
@@ -148,7 +164,10 @@ class _RetrievalSupervisor:
         c = self.counters.setdefault(agent, {"pdf_search_calls": 0, "qdrant_calls": 0, "deep_web_calls": 0})
         b = self._budget_for(agent)
         if c["qdrant_calls"] >= int(b.get("qdrant_calls", 16)):
-            return False
+            if self._maybe_request_budget(agent, "qdrant_calls"):
+                b = self._budget_for(agent)
+            else:
+                return False
         if int(self._stalls.get(agent, 0)) >= int(b.get("stall_limit", 2)):
             return False
         c["qdrant_calls"] += 1
@@ -160,7 +179,10 @@ class _RetrievalSupervisor:
         c = self.counters.setdefault(agent, {"pdf_search_calls": 0, "qdrant_calls": 0, "deep_web_calls": 0})
         b = self._budget_for(agent)
         if c["deep_web_calls"] >= int(b.get("deep_web_calls", 2)):
-            return False
+            if self._maybe_request_budget(agent, "deep_web_calls"):
+                b = self._budget_for(agent)
+            else:
+                return False
         if int(self._stalls.get(agent, 0)) >= int(b.get("stall_limit", 2)):
             return False
         c["deep_web_calls"] += 1
@@ -171,6 +193,92 @@ class _RetrievalSupervisor:
             self._record_progress(agent)
         except Exception:
             pass
+
+    def _maybe_request_budget(self, agent: str, resource: str) -> bool:
+        """Optionally prompt the user in CLI to approve extra budget when exhausted.
+        Returns True if extra budget was approved and recorded, else False.
+        """
+        try:
+            from mas_legislative.config import INTERACTIVE_BUDGET_PROMPT, BUDGET_AUTO_APPROVE, ESC_MIN_PINPOINT, ESC_MIN_CANONICAL
+        except Exception:
+            INTERACTIVE_BUDGET_PROMPT = 0  # type: ignore
+            BUDGET_AUTO_APPROVE = 0  # type: ignore
+            ESC_MIN_PINPOINT = 0.6  # type: ignore
+            ESC_MIN_CANONICAL = 0.6  # type: ignore
+        # Always emit a CLI log indicating which agent is requesting additional budget
+        try:
+            from mas_legislative.utils.logger import logger as _lg
+            _lg.log_agent_progress("SUPERVISOR", "budget_request", f"agent={agent} resource={resource}")
+        except Exception:
+            pass
+        # If interactive prompting disabled, decline
+        if int(INTERACTIVE_BUDGET_PROMPT or 0) != 1 and int(BUDGET_AUTO_APPROVE or 0) != 1:
+            return False
+        # Compute current status
+        try:
+            cur = self.counters.setdefault(agent, {"pdf_search_calls": 0, "qdrant_calls": 0, "deep_web_calls": 0})
+            base = self._budget_for(agent)
+            used = int(cur.get(resource, 0))
+            lim = int(base.get(resource, 0))
+            rfi = (self._state.get("rfi_metrics") or {})
+            pp = float(rfi.get("PinpointRate", 0.0) or 0.0)
+            cn = float(rfi.get("CanonicalRate", 0.0) or 0.0)
+            pp_need = max(0.0, float(ESC_MIN_PINPOINT) - pp)
+            cn_need = max(0.0, float(ESC_MIN_CANONICAL) - cn)
+        except Exception:
+            used, lim, pp, cn, pp_need, cn_need = (0, 0, 0.0, 0.0, 0.0, 0.0)
+        # Proposed increments per resource type
+        step_map = {"qdrant_calls": 5, "pdf_search_calls": 4, "deep_web_calls": 2}
+        inc = step_map.get(resource, 2)
+        # If user already denied once for this (agent, resource), do not ask again in this run
+        try:
+            if bool(self._denied.get(agent, {}).get(resource, False)):
+                return False
+        except Exception:
+            pass
+        # Auto-approve fast path
+        if int(BUDGET_AUTO_APPROVE or 0) == 1:
+            self._extra.setdefault(agent, {})[resource] = int(self._extra.get(agent, {}).get(resource, 0)) + inc
+            try:
+                from mas_legislative.utils.logger import logger as _lg
+                _lg.log_agent_progress("SUPERVISOR", "budget_auto_approved", f"agent={agent} resource={resource} +{inc}")
+            except Exception:
+                pass
+            return True
+        # Interactive prompt in CLI
+        try:
+            msg_lines = [
+                "\nBudget erschöpft – zusätzliche Freigabe erforderlich:",
+                f"Agent: {agent}",
+                f"Ressource: {resource}",
+                f"Aktuell: {used}/{lim}",
+                f"Qualitätsstand: PinpointRate={pp:.2f} (Ziel {ESC_MIN_PINPOINT:.2f}), CanonicalRate={cn:.2f} (Ziel {ESC_MIN_CANONICAL:.2f})",
+                f"Vorschlag: +{inc} für {resource} freigeben? [y/N] ",
+            ]
+            print("\n".join(msg_lines), flush=True)
+            ans = input().strip().lower()
+            if ans in ("y", "yes", "j", "ja"):
+                self._extra.setdefault(agent, {})[resource] = int(self._extra.get(agent, {}).get(resource, 0)) + inc
+                try:
+                    from mas_legislative.utils.logger import logger as _lg
+                    _lg.log_agent_progress("SUPERVISOR", "budget_user_approved", f"agent={agent} resource={resource} +{inc}")
+                except Exception:
+                    pass
+                return True
+            else:
+                # Mark as denied to suppress further prompts for this (agent, resource)
+                try:
+                    self._denied.setdefault(agent, {})[resource] = True
+                except Exception:
+                    pass
+                try:
+                    from mas_legislative.utils.logger import logger as _lg
+                    _lg.log_agent_progress("SUPERVISOR", "budget_user_denied", f"agent={agent} resource={resource} +{inc} denied")
+                except Exception:
+                    pass
+                return False
+        except Exception:
+            return False
 
 # Typed graph state to avoid root-channel multi-writes
 class GraphState(TypedDict, total=False):
@@ -232,7 +340,6 @@ LEGACY_ALIAS = {
     "language_reviewer": "AdvancedLanguageReviewer",
     "harmonization_agent": "AdvancedHarmonizationAgent",
 }
-
 def build_faiss_graph():
     """Build enhanced workflow graph with FAISS architecture"""
     g = StateGraph(GraphState)
@@ -296,6 +403,12 @@ def build_faiss_graph():
         try:
             if _retrieval_supervisor_instance["sup"] is None:
                 _retrieval_supervisor_instance["sup"] = _RetrievalSupervisor(state)
+            # Expose supervisor state globally for tools/agents via facade
+            try:
+                from mas_legislative.utils import supervisor as _sup
+                _sup.set_state(state)
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -307,7 +420,20 @@ def build_faiss_graph():
             "legal_sections": legal_sections if pdf_path else [],
             # Extract draft anchors directly from PDF text for retrieval seeding
             "draft_anchors": (extract_pdf_anchors(text) if text else []),
+            # Extract a light-weight title hint (e.g., EU directive/regulation label) for anchoring queries
+            "pdf_title_hint": "",
         }
+
+        # Derive pdf_title_hint from the first lines of the PDF text
+        try:
+            if text:
+                _first = "\n".join((text or "").splitlines()[:40])
+                import re as _re
+                m = _re.search(r"(Richtlinie \(EU\)\s*\d{4}/\d+|Verordnung \(EU\)\s*\d{4}/\d+|Directive \(EU\)\s*\d{4}/\d+|Regulation \(EU\)\s*\d{4}/\d+)", _first)
+                if m:
+                    updates["pdf_title_hint"] = m.group(1)
+        except Exception:
+            pass
 
         # Enhanced planning with document preview and custom prompt
         # Telemetry: run start
@@ -587,6 +713,16 @@ def build_faiss_graph():
             from mas_legislative.tools.memory_store import get_memory as _getmem
             text_for_hints = (state.get("pdf_text", "") or custom_prompt or "")
             hints = _getmem().suggest_hints(text_for_hints[:4000], limit=8)
+            try:
+                from mas_legislative.utils.logger import logger as _lg
+                _lg.log_agent_progress("MEMORY", "loaded_workflow_hints", {
+                    "tokens": len((hints or {}).get("tokens", []) or []),
+                    "domains": len((hints or {}).get("domains", []) or []),
+                    "prompts": len((hints or {}).get("prompts", []) or []),
+                    "has_priors": bool(((hints or {}).get("retrieval_priors") or {}))
+                })
+            except Exception:
+                pass
             if hasattr(scratchpad, "shared_context") and isinstance(scratchpad.shared_context, dict):
                 scratchpad.shared_context["memory_hints"] = hints
             # If retrieval priors exist, gently bias planner collection weights
@@ -607,7 +743,6 @@ def build_faiss_graph():
             "findings": list(state.get("findings") or []),
             "agent_index": 0,
         }
-
     def _run_agent(agent_key: str):
         """Create LCEL-enhanced node callable that runs a single agent with conditional processing."""
         def _lcel_enhanced_node(state):
@@ -685,6 +820,12 @@ def build_faiss_graph():
                             if not sup.allow_pdf(agent_key):
                                 logger.log_agent_progress("FAISS_PDF", "budget_exhausted", "Skipping pdf search due to supervisor budget")
                                 raise RuntimeError("FAISS_PDF_BUDGET_EXHAUSTED")
+                        except Exception:
+                            pass
+                        # Log current budget snapshot for visibility
+                        try:
+                            from mas_legislative.utils import supervisor as _sup
+                            _sup.log_snapshot(agent_key)
                         except Exception:
                             pass
                         from mas_legislative.tools.faiss_pdf_store import search_pdf_hybrid
@@ -827,12 +968,91 @@ def build_faiss_graph():
                 except Exception:
                     pass
 
-                # Online CrossAgentLearner guidance: before selected agents, adjust collections/weights
+                # Online CrossAgentLearner guidance: before selected agents, adjust collections/weights and apply learned heuristics
                 try:
                     from mas_legislative.agents.cross_agent_learner import CrossAgentLearner as _CAL
                     from mas_legislative.tools.retrieval import _classify_query_type as _clf
                     qtype = _clf((chunk_text or "")[:400])
                     cal = _CAL()
+                    # Apply learned heuristics (tokens/domains/prompts) for this topic
+                    try:
+                        hints = cal.suggest_hints(qtype)
+                        try:
+                            from mas_legislative.utils.logger import logger as _lg
+                            _lg.log_agent_progress("MEMORY", "loaded_agent_hints", {
+                                "agent": agent_key,
+                                "topic": qtype,
+                                "tokens": len((hints or {}).get("tokens", []) or []),
+                                "domains": len((hints or {}).get("domains", []) or []),
+                                "prompts": len((hints or {}).get("prompts", []) or [])
+                            })
+                        except Exception:
+                            pass
+                        # Merge tokens into SPARSE_HINTS for retriever
+                        try:
+                            import os as __os, json as __json
+                            sparse_hints: list[str] = []
+                            if isinstance(hints.get("tokens"), list):
+                                sparse_hints.extend([str(t) for t in hints.get("tokens")[:6]])
+                            # also add known domain names to bias canonical resolution and web steps
+                            if isinstance(hints.get("domains"), list):
+                                # store in shared_context for downstream resolvers/search
+                                if hasattr(scratchpad, "shared_context") and isinstance(scratchpad.shared_context, dict):
+                                    scratchpad.shared_context.setdefault("preferred_domains", list(dict.fromkeys([d for d in hints.get("domains") if d])))
+                            if sparse_hints:
+                                __os.environ["SPARSE_HINTS"] = __json.dumps(list(dict.fromkeys([h for h in sparse_hints if h])))
+                        except Exception:
+                            pass
+                        # Adjust collection weights from retrieval_priors if present
+                        pri = (hints.get("retrieval_priors") or {}).get("collection_weights") or {}
+                        if isinstance(pri, dict) and pri:
+                            # Blend priors with current weights
+                            base = {c: float(collection_weights.get(c, 1.0)) for c in collections}
+                            for k, v in pri.items():
+                                if k in collections:
+                                    base[k] = max(base.get(k, 1.0), float(v))
+                            # normalize
+                            s = sum(base.values()) or 1.0
+                            collection_weights = {k: (v / s) for k, v in base.items()}
+                            try:
+                                from mas_legislative.utils.logger import logger as _lg
+                                _lg.log_agent_progress("MEMORY", "applied_agent_hints", {
+                                    "agent": agent_key,
+                                    "topic": qtype,
+                                    "applied_weights": True
+                                })
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                    # Optional LLM router planning
+                    try:
+                        from mas_legislative.config import ENABLE_CAL_LLM
+                        if int(ENABLE_CAL_LLM) == 1:
+                            checks_snapshot = (state.get("last_eval_checks") or {}) if isinstance(state, dict) else {}
+                            plan_llm = cal.plan_root_cause_router_llm(checks_snapshot, {
+                                "query_type": qtype,
+                                "collections": collections,
+                                "retrieval_strategy": os.getenv("MAS_RETRIEVAL_MODE", "standard"),
+                            }) or {}
+                            router = plan_llm.get("router", {}) if isinstance(plan_llm, dict) else {}
+                            if isinstance(router, dict) and router:
+                                llm_cols = [c for c in (router.get("collections") or []) if c in [QDRANT_COLLECTION, "eu_law"]]
+                                if llm_cols:
+                                    collections = list(dict.fromkeys(llm_cols))
+                                w = router.get("weights") or {}
+                                if isinstance(w, dict) and w:
+                                    s = sum([float(v) for v in w.values()]) or 1.0
+                                    collection_weights = {k: (float(v)/s) for k, v in w.items() if k in collections}
+                                if isinstance(router.get("preferred_domains"), list):
+                                    if hasattr(scratchpad, "shared_context") and isinstance(scratchpad.shared_context, dict):
+                                        scratchpad.shared_context.setdefault("preferred_domains", list(dict.fromkeys([d for d in router.get("preferred_domains") if d])))
+                                seeds = [str(s) for s in (router.get("seed_queries") or []) if s]
+                                if seeds:
+                                    import json as __json, os as __os
+                                    __os.environ["SPARSE_HINTS"] = __json.dumps(list(dict.fromkeys(seeds)))
+                    except Exception:
+                        pass
                     # Strategy sharing (existing)
                     guidance = cal.share_strategies(agent_key, {
                         "query_type": qtype,
@@ -893,10 +1113,30 @@ def build_faiss_graph():
                 try:
                     from mas_legislative.agents.eval_agent import EvalAgent as _Eval
                     judge = _Eval()
+                    # Compute a quick stance_consistency proxy early by assessing confidence once if possible
+                    early_stance = 0.5
+                    try:
+                        from mas_legislative.agents.base import BaseAgent as _BA
+                        if isinstance(agent, _BA):
+                            ctx_tmp = {
+                                "retrieved_documents": [],
+                                "query": (state.get("custom_prompt", "") or chunk_text)[:160],
+                                "expected_complexity": ((getattr(scratchpad, 'shared_context', {}) or {}).get('expected_complexity') if scratchpad else ""),
+                                "all_findings": list(state.get("findings") or []) + [finding],
+                                "scratchpad": scratchpad,
+                            }
+                            cm_tmp = agent.assess_confidence(finding if hasattr(finding, 'dict') else finding, ctx_tmp)  # type: ignore
+                            try:
+                                early_stance = float(cm_tmp.factors.get("cross_agent_consensus", 0.5))
+                            except Exception:
+                                early_stance = 0.5
+                    except Exception:
+                        early_stance = 0.5
                     eval_result = judge.evaluate_finding_runtime(finding, {
                         "expected_complexity": (scratchpad.shared_context.get("expected_complexity") if scratchpad else ""),
                         "collections": collections,
-                        "custom_prompt": state.get("custom_prompt", "")
+                        "custom_prompt": state.get("custom_prompt", ""),
+                        "stance_consistency": early_stance,
                     })
                     # Expose agent-proposed sparse hints via env for next retrieval
                     try:
@@ -1081,11 +1321,22 @@ def build_faiss_graph():
                         finding = agent.run(chunk=chunk_text, context=context_text, scratchpad=scratchpad)
                 elif (agent_chain is None) and hasattr(agent, "run_with_scratchpad"):
                     logger.log_agent_progress(agent_key.upper(), "Using enhanced collision-aware analysis")
+                    # Expose current agent to downstream tools (retrieval, tavily) for logging
+                    try:
+                        import os as _os
+                        _os.environ["CURRENT_AGENT"] = str(agent_key).upper()
+                    except Exception:
+                        pass
                     finding = agent.run_with_scratchpad(
                         chunk=chunk_text, context=context_text, scratchpad=scratchpad
                     )
                 elif (agent_chain is None) and hasattr(agent, "run") and len(agent.__class__.__name__) > 10:
                     logger.log_agent_progress(agent_key.upper(), "Using enhanced agent with scratchpad support")
+                    try:
+                        import os as _os
+                        _os.environ["CURRENT_AGENT"] = str(agent_key).upper()
+                    except Exception:
+                        pass
                     finding = agent.run(chunk=chunk_text, context=context_text, scratchpad=scratchpad)
                     # Clear transient REASONING_FORCE after use
                     try:
@@ -1104,32 +1355,82 @@ def build_faiss_graph():
                         except Exception:
                             sup = None
                         cols = state.get("collections", [QDRANT_COLLECTION])
+                        # Apply strict per-agent collection policy intersection for legacy agents
                         try:
-                            if int(os.getenv("ENABLE_QUERY_PLANNER", "1")) == 1:
-                                _plan = plan_queries(chunk_text[:400])
-                                _qs = _plan.get("queries", []) or [chunk_text[:400]]
-                                _pf = _plan.get("payload_filter") or {}
-                                _best = None
-                                for _q in _qs[:max(1, int(os.getenv("INTENT_REFORMULATION_MAX", "2")) + 1)]:
-                                    if sup and not sup.allow_qdrant(agent_key):
-                                        logger.log_agent_progress(agent_key.upper(), "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
-                                        break
-                                    _rs = robust_smart_collection_search(query=_q, collections=cols, top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)), confidence_threshold=0.6, max_retries=3, enable_deep_web=False, payload_filter=_pf)
-                                    if not _best or _rs.get("confidence_metrics", {}).get("overall_confidence", 0.0) > _best.get("confidence_metrics", {}).get("overall_confidence", 0.0):
-                                        _best = _rs
-                                rs = _best or {"results": []}
-                            else:
-                                if sup and not sup.allow_qdrant(agent_key):
-                                    logger.log_agent_progress(agent_key.upper(), "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
-                                    rs = {"results": []}
-                                else:
-                                    rs = robust_smart_collection_search(query=chunk_text[:400], collections=cols, top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)), confidence_threshold=0.6, max_retries=3, enable_deep_web=False, payload_filter=_pf)
+                            from mas_legislative.config import get_agent_collections, get_agent_collection_weights
+                            eff_allowed = get_agent_collections(agent_key)
+                            if eff_allowed:
+                                cols = [c for c in (cols or []) if c in eff_allowed] or list(eff_allowed)
+                            try:
+                                state["collection_weights"] = get_agent_collection_weights(agent_key)
+                            except Exception:
+                                pass
                         except Exception:
-                            if sup and not sup.allow_qdrant(agent_key):
-                                logger.log_agent_progress(agent_key.upper(), "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
+                            pass
+                        # If supervisor says no Qdrant for this agent, skip the entire capture retrieval block early
+                        if sup and not sup.allow_qdrant(agent_key):
+                            logger.log_agent_progress(agent_key.upper(), "qdrant_budget_exhausted", "Skipping capture retrieval due to supervisor budget")
+                            rs = {"results": []}
+                        else:
+                            try:
+                                if int(os.getenv("ENABLE_QUERY_PLANNER", "1")) == 1:
+                                    _plan = plan_queries(chunk_text[:400])
+                                    _qs = _plan.get("queries", []) or [chunk_text[:400]]
+                                    # Anchor-PDF variants: prepend top anchors/title hint to strengthen PDF grounding
+                                    try:
+                                        anchors = (state.get("draft_anchors") or [])[:3]
+                                    except Exception:
+                                        anchors = []
+                                    try:
+                                        title_hint = (state.get("pdf_title_hint") or "").strip()
+                                    except Exception:
+                                        title_hint = ""
+                                    try:
+                                        pref: list[str] = []
+                                        if anchors:
+                                            pref.extend([f"{a} {chunk_text[:220]}" for a in anchors if isinstance(a, str) and a])
+                                        if title_hint:
+                                            pref.extend([f"{title_hint} {chunk_text[:220]}"])
+                                        if pref:
+                                            _qs = list(dict.fromkeys(pref + _qs))
+                                    except Exception:
+                                        pass
+                                    _pf = _plan.get("payload_filter") or {}
+                                    # Apply strict per-agent collection policy intersection
+                                    try:
+                                        from mas_legislative.config import get_agent_collections, get_agent_collection_weights
+                                        eff_allowed = get_agent_collections(agent_key)
+                                        if eff_allowed:
+                                            cols = [c for c in (cols or []) if c in eff_allowed] or list(eff_allowed)
+                                        # Optional: pass weights via state for downstream retrieval
+                                        try:
+                                            state["collection_weights"] = get_agent_collection_weights(agent_key)
+                                        except Exception:
+                                            pass
+                                    except Exception:
+                                        pass
+                                    _best = None
+                                    for _q in _qs[:max(1, int(os.getenv("INTENT_REFORMULATION_MAX", "2")) + 1)]:
+                                        _rs = robust_smart_collection_search(query=_q, collections=cols, top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)), confidence_threshold=0.6, max_retries=3, enable_deep_web=False, payload_filter=_pf)
+                                        if not _best or _rs.get("confidence_metrics", {}).get("overall_confidence", 0.0) > _best.get("confidence_metrics", {}).get("overall_confidence", 0.0):
+                                            _best = _rs
+                                    rs = _best or {"results": []}
+                                else:
+                                    # Apply strict per-agent collection policy intersection
+                                    try:
+                                        from mas_legislative.config import get_agent_collections, get_agent_collection_weights
+                                        eff_allowed = get_agent_collections(agent_key)
+                                        if eff_allowed:
+                                            cols = [c for c in (cols or []) if c in eff_allowed] or list(eff_allowed)
+                                        try:
+                                            state["collection_weights"] = get_agent_collection_weights(agent_key)
+                                        except Exception:
+                                            pass
+                                    except Exception:
+                                        pass
+                                    rs = robust_smart_collection_search(query=chunk_text[:400], collections=cols, top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)), confidence_threshold=0.6, max_retries=3, enable_deep_web=False, payload_filter=_pf)
+                            except Exception:
                                 rs = {"results": []}
-                            else:
-                                rs = robust_smart_collection_search(query=chunk_text[:400], collections=cols, top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)), confidence_threshold=0.6, max_retries=3, enable_deep_web=False, payload_filter=_plan.get("payload_filter") if isinstance(_plan, dict) else None)
                         retrieval_items_for_audit = to_retrieval_items(rs.get("results", []))
                         try:
                             prev = state.get("audit_retrieval", []) or []
@@ -1150,6 +1451,11 @@ def build_faiss_graph():
                         pass
                 elif agent_chain is None:
                     logger.log_agent_progress(agent_key.upper(), "Using legacy agent (fallback)")
+                    try:
+                        import os as _os
+                        _os.environ["CURRENT_AGENT"] = str(agent_key).upper()
+                    except Exception:
+                        pass
                     finding = agent.run(chunk=chunk_text, context=context_text)
                     # CRITICAL: Capture retrieval for legacy agents too
                     try:
@@ -1200,7 +1506,6 @@ def build_faiss_graph():
                             pass
                     except Exception:
                         pass
-
                 # ENHANCED Metrics-aware reaction: FORCE web research for TAS>0 and systematic RFI improvement
                 try:
                     metrics = {}
@@ -1258,7 +1563,16 @@ def build_faiss_graph():
                             
                             # ALWAYS perform web research (no conditional logic); prefer authoritative domains
                             logger.log_agent_progress(agent_key.upper(), "FORCED_WEB_RESEARCH_FOR_TAS", f"Intent: {intent[:100]}")
-                            web = _ts.deep_research(intent=intent, anchors=cits[:2] if cits else [], de_only=False, fetch_pages=True, follow_links=True, max_hops=1, max_pages=6)
+                            try:
+                                from mas_legislative.utils import supervisor as _sup
+                                sup_ok = _sup.allow_web(agent_key)
+                            except Exception:
+                                sup_ok = True
+                            if not sup_ok:
+                                logger.log_agent_progress(agent_key.upper(), "web_budget_exhausted", "Skipping deep web due to supervisor budget")
+                                web = {"results": []}
+                            else:
+                                web = _ts.deep_research(intent=intent, anchors=cits[:2] if cits else [], de_only=False, fetch_pages=True, follow_links=True, max_hops=1, max_pages=6)
                             wr = (web or {}).get("results", []) if isinstance(web, dict) else []
                             
                             if wr:
@@ -1292,7 +1606,16 @@ def build_faiss_graph():
                                 if cits:
                                     # Try with simplified citation
                                     simplified_intent = cits[0].split()[0] if cits[0] else intent
-                                    web_fallback = _ts.deep_research(intent=f"{simplified_intent} Deutschland", anchors=[], de_only=True)
+                                    try:
+                                        from mas_legislative.utils import supervisor as _sup
+                                        sup_ok2 = _sup.allow_web(agent_key)
+                                    except Exception:
+                                        sup_ok2 = True
+                                    if sup_ok2:
+                                        web_fallback = _ts.deep_research(intent=f"{simplified_intent} Deutschland", anchors=[], de_only=True)
+                                    else:
+                                        logger.log_agent_progress(agent_key.upper(), "web_budget_exhausted", "Skipping deep web fallback due to supervisor budget")
+                                        web_fallback = {"results": []}
                                     wr_fallback = (web_fallback or {}).get("results", []) if isinstance(web_fallback, dict) else []
                                     if wr_fallback:
                                         d["web_research_results"] = wr_fallback[:3]
@@ -2242,6 +2565,63 @@ def build_faiss_graph():
                     except Exception:
                         pass
 
+                # Post-agent: Persist learning heuristics via CrossAgentLearner
+                try:
+                    from mas_legislative.agents.cross_agent_learner import CrossAgentLearner as _CAL
+                    cal2 = _CAL()
+                    ctx_learn = {
+                        "query": (state.get("custom_prompt", "") or chunk_text)[:200],
+                        "collections": collections,
+                        "retrieval_strategy": os.getenv("MAS_RETRIEVAL_MODE", "standard"),
+                        "metrics_current": (state.get("rfi_metrics") or {}),
+                        "custom_prompt": state.get("custom_prompt", ""),
+                    }
+                    cal2.analyze_agent_performance(agent_key.upper(), [finding], ctx_learn)
+                    try:
+                        from mas_legislative.utils.logger import logger as _lg
+                        _lg.log_agent_progress("MEMORY", "persisted_after_run", {
+                            "agent": agent_key,
+                            "collections": collections,
+                            "episodic": True,
+                            "semantic": True
+                        })
+                    except Exception:
+                        pass
+                    # Optional LLM pattern synthesis
+                    try:
+                        from mas_legislative.tools.retrieval import _classify_query_type as _clf
+                        from mas_legislative.config import ENABLE_CAL_LLM
+                        if int(ENABLE_CAL_LLM) == 1:
+                            topic = _clf((chunk_text or "")[:200])
+                            _ = cal2.synthesize_patterns_llm([finding], topic)
+                            # Persist reflective diagnostic using last eval checks and router merge if available
+                            try:
+                                checks_snapshot = (state.get("last_eval_checks") or {}) if isinstance(state, dict) else {}
+                                # reconstruct a compact router dict from current state hints
+                                router_now = {
+                                    "collections": collections,
+                                    "weights": collection_weights,
+                                    "top_k": get_retrieval_profile().get("top_k_per_collection", TOP_K),
+                                    "reranker_on": True,
+                                    "preferred_domains": (scratchpad.shared_context.get("preferred_domains") if hasattr(scratchpad, 'shared_context') and isinstance(scratchpad.shared_context, dict) else []),
+                                    "seed_queries": []
+                                }
+                                cal2.create_reflective_diagnostic(topic, checks_snapshot, router_now, diagnosis_confidence=float(eval_result.get("score", 0.0) or 0.7))
+                                try:
+                                    from mas_legislative.utils.logger import logger as _lg
+                                    _lg.log_agent_progress("MEMORY", "persisted_reflective_diagnostic", {
+                                        "agent": agent_key,
+                                        "topic": topic
+                                    })
+                                except Exception:
+                                    pass
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+
                 # If robust search indicates low confidence on Qdrant, escalate to web context (after two iterations)
                 try:
                     rd = (finding.details or {}).get("retrieval_diagnostics") if hasattr(finding, "details") else {}
@@ -2294,7 +2674,16 @@ def build_faiss_graph():
                 # Low-confidence feedback loop: trigger retrieval retry (selected agents)
                 try:
                     low_conf = getattr(finding, "confidence", 0.0) < 0.5
-                    if low_conf and agent_key in ("ConstitutionEUVerifier", "AdvancedTemporalLogicAgent", "AdvancedStructureAgent"):
+                    # Gate micro‑retry: nur wenn Pinpoint/Canonical/Dual‑Evidence fehlen
+                    checks = {}
+                    try:
+                        checks = eval_result.get("checks", {}) if isinstance(eval_result, dict) else {}
+                    except Exception:
+                        checks = {}
+                    need_pinpoint = (checks.get("has_pinpoint") is False)
+                    need_canonical = (checks.get("has_canonical_official") is False)
+                    need_dual = (checks.get("dual_evidence_ok") is False)
+                    if low_conf and (need_pinpoint or need_canonical or need_dual) and agent_key in ("ConstitutionEUVerifier", "AdvancedTemporalLogicAgent", "AdvancedStructureAgent"):
                         logger.log_agent_progress(agent_key.upper(), "low_confidence_feedback", "Attempting retrieval retry via robust search")
                         from mas_legislative.tools.retrieval import robust_smart_collection_search, to_retrieval_items
                         cols = state.get("collections", ["bundesgesetze"]) or ["bundesgesetze"]
@@ -2458,7 +2847,6 @@ def build_faiss_graph():
                     logger.log_agent_progress(agent_key.upper(), "CITATIONS_COUNT", f"citations={cit_count}")
                 except Exception:
                     pass
-
                 # Build a structured summary payload to satisfy audit requirements (pydantic-friendly)
                 try:
                     # Normalize finding to dict for logging while preserving pydantic structure
@@ -2580,10 +2968,29 @@ def build_faiss_graph():
             except Exception:
                 pass
             logger.log_agent_output("EVAL", "runtime_judge_node", result)
-            # Auto‑Escalation + targeted repeat of same agent after enrichment
+            # Apply judge guidance deterministically to unified supervisor (Stage 2)
+            try:
+                guid = result.get("guidance", {}) if isinstance(result, dict) else {}
+                if isinstance(guid, dict) and guid:
+                    from mas_legislative.utils import supervisor as _sup
+                    _sup.apply_guidance(guid, agent="RETRIEVAL")
+            except Exception:
+                pass
+            # Auto‑Escalation + targeted repeat of same agent after enrichment (guardrails)
             try:
                 decision = str(result.get("decision", "")) if isinstance(result, dict) else ""
-                if decision in ("retry_deep", "retry_enforced"):
+                # Guardrails: escalate only if Pinpoint/Canonical shares below thresholds
+                try:
+                    from mas_legislative.config import ESC_MIN_PINPOINT, ESC_MIN_CANONICAL
+                except Exception:
+                    ESC_MIN_PINPOINT = 0.6  # type: ignore
+                    ESC_MIN_CANONICAL = 0.6  # type: ignore
+                # Pull latest validation metrics if available
+                vf_stats = state.get("rfi_metrics", {}) or {}
+                pp_share = float(vf_stats.get("PinpointRate", 0.0) or 0.0)
+                canon_share = float(vf_stats.get("CanonicalRate", 0.0) or 0.0)
+                allow_escalate = (pp_share < float(ESC_MIN_PINPOINT)) or (canon_share < float(ESC_MIN_CANONICAL)) or (len(state.get("validated_findings", [])) == 0)
+                if decision in ("retry_deep", "retry_enforced") and allow_escalate:
                     state["next_agent_effort"] = "high"
                     state["transient_reasoning_force"] = True
                     state["_repeat_last_agent_once"] = True
@@ -2617,6 +3024,12 @@ def build_faiss_graph():
         plan = state.get("pending_retrieval_plan") or {}
         if isinstance(plan, dict) and (plan.get("queries") or plan.get("collections")):
             return "execute_retrieval_plan"
+        # If no plan and we already have validated findings computed, accept and proceed
+        try:
+            if isinstance(state.get("validated_findings", None), list):
+                return "generate_report"
+        except Exception:
+            pass
         return "route"
 
     def execute_retrieval_plan(state):
@@ -2642,7 +3055,8 @@ def build_faiss_graph():
                     if ("CELEX:" in ql) or ("AEUV" in ql) or ("TFEU" in ql):
                         plan["collections"] = base_cols
                     else:
-                        plan["collections"] = [c for c in base_cols if c != EU_LAW_COLLECTION] or [QDRANT_COLLECTION]
+                        # avoid forcing EU collection unless markers exist
+                        plan["collections"] = [c for c in base_cols if c != "eu_law"] or [QDRANT_COLLECTION]
         except Exception:
             pass
         qlist = [str(q) for q in (plan.get("queries") or []) if q]
@@ -2836,7 +3250,7 @@ def build_faiss_graph():
         except Exception:
             pass
 
-        # Telemetry: compute RFI snapshot (best-effort)
+        # Telemetry & judge guardrails metrics: compute RFI snapshot and evidence shares (best-effort)
         rfi_metrics = {}
         try:
             from mas_legislative.tools.rfi_metrics import compute_rfi_from_state as _rfi
@@ -2846,6 +3260,25 @@ def build_faiss_graph():
             rfi_metrics = _rfi(temp_state) or {}
         except Exception:
             rfi_metrics = {}
+
+        # Compute evidence shares for judge guardrails
+        try:
+            def _pinpoint_ok(d: dict) -> bool:
+                cits = [str(x) for x in (d.get('citations') or [])]
+                return any(any(tok in c for tok in ["§", "Art.", "ECLI:", "Rn."]) for c in cits)
+
+            def _canonical_ok(d: dict) -> bool:
+                det = d.get('details') or {}
+                cs = det.get('canonical_sources') if isinstance(det, dict) else None
+                return bool(isinstance(cs, list) and cs)
+
+            total = len([f for f in validated_findings if isinstance(f, dict)])
+            pp_num = sum(1 for f in validated_findings if isinstance(f, dict) and _pinpoint_ok(f))
+            cn_num = sum(1 for f in validated_findings if isinstance(f, dict) and _canonical_ok(f))
+            rfi_metrics.setdefault('PinpointRate', float(pp_num) / float(total) if total else 0.0)
+            rfi_metrics.setdefault('CanonicalRate', float(cn_num) / float(total) if total else 0.0)
+        except Exception:
+            pass
 
         # Optional early-exit gating
         try:
@@ -2937,8 +3370,31 @@ def build_faiss_graph():
         except Exception:
             pass
 
+        # Guarantee validated_findings populated unless strict eval with hard blocks
+        try:
+            strict_eval = bool(int(os.getenv("EVAL_STRICT", "0")))
+        except Exception:
+            strict_eval = False
+        if (not strict_eval) and (not validated_findings) and (state.get("findings")):
+            # Downgrade first few blocked to notes to avoid empty pipeline
+            try:
+                downgraded: list = []
+                for b in (blocked_findings or [])[:3]:
+                    d = b if isinstance(b, dict) else (b.dict() if hasattr(b, 'dict') else {})
+                    if isinstance(d, dict):
+                        d["type"] = "note"
+                        d["severity"] = "info"
+                        det = dict(d.get("details") or {})
+                        det.setdefault("policy_note", True)
+                        det.setdefault("validation_warning", "auto_downgraded_to_note")
+                        d["details"] = det
+                        downgraded.append(d)
+                if downgraded:
+                    validated_findings = downgraded
+                    blocked_findings = blocked_findings[len(downgraded):]
+            except Exception:
+                pass
         return {"validated_findings": validated_findings, "blocked_findings": blocked_findings, "rfi_metrics": rfi_metrics, "early_exit": early_exit}
-
     def anchor_coverage_enrichment(state):
         """AnchorCoveragePass: Improve PDF anchor coverage and enrich validated findings.
 
@@ -3214,11 +3670,11 @@ def build_faiss_graph():
 
             def _canonicalize_url_for_anchor(anchor: str) -> str:
                 try:
-                    from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
+                    from mas_legislative.tools.link_resolver import resolve_links_for_citations, choose_best_canonical
                     rows = resolve_links_for_citations([anchor]) if anchor else []
-                    canon = to_canonical_sources(rows) if rows else []
-                    if canon:
-                        return canon[0].get("canonical_uri", "") or canon[0].get("url", "")
+                    best = choose_best_canonical(rows, anchor=anchor, context=state.get("pdf_text", "")) if rows else None
+                    if best:
+                        return best.get("canonical_uri", "") or best.get("url", "")
                 except Exception:
                     pass
                 # Fallback per token type
@@ -3369,7 +3825,14 @@ def build_faiss_graph():
             return {"validated_findings": state.get("validated_findings") or state.get("findings") or []}
 
     def generate_enhanced_report(state):
-        findings = state.get("validated_findings") or state.get("findings") or []
+        # Strict: only validated findings feed the report
+        findings = state.get("validated_findings") or []
+        if not findings:
+            try:
+                logger.log_agent_output("EXPLAINER", "report_early_exit_no_validated", {"validated": 0})
+            except Exception:
+                pass
+            return {"report_md": "# Bericht\n\nKeine validierten Befunde vorhanden (Report übersprungen)."}
         try:
             payload = json.dumps([
                 f if isinstance(f, dict) else (f.dict() if hasattr(f, "dict") else {}) for f in findings
@@ -3392,7 +3855,88 @@ def build_faiss_graph():
     g.add_node("judge", judge_node)
     g.add_node("validate", validate_findings)
     g.add_node("anchor_coverage", anchor_coverage_enrichment)
+    
+    # Post-validation canonicalization and sanitization
+    def canonicalize_findings(state):
+        try:
+            from mas_legislative.tools.link_resolver import resolve_links_for_citations, choose_best_canonical
+            from mas_legislative.tools.norm_normalizer import normalize_citations_list, normalize_anchor
+        except Exception:
+            def resolve_links_for_citations(tokens):
+                return []
+            def choose_best_canonical(rows, anchor="", context=""):
+                return None
+            def normalize_citations_list(lst):
+                return lst or []
+            def normalize_anchor(s):
+                return s
+
+        vf = state.get("validated_findings", []) or []
+        out = []
+        for f in vf:
+            # normalize to dict for safe mutation
+            d = f if isinstance(f, dict) else (f.dict() if hasattr(f, "dict") else {})
+            det = d.get("details") or {}
+            if not isinstance(det, dict):
+                det = {}
+            # Normalize citations list and anchors
+            cits = [str(x) for x in (d.get("citations") or []) if isinstance(x, (str, int))]
+            cits = [str(x) for x in cits]
+            cits = normalize_citations_list(cits)
+            cits = [normalize_anchor(c) for c in cits]
+            # Drop bare "Abs. X" without a base anchor
+            def _has_base(tok: str) -> bool:
+                t = (tok or "").lower()
+                return ("§" in t) or ("art." in t) or ("ecli:" in t) or ("celex:" in t)
+            cits = [c for c in cits if _has_base(c) or (c.lower().startswith("ecli:") or c.lower().startswith("celex:"))]
+            d["citations"] = cits
+            # Canonical resolution if top-level missing or empty
+            top_canon = d.get("canonical_sources") or []
+            det_canon = det.get("canonical_sources") or []
+            if not top_canon:
+                try:
+                    rows = resolve_links_for_citations(cits) if cits else []
+                    canon = []
+                    for tok in cits:
+                        tok_rows = [r for r in rows if r.get("token") == tok]
+                        best = choose_best_canonical(tok_rows, anchor=tok, context=str(d.get("issue", ""))) if tok_rows else None
+                        if best:
+                            canon.append(best)
+                    if canon:
+                        d["canonical_sources"] = canon
+                except Exception:
+                    pass
+            # Promote details canonical to top-level if still empty
+            if not d.get("canonical_sources") and det_canon:
+                d["canonical_sources"] = det_canon
+            d["details"] = det
+            out.append(d)
+        # Telemetry: CRR drilldown before/after
+        try:
+            before = state.get("validated_findings", []) or []
+            def _crr(lst):
+                ok = 0
+                for f in lst:
+                    if isinstance(f, dict):
+                        cs = f.get("canonical_sources") or (f.get("details") or {}).get("canonical_sources") or []
+                    else:
+                        try:
+                            cs = getattr(f, "canonical_sources", None) or (getattr(f, "details", {}) or {}).get("canonical_sources") or []
+                        except Exception:
+                            cs = []
+                    if isinstance(cs, list) and any(isinstance(c, dict) and c.get("canonical_uri") for c in cs):
+                        ok += 1
+                return (ok, len(lst))
+            b_ok, b_n = _crr(before)
+            a_ok, a_n = _crr(out)
+            logger.log_agent_output("VALIDATION", "crr_drilldown", {"before_ok": b_ok, "before_n": b_n, "after_ok": a_ok, "after_n": a_n})
+        except Exception:
+            pass
+        return {"validated_findings": out}
+
+    g.add_node("canonicalize", canonicalize_findings)
     g.add_node("execute_retrieval_plan", execute_retrieval_plan)
+    # Ensure CAL (CrossAgentLearner) consults validated findings and authoritative hits
     g.add_node("verification", verification_pass)
     g.add_node("report", generate_enhanced_report)
 
@@ -3408,7 +3952,9 @@ def build_faiss_graph():
     g.add_conditional_edges("route", routing_function, {k: k for k in CANONICAL_AGENT_KEYS} | {"validate": "validate"})
     g.add_conditional_edges("judge", _after_judge_branch, {"execute_retrieval_plan": "execute_retrieval_plan", "route": "route"})
     g.add_edge("execute_retrieval_plan", "route")
-    g.add_edge("validate", "anchor_coverage")
+    # Ensure evidence is enriched before verification so DEA can benefit
+    g.add_edge("validate", "canonicalize")
+    g.add_edge("canonicalize", "anchor_coverage")
     g.add_edge("anchor_coverage", "verification")
 
     # Deterministic route: proceed to report after verification (prevents self-recursion)
@@ -3423,7 +3969,6 @@ def build_faiss_graph():
 
     # Compile and return app
     return g.compile()
-
 ## build_faiss_graph_v2 removed to avoid dual-builder ambiguity
 
 def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad):
@@ -3443,9 +3988,25 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
                     logger.log_agent_progress("FAISS_PDF", "budget_exhausted", "Skipping pdf search due to supervisor budget")
                     pdf_hits = []
                 else:
-                    pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=max(10, TOP_K)) or []
+                    # Use profile pdf_top_k (default 8), avoid inflating to max(10, TOP_K)
+                    from mas_legislative.config import get_retrieval_profile
+                    prof = get_retrieval_profile()
+                    _k = int(prof.get("pdf_top_k", 8))
+                    # Skip FAISS if query blob unchanged
+                    qh = hashlib.sha1((chunk_text[:800] or "").encode("utf-8")).hexdigest()
+                    last_qh = state.get("_faiss_qh")
+                    if last_qh and last_qh == qh:
+                        pdf_hits = []
+                    else:
+                        pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=max(1, _k)) or []
+                        state["_faiss_qh"] = qh
             except Exception:
-                pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=max(10, TOP_K)) or []
+                from mas_legislative.config import get_retrieval_profile
+                try:
+                    _k = int(get_retrieval_profile().get("pdf_top_k", 8))
+                except Exception:
+                    _k = 8
+                pdf_hits = search_pdf_hybrid(query=chunk_text[:800], top_k=max(1, _k)) or []
             # ContextGate: filter by normalized score and cap number of chunks
             gated_hits = [h for h in pdf_hits if float(h.get("normalized_score", 0.0)) >= float(PDF_MIN_NORM_SCORE)]
             gated_hits.sort(key=lambda x: float(x.get("normalized_score", 0.0)), reverse=True)
@@ -4044,7 +4605,6 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
         def _overlap(stmt: str, ev: str) -> float:
             j = _jaccard(stmt, ev); c = _cosine(stmt, ev)
             return j if c <= 0 else max(0.0, min(1.0, 0.5*j + 0.5*c))
-
         enriched2: List[Dict[str, Any]] = []
         for d in enriched:
             if not isinstance(d, dict):
@@ -4127,7 +4687,7 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
                             {"role": "system", "content": sys_p},
                             {"role": "user", "content": usr_p},
                         ],
-                        temperature=0.0,
+                        temperature=1,
                         max_tokens=220,
                     )
                     gen = (resp.choices[0].message.content or '').strip()
@@ -4939,6 +5499,15 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
         # Allow skipping report stage for evaluation/reference runs
         if state.get("skip_report"):
             logger.log_step_progress(3, 4, "Report generation skipped (evaluation mode)")
+            try:
+                rm = state.get("report_md", "")
+                logger.log_agent_output("EXPLAINER", "report_skipped", {
+                    "report_generated": False,
+                    "report_length": len(rm or ""),
+                    "reason": "skip_report flag"
+                })
+            except Exception:
+                pass
             return {"report_md": state.get("report_md", "")}
 
         logger.log_step_progress(3, 4, "Enhanced report generation with collision dashboard")
@@ -4952,28 +5521,25 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
             "task": "Generate comprehensive report with collision dashboard integration"
         })
 
-        # Convert findings to proper format
-        findings_list = []
-        for finding in state["findings"]:
-            if hasattr(finding, 'dict'):
-                findings_list.append(finding.dict())
-            elif isinstance(finding, dict):
-                findings_list.append(finding)
-            else:
-                findings_list.append({
-                    "issue": str(finding),
-                    "confidence": 0.5,
-                    "severity": "info"
-                })
-
-        findings_json = json.dumps(findings_list, ensure_ascii=False, indent=2)
+        # Do not render from raw findings; only validated_findings will be used below
+        findings_json = json.dumps([], ensure_ascii=False, indent=2)
         custom_prompt = state.get("custom_prompt", "")
 
-        # Use results from validation node (fallback to raw if missing)
-        validated_findings = state.get("validated_findings", state.get("findings", []))
+        # Visibility: log effective inputs at report entry
+        try:
+            logger.log_agent_progress("EXPLAINER", "report_entry_context", {
+                "skip_report": bool(state.get("skip_report")),
+                "findings_total": len(state.get("findings", []) or []),
+                "validated_findings_total": len(state.get("validated_findings", []) or []),
+            })
+        except Exception:
+            pass
+
+        # Use results from validation node only (no fallback to raw)
+        validated_findings = state.get("validated_findings", [])
         blocked_findings = state.get("blocked_findings", [])
 
-        # Use only validated findings for reporting; if empty, we will attempt auto-repair rather than falling back to raw
+        # Use only validated findings for reporting; if empty, attempt auto-repair; never fall back to raw
         vf_json_list = []
         if validated_findings:
             for vf in validated_findings:
@@ -4982,6 +5548,103 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
                 elif isinstance(vf, dict):
                     vf_json_list.append(vf)
         findings_json = json.dumps(vf_json_list, ensure_ascii=False, indent=2)
+
+        # Mini-checklist filter: confidence and canonical source requirement
+        try:
+            from mas_legislative.config import REPORT_MIN_CONFIDENCE, REPORT_REQUIRE_CANONICAL_REPORT
+            min_conf = float(REPORT_MIN_CONFIDENCE)
+            require_canon = int(REPORT_REQUIRE_CANONICAL_REPORT or 0) == 1
+        except Exception:
+            min_conf = 0.5
+            require_canon = True
+        try:
+            def _canon_ok(d: dict) -> bool:
+                det = d.get('details') or {}
+                cs = det.get('canonical_sources') if isinstance(det, dict) else None
+                return bool(isinstance(cs, list) and cs)
+            vf = []
+            pre_count = len(validated_findings or [])
+            for f in (validated_findings or []):
+                d = f if isinstance(f, dict) else (f.dict() if hasattr(f, 'dict') else None)
+                if not isinstance(d, dict):
+                    continue
+                if float(d.get('confidence', 0.0) or 0.0) < float(min_conf):
+                    continue
+                if require_canon and not _canon_ok(d):
+                    continue
+                vf.append(d)
+            validated_findings = vf
+            findings_json = json.dumps(vf, ensure_ascii=False, indent=2)
+            # Telemetry: filtering counts (pre vs post checklist; dedup later)
+            try:
+                from mas_legislative.utils.telemetry import telemetry as _tel
+                _tel.log_report_filtering(pre_count, len(vf), len(vf))
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+        # Early exit if still empty after attempted repairs (render transparent note)
+        if not validated_findings:
+            try:
+                note = "# Kein Bericht möglich\n\nDie Validierung ergab keine ausreichend belegten Findings (Pinpoint/Canonical). Bitte Quellenlage prüfen oder Retrieval‑Profil anpassen."
+                try:
+                    logger.log_agent_output("EXPLAINER", "report_early_exit_no_validated", {
+                        "report_generated": True,
+                        "report_length": len(note),
+                        "validated_count": 0
+                    })
+                except Exception:
+                    pass
+                return {"report_md": note}
+            except Exception:
+                try:
+                    logger.log_agent_output("EXPLAINER", "report_early_exit_no_validated", {
+                        "report_generated": True,
+                        "report_length": len("# Kein Bericht möglich"),
+                        "validated_count": 0
+                    })
+                except Exception:
+                    pass
+                return {"report_md": "# Kein Bericht möglich"}
+
+        # Final deduplication: key = norm(issue)+first_citation+canonical_uri
+        try:
+            import re as _re
+            def _norm_issue(s: str) -> str:
+                t = (s or '').strip().lower()
+                t = _re.sub(r"\s+", " ", t)
+                return t[:220]
+            def _first_cit(d: dict) -> str:
+                arr = d.get('citations') or []
+                if isinstance(arr, list) and arr:
+                    return str(arr[0])
+                return str((d.get('details') or {}).get('first_citation_normalized', ''))
+            def _first_canon(d: dict) -> str:
+                det = d.get('details') or {}
+                cs = det.get('canonical_sources') if isinstance(det, dict) else None
+                if isinstance(cs, list) and cs:
+                    return str(cs[0].get('canonical_uri', ''))
+                return ''
+            seen = set()
+            deduped = []
+            for d in (validated_findings or []):
+                if not isinstance(d, dict):
+                    continue
+                k = _norm_issue(d.get('issue', '')) + '|' + _first_cit(d) + '|' + _first_canon(d)
+                if k in seen:
+                    continue
+                seen.add(k)
+                deduped.append(d)
+            validated_findings = deduped
+            findings_json = json.dumps(deduped, ensure_ascii=False, indent=2)
+            try:
+                from mas_legislative.utils.telemetry import telemetry as _tel
+                _tel.log_report_filtering(len(deduped), len(deduped), len(deduped))
+            except Exception:
+                pass
+        except Exception:
+            pass
 
         # Preflight: ensure report-critical evidence/context present. If missing, request info from responsible agents.
         # Telemetry: record early-exit decision at report entry
@@ -5242,7 +5905,6 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
 
         # Determine if web search should be used
         should_use_web = should_use_web_search_for_report(state["findings"])
-
         try:
             if should_use_web:
                 logger.log_agent_progress("EXPLAINER", "Enabling web context integration", 
@@ -5272,6 +5934,13 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
                             seed_queries = [custom_prompt[:80]]
                         web_refs: List[Dict[str, Any]] = []
                         for q in seed_queries[:2]:
+                            try:
+                                from mas_legislative.utils import supervisor as _sup
+                                if not _sup.allow_web("EXPLAINER"):
+                                    logger.log_agent_progress("EXPLAINER", "web_budget_exhausted", "Skipping deep web (report context) due to supervisor budget")
+                                    break
+                            except Exception:
+                                pass
                             web_refs.extend(deep_web_research(q, max_results=3))
                         if web_refs:
                             refs_md = "\n".join([f"- {r.get('title') or r.get('url')}: {r.get('url')}" for r in web_refs[:4]])
@@ -5306,6 +5975,25 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
                 if has_pdf and isinstance(report_md, str):
                     import re as _re
                     report_md = _re.sub(r"(?:\n|^)Hinweis zur Datenlage:[\s\S]*?(?=\n\s*\n|\n##\s|\Z)", "\n\n", report_md)
+            except Exception:
+                pass
+
+            # Append Agent coverage summary for transparency
+            try:
+                coverage_lines = ["\n---\n### Agenten‑Coverage"]
+                counts = {}
+                for f in (validated_findings or []):
+                    d = f if isinstance(f, dict) else (f.dict() if hasattr(f, 'dict') else {})
+                    src = ((d.get('details') or {}).get('source_agent') if isinstance(d.get('details'), dict) else None) or 'Unbekannt'
+                    counts[src] = counts.get(src, 0) + 1
+                known_agents = [str(x) for x in (state.get('sequence') or [])]
+                for a in known_agents:
+                    n = counts.get(a, 0)
+                    if n > 0:
+                        coverage_lines.append(f"- {a}: {n} Befund(e)")
+                    else:
+                        coverage_lines.append(f"- {a}: keine Befunde")
+                report_md = (report_md or "") + "\n" + "\n".join(coverage_lines)
             except Exception:
                 pass
 
@@ -5679,7 +6367,24 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
             logger.log_agent_progress("RETRIEVAL", "execute_retrieval_plan", f"queries={len(qlist)}, items={len(merged_items)}")
             # merge with existing audit retrieval and request one-time same-agent rerun
             cur = state.get("audit_retrieval", []) or []
-            return {"audit_retrieval": cur + merged_items, "pending_retrieval_plan": {}, "_repeat_last_agent_once": True}
+            # Only request rerun if we actually add new unique items (doc_id,collection)
+            def _keys(lst):
+                out = set()
+                for r in lst:
+                    try:
+                        did = str(getattr(r, "doc_id", None) or r.get("doc_id"))
+                        col = str(getattr(r, "collection", None) or r.get("collection"))
+                    except Exception:
+                        did = ""; col = ""
+                    out.add((did, col))
+                return out
+            before = _keys(cur)
+            after = _keys(cur + merged_items)
+            has_new = len(after) > len(before)
+            payload = {"audit_retrieval": cur + merged_items, "pending_retrieval_plan": {}}
+            if has_new:
+                payload["_repeat_last_agent_once"] = True
+            return payload
         return {"pending_retrieval_plan": {}}
 
     g.add_node("execute_retrieval_plan", execute_retrieval_plan)
@@ -5691,6 +6396,12 @@ def _run_agent_fallback(agent, agent_key: str, state, pdf_text: str, scratchpad)
         plan = state.get("pending_retrieval_plan") or {}
         if isinstance(plan, dict) and (plan.get("queries") or plan.get("collections")):
             return "execute_retrieval_plan"
+        # If no plan and we already have validated findings computed, accept and proceed
+        try:
+            if isinstance(state.get("validated_findings", None), list):
+                return "generate_report"
+        except Exception:
+            pass
         return "route"
 
     g.add_conditional_edges("judge", _after_judge_branch, {"execute_retrieval_plan": "execute_retrieval_plan", "route": "route"})

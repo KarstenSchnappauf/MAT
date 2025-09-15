@@ -282,6 +282,11 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
             | self.llm
             | RunnableLambda(lambda x: self._parse_delegation_json(x.content))
         )
+    
+    # Ensure graph picks up LCEL automatically by exposing the generic hook
+    def create_lcel_analysis_chain(self):
+        """Generic LCEL hook delegating to the delegation-specific LCEL chain."""
+        return self.create_delegation_analysis_lcel_chain()
         
     def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
         """Main delegation analysis with scratchpad integration"""
@@ -404,13 +409,27 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
         
         try:
             claim = (finding.issue or "") + "\n" + str((finding.details or {}).get("delegation_analysis", ""))
-            web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
+            try:
+                from mas_legislative.utils import supervisor as _sup
+                if not _sup.allow_web(self.__class__.__name__):
+                    web = {"results": []}
+                else:
+                    web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
+            except Exception:
+                web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
             nli = nli_pairwise_conflicts(claim, web.get("results", []))
             det = dict(finding.details or {})
             det["nli_conflict_check"] = nli
             finding.details = det
             if nli.get("has_conflict"):
-                web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
+                try:
+                    from mas_legislative.utils import supervisor as _sup
+                    if not _sup.allow_web(self.__class__.__name__):
+                        web2 = {"results": []}
+                    else:
+                        web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
+                except Exception:
+                    web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
                 if web2.get("results"):
                     det.setdefault("web_research_results", [])
                     det["web_research_results"] = (det["web_research_results"] or []) + web2["results"][:3]
@@ -510,9 +529,16 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
                 from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
                 cits = [str(c) for c in (f.citations or [])]
                 if cits:
-                    canon = to_canonical_sources(resolve_links_for_citations(cits))
-                    if canon:
-                        f.canonical_sources = canon
+                    from mas_legislative.tools.link_resolver import choose_best_canonical
+                    rows = resolve_links_for_citations(cits)
+                    chosen = []
+                    for tok in cits:
+                        tok_rows = [r for r in rows if r.get("token") == tok]
+                        best = choose_best_canonical(tok_rows, anchor=tok, context=context) if tok_rows else None
+                        if best:
+                            chosen.append(best)
+                    if chosen:
+                        f.canonical_sources = chosen
             except Exception:
                 pass
             return f
@@ -639,6 +665,98 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
             return None
         except Exception:
             return None
+
+    # --- LCEL helper chains and utilities (minimal, safe implementations) ---
+
+    def _detect_eu_delegation_markers(self, context: str) -> Dict[str, bool]:
+        ctx = (context or "").lower()
+        return {
+            "has_eu_conflicts": any(t in ctx for t in ["richtlinie", "verordnung", "delegierte", "durchführungsrechtsakt", "eu ", "(eu)"])
+        }
+
+    def _assess_citation_requirements(self, x: Dict[str, Any]) -> Dict[str, bool]:
+        chunk = (x.get("chunk", "") or "").lower()
+        needs = ("zitiergebot" in chunk) or ("zitieren" in chunk)
+        return {"needs_citation_correction": bool(needs)}
+
+    def _create_eu_delegation_conflict_chain(self):
+        conflict_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: EU‑DELEGATIONSKONFLIKTE\nFokussiere auf Konflikte zwischen EU‑delegierten Rechtsakten und deutschen Ermächtigungen samt Vorrang."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nAnalysiere EU‑Delegationskonflikte mit präzisen Pinpoints und Art./§‑Bezug. Nur JSON.")
+        ])
+        return (
+            conflict_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_delegation_json(x.content))
+        )
+
+    def _create_citation_compliance_chain(self):
+        cite_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: ZITIERGEBOT\nPrüfe Zitiergebot und formuliere korrekte Zitierung (falls fehlerhaft)."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nPrüfe Zitiergebot/Adressat und liefere strukturierte JSON‑Befunde.")
+        ])
+        return (
+            cite_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_delegation_json(x.content))
+        )
+
+    def _create_standard_delegation_chain(self):
+        return (
+            self.prompt_standard
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_delegation_json(x.content))
+        )
+
+    def _create_bverfg_research_chain(self):
+        return RunnableLambda(lambda _: {"bverfg": []})
+
+    def _create_delegation_citation_enhancement_chain(self):
+        return RunnableLambda(lambda _: {"citation_enhancement": []})
+
+    def _create_delegation_canonical_chain(self):
+        return RunnableLambda(lambda _: {"canonical_sources": []})
+
+    def _create_delegation_web_research_chain(self):
+        return RunnableLambda(lambda _: {"web_research": []})
+
+    def _build_delegation_consensus(self, parallel_results: Dict[str, Any]) -> Any:
+        try:
+            primary = parallel_results.get("delegation_analysis")
+            from mas_legislative.agents.base import Finding as _F
+            if isinstance(primary, _F):
+                return primary
+            if isinstance(primary, str):
+                return self._parse_delegation_response(primary, "consensus")
+            if isinstance(primary, dict) and primary:
+                try:
+                    return self._parse_delegation_response(json.dumps(primary, ensure_ascii=False), "consensus")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return Finding(issue="Delegationsanalyse (Consensus Fallback)", confidence=0.5, severity="info", details={})
+
+    def _enforce_art80_compliance(self, finding: Any) -> Any:
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA
+            if isinstance(finding, Finding):
+                finding = _BA.ensure_top_level_citations(self, finding)
+        except Exception:
+            pass
+        return finding
+
+    def _finalize_delegation_finding(self, finding: Any) -> Finding:
+        if isinstance(finding, Finding):
+            return finding
+        try:
+            if isinstance(finding, dict):
+                return self._parse_delegation_response(json.dumps(finding, ensure_ascii=False), "finalize")
+            if isinstance(finding, str):
+                return self._parse_delegation_response(finding, "finalize")
+        except Exception:
+            pass
+        return Finding(issue="Delegationsanalyse abgeschlossen (Final Fallback)", confidence=0.5, severity="info", details={})
     
     def _conduct_bverfg_research(self, delegation_data: Dict[str, Any]) -> List[Dict[str, Any]]:
         """🆕 Conduct BVerfG research for constitutional delegation issues"""

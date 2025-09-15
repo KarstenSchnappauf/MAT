@@ -20,7 +20,11 @@ from mas_legislative.config import (
     LEARNING_MEMORY_SIZE,
     PATTERN_DETECTION_THRESHOLD,
     STRATEGY_SHARING_ENABLED,
-    COLLECTIVE_IMPROVEMENT_TRACKING
+    COLLECTIVE_IMPROVEMENT_TRACKING,
+    ENABLE_CAL_LLM,
+    CAL_LLM_MODEL,
+    CAL_LLM_TEMPERATURE,
+    OPENAI_API_KEY,
 )
 from mas_legislative.tools.memory_store import get_memory  # Qdrant-backed semantic/episodic/procedural
 
@@ -483,6 +487,21 @@ class CrossAgentLearner(BaseAgent):
                 pass
             guidance_chain = self.create_router_guidance_lcel_chain()
             guidance = guidance_chain.invoke(context)
+            # 🆕 LLM micro-suggestions only when CRR/HMQ weak
+            try:
+                metrics = context.get("rfi_metrics", {}) if isinstance(context, dict) else {}
+                crr_weak = float(metrics.get("CRR", 1.0) or 1.0) < 0.5
+                hmq_weak = float(metrics.get("HMQ", 1.0) or 1.0) < 0.5
+                if crr_weak or hmq_weak:
+                    from mas_legislative.utils.llm_helpers import query_enrich_llm as _qe
+                    topic = str(context.get("topic", ""))
+                    law_hint = str(context.get("law_hint", ""))
+                    hints = _qe(topic or "RFI gaps", law_hint=law_hint, context=str(context)[:400]) or []
+                    if hints:
+                        if isinstance(guidance, dict):
+                            guidance.setdefault("suggestions", hints)
+            except Exception:
+                pass
             # Persist router guidance for future runs (semantic memory)
             try:
                 mem = self._memory()
@@ -514,6 +533,125 @@ class CrossAgentLearner(BaseAgent):
         except Exception:
             # Fallback to original implementation
             return self._build_router_guidance_fallback(context)
+
+    # -------------------------------
+    # LLM-enhanced learning utilities
+    # -------------------------------
+    def _llm(self):
+        if int(ENABLE_CAL_LLM) != 1:
+            return None
+        try:
+            from langchain_openai import ChatOpenAI
+            temp = 1 if str(CAL_LLM_MODEL).lower().startswith(("o", "gpt-5")) else CAL_LLM_TEMPERATURE
+            return ChatOpenAI(model=CAL_LLM_MODEL, temperature=temp, openai_api_key=OPENAI_API_KEY)
+        except Exception:
+            return None
+
+    def synthesize_patterns_llm(self, findings: List[Finding], topic: str) -> List[Dict[str, Any]]:
+        """Optional LLM pass: cluster+name success/failure patterns and emit pattern cards."""
+        if int(ENABLE_CAL_LLM) != 1:
+            return []
+        llm = self._llm()
+        if llm is None:
+            return []
+        try:
+            from langchain.prompts import ChatPromptTemplate
+            # Escape JSON braces to avoid ChatPromptTemplate treating them as variables
+            prompt = ChatPromptTemplate.from_messages([
+                ("system", "Du bist ein juristischer Muster-Analyst. Antworte ausschließlich als JSON: {{\"patterns\": [ {{\"name\": str, \"type\": \"success|failure\", \"rationale\": str, \"topic\": str }} ] }}."),
+                ("human", "TOPIC: {topic}\nFINDINGS (kompakt):\n{findings}\nBitte clustere semantisch, benenne prägnant, gib kurze Begründungen.")
+            ])
+            compact = []
+            for f in findings or []:
+                d = f.dict() if hasattr(f, 'dict') else f
+                compact.append({
+                    "issue": str(d.get("issue", ""))[:160],
+                    "confidence": float(d.get("confidence", 0.0) or 0.0),
+                    "citations": (d.get("citations") or [])[:2],
+                    "checks": {
+                        "has_pinpoint": bool((d.get("citations") or [])),
+                        "has_canonical": bool((d.get("canonical_sources") or (d.get("details", {}) or {}).get("canonical_sources"))),
+                    }
+                })
+            raw = (prompt | llm | (lambda x: x.content)).invoke({"topic": topic, "findings": json.dumps(compact, ensure_ascii=False)})
+            data = json.loads(raw)
+            patterns = data.get("patterns", []) if isinstance(data, dict) else []
+            # persist pattern cards
+            try:
+                mem = self._memory()
+                for p in patterns:
+                    mem.semantic.upsert(
+                        mtype="pattern_card",
+                        key=f"{topic}:{p.get('name','pattern')}",
+                        value=p,
+                        tags=[str(p.get("type","pattern")), topic],
+                        agent=self.agent_name,
+                    )
+            except Exception:
+                pass
+            return patterns
+        except Exception as e:
+            try:
+                logger.log_error("CAL", e, {"action": "synthesize_patterns_llm_failed", "severity": "high", "prompt_sample": "patterns_json_skeleton"})
+            except Exception:
+                pass
+            return []
+
+    def plan_root_cause_router_llm(self, checks: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
+        """Optional LLM pass: map failed checks to concrete router actions and repair hints."""
+        if int(ENABLE_CAL_LLM) != 1:
+            return {}
+        llm = self._llm()
+        if llm is None:
+            return {}
+        try:
+            from langchain.prompts import ChatPromptTemplate
+            prompt = ChatPromptTemplate.from_messages([
+                ("system", "Du bist ein Router-Planer. JSON-Output strikt: {{\"router\": {{\"collections\": [str], \"weights\": {{str: float}}, \"top_k\": int, \"reranker_on\": bool, \"preferred_domains\": [str], \"seed_queries\": [str]}}, \"repairs\": [str] }}."),
+                ("human", "CHECKS: {checks}\nCONTEXT: {ctx}\nLeite präzise, minimalinvasive Router-Aktionen und Reparaturhinweise ab.")
+            ])
+            raw = (prompt | llm | (lambda x: x.content)).invoke({"checks": json.dumps(checks, ensure_ascii=False), "ctx": json.dumps(context, ensure_ascii=False)})
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {}
+        except Exception as e:
+            try:
+                logger.log_error("CAL", e, {"action": "plan_root_cause_router_llm_failed", "severity": "high", "prompt_sample": "router_json_skeleton"})
+            except Exception:
+                pass
+            return {}
+
+    def create_reflective_diagnostic(self, topic: str, checks: Dict[str, Any], router: Dict[str, Any], *, diagnosis_confidence: float = 0.7) -> None:
+        """Persist a compact reflective diagnostic into semantic memory."""
+        try:
+            mem = self._memory()
+            failures = [k for k, v in (checks or {}).items() if str(k).startswith("has_") and v is False]
+            value = {
+                "topic": topic,
+                "failure_signals": failures[:6],
+                "recommended_actions": {
+                    "router": {
+                        "collections": router.get("collections"),
+                        "weights": router.get("weights"),
+                        "top_k": router.get("top_k"),
+                        "reranker_on": router.get("reranker_on"),
+                        "preferred_domains": router.get("preferred_domains"),
+                        "seed_queries": router.get("seed_queries")
+                    },
+                    "edits": ["Promote citations_structured.pinpoint_text", "Quote-Window um Anchor extrahieren"]
+                },
+                "diagnosis_confidence": float(diagnosis_confidence),
+                "source": "eval+gpt-5"
+            }
+            mem.semantic.upsert(
+                mtype="reflective_diagnostic",
+                key=f"{topic}:{'_'.join(failures) or 'general'}",
+                value=value,
+                tags=["diagnostic", topic],
+                agent=self.agent_name,
+                score_hint=float(diagnosis_confidence),
+            )
+        except Exception:
+            pass
     
     def create_router_guidance_lcel_chain(self):
         """Create LCEL chain for intelligent router guidance generation."""
@@ -542,6 +680,11 @@ class CrossAgentLearner(BaseAgent):
             # Phase 3: Action Planning and Validation
             | RunnableLambda(self._finalize_router_guidance)
         )
+
+    # Ensure graph picks up LCEL automatically by exposing the generic hook
+    def create_lcel_analysis_chain(self):
+        """Generic LCEL hook delegating to the router-guidance LCEL chain."""
+        return self.create_router_guidance_lcel_chain()
     
     def _analyze_rfi_components(self, metrics: Dict[str, Any]) -> Dict[str, Any]:
         """Analyze RFI components for guidance generation."""
@@ -756,6 +899,14 @@ class CrossAgentLearner(BaseAgent):
                     score_hint=perf,
                     extra={"quality": quality},
                 )
+                try:
+                    logger.log_agent_progress("MEMORY", "persist_semantic_prior", {
+                        "agent": agent_name,
+                        "qtype": qtype,
+                        "weights": list((priors.get("collection_weights") or {}).keys())
+                    })
+                except Exception:
+                    pass
         except Exception:
             pass
 
@@ -772,6 +923,14 @@ class CrossAgentLearner(BaseAgent):
                     score_hint=perf,
                     extra={"quality": quality},
                 )
+            try:
+                logger.log_agent_progress("MEMORY", "persist_success_patterns", {
+                    "agent": agent_name,
+                    "count": len(analysis.get("success_patterns", []) or []),
+                    "qtype": qtype
+                })
+            except Exception:
+                pass
             for fail in analysis.get("failure_modes", []) or []:
                 reasons = "_".join(fail.get("failure_reasons", []) or ["unknown"]).strip("_")
                 key = f"{agent_name}_{reasons or 'failure'}"
@@ -784,6 +943,14 @@ class CrossAgentLearner(BaseAgent):
                     score_hint=max(0.0, 1.0 - perf),
                     extra={"quality": quality},
                 )
+            try:
+                logger.log_agent_progress("MEMORY", "persist_failure_patterns", {
+                    "agent": agent_name,
+                    "count": len(analysis.get("failure_modes", []) or []),
+                    "qtype": qtype
+                })
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -798,6 +965,57 @@ class CrossAgentLearner(BaseAgent):
                 text = f"{issue} | {d.get('severity','info')} | {first_cit} | RFI={float(metrics.get('RFI', 0.0) or 0.0):.2f}"
                 record = {"query": issue, "finding": d, "meta": {"agent": agent_name, "qtype": qtype}}
                 mem.save_episode_from_record(record, metrics or {})
+            try:
+                logger.log_agent_progress("MEMORY", "persist_episodic", {
+                    "agent": agent_name,
+                    "episodes": len(findings or []),
+                    "qtype": qtype
+                })
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+        # Extract lightweight topic tokens/domains/prompts from context to store as priors when performance was good
+        try:
+            if perf >= 0.6:
+                topic = qtype
+                # tokens from citations/anchors if present
+                toks: List[str] = []
+                try:
+                    for f in findings or []:
+                        d = f.dict() if hasattr(f, "dict") else (f if isinstance(f, dict) else {})
+                        toks.extend([str(c) for c in (d.get("citations") or []) if c])
+                        det = d.get("details", {}) or {}
+                        if isinstance(det.get("anchors"), list):
+                            toks.extend([str(a) for a in det.get("anchors") if a])
+                except Exception:
+                    pass
+                toks = list(dict.fromkeys([t for t in toks if t]))[:12]
+                self.record_success_tokens(topic, toks, agent=agent_name)
+                # domains from canonical_sources
+                doms: List[str] = []
+                try:
+                    for f in findings or []:
+                        d = f.dict() if hasattr(f, "dict") else (f if isinstance(f, dict) else {})
+                        cs = d.get("canonical_sources") or (d.get("details", {}) or {}).get("canonical_sources") or []
+                        for row in cs or []:
+                            u = str((row or {}).get("canonical_uri", ""))
+                            if u:
+                                from mas_legislative.tools.link_resolver import _domain as _dom
+                                doms.append(_dom(u))
+                except Exception:
+                    pass
+                doms = [d for d in dict.fromkeys([d for d in doms if d])]
+                self.record_success_domains(topic, doms, agent=agent_name)
+                # prompts: custom prompt or query preview
+                pr: List[str] = []
+                q = str(ctx.get("query") or "")
+                if q:
+                    pr.append(q[:200])
+                if isinstance(ctx.get("custom_prompt"), str) and ctx.get("custom_prompt"):
+                    pr.append(str(ctx.get("custom_prompt"))[:200])
+                self.record_success_prompts(topic, list(dict.fromkeys(pr)), agent=agent_name)
         except Exception:
             pass
 
@@ -1212,3 +1430,80 @@ class CrossAgentLearner(BaseAgent):
             "status": "saved",
             "timestamp": datetime.now().isoformat()
         })
+
+    def record_success_tokens(self, topic: str, tokens: List[str], *, agent: str = "") -> None:
+        try:
+            mem = self._memory()
+            for tok in tokens or []:
+                if not tok:
+                    continue
+                mem.semantic.upsert(
+                    mtype="success_token",
+                    key=str(topic or "general").lower(),
+                    value=str(tok),
+                    tags=["token", "prior"],
+                    agent=agent or self.agent_name,
+                )
+        except Exception:
+            pass
+
+    def record_success_domains(self, topic: str, domains: List[str], *, agent: str = "") -> None:
+        try:
+            mem = self._memory()
+            for dom in domains or []:
+                if not dom:
+                    continue
+                mem.semantic.upsert(
+                    mtype="success_domain",
+                    key=str(topic or "general").lower(),
+                    value=str(dom).lower(),
+                    tags=["domain", "prior"],
+                    agent=agent or self.agent_name,
+                )
+        except Exception:
+            pass
+
+    def record_success_prompts(self, topic: str, prompts: List[str], *, agent: str = "") -> None:
+        try:
+            mem = self._memory()
+            for pr in prompts or []:
+                if not pr:
+                    continue
+                mem.semantic.upsert(
+                    mtype="success_prompt",
+                    key=str(topic or "general").lower(),
+                    value=str(pr)[:400],
+                    tags=["prompt", "prior"],
+                    agent=agent or self.agent_name,
+                )
+        except Exception:
+            pass
+
+    def suggest_hints(self, topic: str, *, limit: int = 8) -> Dict[str, Any]:
+        """Return learned heuristics for a topic: tokens, domains, prompts, retrieval priors."""
+        hints: Dict[str, Any] = {"tokens": [], "domains": [], "prompts": [], "retrieval_priors": {}}
+        try:
+            mem = self._memory()
+            tkey = (topic or "general").lower()
+            # tokens
+            for row in mem.semantic.search(tkey, limit=limit, mtype="success_token"):
+                v = (row.get("payload", {}) or {}).get("value")
+                if v and v not in hints["tokens"]:
+                    hints["tokens"].append(v)
+            # domains
+            for row in mem.semantic.search(tkey, limit=limit, mtype="success_domain"):
+                v = (row.get("payload", {}) or {}).get("value")
+                if v and v not in hints["domains"]:
+                    hints["domains"].append(v)
+            # prompts
+            for row in mem.semantic.search(tkey, limit=limit, mtype="success_prompt"):
+                v = (row.get("payload", {}) or {}).get("value")
+                if v and v not in hints["prompts"]:
+                    hints["prompts"].append(v)
+            # retrieval priors (reuse existing)
+            pri = self._load_semantic_priors_for_context({"query": topic}) or {}
+            if pri:
+                hints["retrieval_priors"].update(pri)
+        except Exception:
+            pass
+        return hints

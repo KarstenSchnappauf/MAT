@@ -131,6 +131,11 @@ class FundamentalRightsAgent(BaseAgent):
             | RunnableLambda(self._finalize_fundamental_rights_finding)
         )
 
+    # Ensure graph picks up LCEL automatically by exposing the generic hook
+    def create_lcel_analysis_chain(self):
+        """Generic LCEL hook delegating to the fundamental-rights LCEL chain."""
+        return self.create_fundamental_rights_lcel_chain()
+
     def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
         if scratchpad is None:
             scratchpad = AgentScratchpad()
@@ -144,8 +149,9 @@ class FundamentalRightsAgent(BaseAgent):
 
         # Strict per‑agent collections (policy from config)
         try:
-            from mas_legislative.config import get_agent_collections as _get_cols
+            from mas_legislative.config import get_agent_collections as _get_cols, get_agent_collection_weights as _get_w
             cols = _get_cols("FUNDAMENTAL_RIGHTS_AGENT")
+            _ = _get_w("FUNDAMENTAL_RIGHTS_AGENT")
         except Exception:
             cols = [QDRANT_COLLECTION]
         from mas_legislative.config import get_retrieval_profile
@@ -282,7 +288,14 @@ class FundamentalRightsAgent(BaseAgent):
                     except Exception:
                         anchors = []
                     intent = (finding.citations[0] if finding.citations else finding.issue) or "Grundrechte"
-                    web = tavily_search.deep_research(intent=str(intent), anchors=anchors[:2], de_only=True)
+                    try:
+                        from mas_legislative.utils import supervisor as _sup
+                        if not _sup.allow_web(self.__class__.__name__):
+                            web = {"results": []}
+                        else:
+                            web = tavily_search.deep_research(intent=str(intent), anchors=anchors[:2], de_only=True)
+                    except Exception:
+                        web = tavily_search.deep_research(intent=str(intent), anchors=anchors[:2], de_only=True)
                     if isinstance(web, dict):
                         # attach results
                         if isinstance(finding.details, dict):
@@ -315,9 +328,16 @@ class FundamentalRightsAgent(BaseAgent):
                 from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
                 cits0 = [str(c) for c in (finding.citations or [])]
                 if cits0:
-                    canon0 = to_canonical_sources(resolve_links_for_citations(cits0))
-                    if canon0:
-                        finding.canonical_sources = canon0
+                    from mas_legislative.tools.link_resolver import choose_best_canonical
+                    rows0 = resolve_links_for_citations(cits0)
+                    chosen0 = []
+                    for tok in cits0:
+                        tok_rows = [r for r in rows0 if r.get("token") == tok]
+                        best = choose_best_canonical(tok_rows, anchor=tok, context=context) if tok_rows else None
+                        if best:
+                            chosen0.append(best)
+                    if chosen0:
+                        finding.canonical_sources = chosen0
             except Exception:
                 pass
             try:

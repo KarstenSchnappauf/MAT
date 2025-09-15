@@ -57,9 +57,10 @@ def _extract_quote_window(doc_text: str, anchor: str, window_tokens: int) -> Dic
     snippet = " ".join(tokens[start:end])
     return {"text": snippet, "start_offset": start, "end_offset": end}
 from .citation_resolver import resolve_and_normalize_citations
-from .link_resolver import resolve_links_for_citations, to_canonical_sources
+from .link_resolver import resolve_links_for_citations, to_canonical_sources, choose_best_canonical
 from urllib.parse import urlparse
 from .norm_normalizer import normalize_citations_list, normalize_norm_refs, looks_like_counter_norm
+from mas_legislative.utils.logger import logger
 
 
 REQUIRED_HIERARCHY_KEYS = {
@@ -109,9 +110,42 @@ def evidence_tagger(finding: Finding) -> Finding:
 				else:
 					augmented.append(t)
 			candidate_texts = augmented
+		# Enforce law hint in all expansions to improve LMR (best-effort)
+		try:
+			from mas_legislative.tools.retrieval import ensure_law_hint as _ensure_hint
+			candidate_texts = [_ensure_hint(t) for t in candidate_texts]
+		except Exception:
+			pass
 		citations = resolve_and_normalize_citations(candidate_texts)
 		base = normalize_citations_list(citations)
 		finding.citations = base[:2] if base else finding.citations
+		# If no structured citations present, try LLM structured extractor against details blob
+		if isinstance(details, dict) and not details.get("citations_structured"):
+			try:
+				blob = "\n".join([str(v) for v in details.values() if isinstance(v, str)])
+				if blob and len(blob) >= 120:
+					from mas_legislative.utils.llm_helpers import make_structured_citations_llm as _sc
+					sc = _sc(blob) or []
+					if sc:
+						if isinstance(finding.details, dict):
+							finding.details.setdefault("citations_structured", sc)
+						# project top pinpoint_texts into citations non-destructively
+						for it in sc[:2]:
+							pin = str(it.get("pinpoint_text", "")).strip()
+							if pin:
+								finding.citations.append(pin)
+						finding.citations = normalize_citations_list(finding.citations)
+			except Exception:
+				pass
+		# Expose first normalized citation for downstream reporter/dedup
+		try:
+			if finding.details is None:
+				finding.details = {}
+			if isinstance(finding.details, dict):
+				first_norm = (base[0] if base else (finding.citations[0] if finding.citations else ""))
+				finding.details["first_citation_normalized"] = str(first_norm) if first_norm else ""
+		except Exception:
+			pass
 	except Exception:
 		pass
 	return finding
@@ -182,8 +216,11 @@ def citation_enricher(finding: Finding) -> Finding:
             if blob:
                 for m in re.findall(r"ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+", blob):
                     _add(m)
-                for m in re.findall(r"\bRn\.??\s*\d{1,4}\b", blob):
+                for m in re.findall(r"\bRn\.?\s*\d{1,4}\b", blob):
                     _add(m)
+                # CELEX identifiers
+                for m in re.findall(r"CELEX:\s*[0-9]{4}[A-Z][0-9]{4}", blob, flags=re.IGNORECASE):
+                    _add(m.upper())
         except Exception:
             pass
 
@@ -456,8 +493,43 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
                 f.details = det
             except Exception:
                 pass
-            # Dual-evidence: quote extraction + fuzzy validation
+            # Dual-evidence: prefer pdf_section_matches; then quote extraction + fuzzy validation
             try:
+                # Prefer validated PDF section matches when available
+                try:
+                    det_loc = f.details if isinstance(f.details, dict) else {}
+                except Exception:
+                    det_loc = {}
+                psm = det_loc.get("pdf_section_matches") if isinstance(det_loc, dict) else {}
+                sims = []
+                try:
+                    sims = list((psm or {}).get("similarities") or [])
+                except Exception:
+                    sims = []
+                if sims:
+                    # Determine best available score field
+                    def _best_score(rows: list[dict]) -> float:
+                        best = 0.0
+                        for r in rows:
+                            if isinstance(r, dict):
+                                for k in ("normalized_score", "similarity_score", "score"):
+                                    try:
+                                        val = float(r.get(k, 0.0) or 0.0)
+                                        if val > best:
+                                            best = val
+                                    except Exception:
+                                        continue
+                        return best
+                    thr_pdf = float(os.getenv("EVIDENCE_PDF_MIN_SCORE", "0.5"))
+                    best = _best_score(sims)
+                    ev_pdf = {"pdf_matches": len(sims), "best_score": round(best, 3), "min_score": thr_pdf, "passed": bool(best >= thr_pdf)}
+                    if isinstance(f.details, dict):
+                        f.details.setdefault("evidence_validation", ev_pdf)
+                    # If strong pdf evidence, skip fuzzy fallback
+                    if bool(best >= thr_pdf):
+                        raise StopIteration  # short-circuit to outer except to skip fuzzy branch
+                
+                # Fallback: fuzzy validation on quote window
                 # anchor token from citations or details.anchors
                 anchor_token = None
                 if getattr(f, "citations", []):
@@ -513,8 +585,28 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
                 dc = f.details.get("citations") or []
                 if isinstance(dc, list):
                     tokens_for_links.extend([str(x) for x in dc])
+            # Enrich tokens with parent_law hints to improve resolver recall
+            try:
+                law_abbr = ""; law_title = ""
+                if isinstance(getattr(f, "details", None), dict):
+                    pl = (f.details.get("parent_law") or {}) if isinstance(f.details.get("parent_law"), dict) else {}
+                    law_abbr = str(pl.get("law_abbreviation", "") or "").strip()
+                    law_title = str(pl.get("law_title", "") or "").strip()
+                if (law_abbr or law_title) and tokens_for_links:
+                    enriched: list[str] = []
+                    for t in [str(x) for x in tokens_for_links if x]:
+                        if ("§" in t or "Art" in t) and (law_abbr and law_abbr not in t):
+                            enriched.append(f"{t} {law_abbr}")
+                        elif ("§" in t or "Art" in t) and (not law_abbr) and law_title and (law_title not in t):
+                            enriched.append(f"{t} {law_title}")
+                        else:
+                            enriched.append(t)
+                    tokens_for_links = enriched
+            except Exception:
+                pass
             link_rows = resolve_links_for_citations([str(x) for x in tokens_for_links if x])
-            canon = to_canonical_sources(link_rows)
+            canon_rows = link_rows
+            canon = to_canonical_sources(canon_rows)
             # annotate in details
             if isinstance(f.details, dict):
                 f.details.setdefault("canonical_sources", canon)
@@ -555,6 +647,31 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
             else:
                 if isinstance(f.details, dict):
                     f.details.setdefault("source_policy", {"official_available": has_official, "mirrors_blocked": CANONICAL_STRICT and has_official})
+            # Extra: if multiple candidates per token exist, pick best canonical per token (+telemetry)
+            try:
+                toks = [str(c) for c in (getattr(f, "citations", []) or [])]
+                if toks and canon_rows:
+                    chosen: List[Dict[str, Any]] = []
+                    for tok in toks:
+                        rows = [r for r in canon_rows if r.get("token") == tok]
+                        if not rows:
+                            continue
+                        best = choose_best_canonical(rows, anchor=tok, context=str(f.issue))
+                        if best:
+                            chosen.append(best)
+                    if chosen:
+                        try:
+                            logger.log_agent_output("QUALITY_GATES", "canonical_choice", {"tokens": toks, "chosen": [c.get("canonical_uri") for c in chosen]})
+                        except Exception:
+                            pass
+                        if isinstance(f.details, dict):
+                            f.details["canonical_sources"] = chosen
+                        try:
+                            f.canonical_sources = chosen  # type: ignore[attr-defined]
+                        except Exception:
+                            pass
+            except Exception:
+                pass
         except Exception:
             pass
 

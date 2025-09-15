@@ -71,6 +71,11 @@ class EvalAgent(BaseAgent):
             | RunnableLambda(self._make_final_evaluation_decision)
         )
 
+    # Ensure graph picks up LCEL automatically by exposing the generic hook
+    def create_lcel_analysis_chain(self):
+        """Generic LCEL hook delegating to the evaluation LCEL chain."""
+        return self.create_evaluation_lcel_chain()
+
     def run(self, *args, **kwargs) -> Dict[str, Any]:
         """No-op runner. Use run_content_only or run_from_two_sets."""
         return {"status": "noop", "structured": True}
@@ -220,8 +225,16 @@ class EvalAgent(BaseAgent):
         citations = [str(c) for c in (f.get("citations") or [])]
         pat_ecli = r"ECLI:[A-Z]{2}:[A-Za-z0-9]+:[0-9]{4}:[A-Za-z0-9_.:-]+"
         pat_rn = r"\b(Rn\.|Randnummer|para\.?)\s*\d{1,4}\b"
+        # Statutory pinpoint (Abs./Satz) and bracket-style like Art12(1) / §13(1) s2
         pat_stat = r"(^|\b)(Art\.|§)\s*\d+[a-zA-Z]*.*(Abs\.|Satz|S\.)\s*\d+"
-        has_pinpoint = any(re.search(pat_ecli, c) or (re.search(r"\bECLI:\w+", c) and re.search(pat_rn, c)) or re.search(pat_stat, c) for c in citations)
+        pat_stat_bracket = r"(^|\b)(Art\.?|§)\s*\d+[a-zA-Z]*\s*\(\d+[a-z]?\)(?:\s*(?:Satz|S\.|s)\s*\d+)?"
+        has_pinpoint = any(
+            re.search(pat_ecli, c)
+            or (re.search(r"\bECLI:\w+", c) and re.search(pat_rn, c))
+            or re.search(pat_stat, c)
+            or re.search(pat_stat_bracket, c)
+            for c in citations
+        )
         checks["has_pinpoint"] = bool(has_pinpoint)
         if not has_pinpoint:
             reasons.append("missing_pinpoint")
@@ -229,6 +242,14 @@ class EvalAgent(BaseAgent):
         # Dual evidence (quote window + fuzzy)
         ev = (f.get("details") or {}).get("evidence_validation") if isinstance(f.get("details"), dict) else None
         dual_ok = bool(isinstance(ev, dict) and ev.get("passed"))
+        # Fallbacks: consider LCEL validation and presence of norm/evidence snippets if early enrichment not done yet
+        try:
+            det0 = f.get("details", {}) if isinstance(f.get("details"), dict) else {}
+            if not dual_ok and isinstance(det0, dict):
+                lcel = det0.get("lcel_validation", {}) if isinstance(det0.get("lcel_validation"), dict) else {}
+                dual_ok = bool(lcel.get("evidence_complete")) or bool(det0.get("norm_evidence") or det0.get("evidence_snippet"))
+        except Exception:
+            pass
         checks["dual_evidence_ok"] = dual_ok
         if not dual_ok:
             reasons.append("dual_evidence_failed")

@@ -446,6 +446,12 @@ Erstelle eine präzise Executive Summary basierend auf den Kollisionsbefunden:
                 "agent_insights": json.dumps(agent_summary, ensure_ascii=False, indent=2),
                 "performance_data": json.dumps(scratchpad.performance_metrics, ensure_ascii=False, indent=2)
             })
+            try:
+                # Log AI message content
+                if isinstance(o3_summary, str) and o3_summary.strip():
+                    logger.log_agent_ai_message("COLLISION_DASHBOARD", o3_summary, kind="assistant", meta={"stage": "o3_executive_summary"})
+            except Exception:
+                pass
             
             # Store for dashboard data
             self.dashboard_data["executive_summary"] = {
@@ -540,6 +546,11 @@ Erstelle eine kurze, verständliche Übersicht (ohne Handlungsempfehlungen):
                 "collision_data": json.dumps(resolution_data, ensure_ascii=False, indent=2),
                 "resolution_strategies": json.dumps(self.dashboard_data["resolution_strategies"], ensure_ascii=False, indent=2)
             })
+            try:
+                if isinstance(o3_resolutions, str) and o3_resolutions.strip():
+                    logger.log_agent_ai_message("COLLISION_DASHBOARD", o3_resolutions, kind="assistant", meta={"stage": "o3_resolution_overview"})
+            except Exception:
+                pass
             
             # Store neutral overview
             self.dashboard_data["o3_resolution_overview"] = {

@@ -365,3 +365,69 @@ def to_canonical_sources(link_rows: List[Dict[str, str]]) -> List[Dict[str, str]
     return canon
 
 
+def choose_best_canonical(link_rows: List[Dict[str, str]], anchor: str = "", context: str = "") -> Optional[Dict[str, str]]:
+    """If multiple canonical rows refer to same token, pick best one, optionally via LLM.
+
+    Returns a single canonical dict or None.
+    """
+    try:
+        if not link_rows:
+            return None
+        # Prefer verified and authoritative domains first (deterministic)
+        canon = to_canonical_sources(link_rows)
+        if not canon:
+            return None
+        if len(canon) == 1:
+            return canon[0]
+        def _score(row: Dict[str, str]) -> int:
+            d = _domain(row.get("canonical_uri", ""))
+            sc = 0
+            if row.get("verified") == "verified":
+                sc += 2
+            if d in {"www.gesetze-im-internet.de", "eur-lex.europa.eu", "curia.europa.eu", "www.bundesverfassungsgericht.de", "juris.bundesverfassungsgericht.de"}:
+                sc += 3
+            return sc
+        canon.sort(key=_score, reverse=True)
+        top = [c for c in canon if _score(c) == _score(canon[0])]
+        if len(top) == 1:
+            return top[0]
+        # Tie-break via GPT-5 helper if available
+        try:
+            from mas_legislative.utils.llm_helpers import pick_canonical_llm as _pick
+            options = [c.get("canonical_uri", "") for c in top if c.get("canonical_uri")]
+            chosen = _pick(options, anchor=anchor, context=context) if options else None
+            if chosen:
+                for c in top:
+                    if c.get("canonical_uri") == chosen:
+                        # Optional: validate the chosen contains anchor via snapshot + LLM
+                        try:
+                            page_text = ""
+                            # Best-effort snapshot fetch via Tavily for content
+                            from mas_legislative.tools.tavily_search import tavily_search
+                            snap = tavily_search._fetch_and_snapshot(chosen, timeout=6.0)
+                            if isinstance(snap, dict) and snap.get("ok"):
+                                page_text = str(snap.get("content", ""))
+                            # LLM validation only if we have some page text
+                            if page_text:
+                                from mas_legislative.utils.llm_helpers import validate_canonical_contains_anchor_llm as _vc
+                                v = _vc(anchor, page_text) or {}
+                                # HEAD re-check for robustness
+                                if not _head_ok(chosen) and _head_ok(c.get("secondary_url", "")):
+                                    continue
+                                # Accept if valid or no clear signal
+                                if bool(v.get("valid", True)):
+                                    return c
+                                else:
+                                    # try next best in top if LLM said invalid
+                                    continue
+                        except Exception:
+                            return c
+                        return c
+        except Exception:
+            pass
+        # Fallback: return first deterministic top
+        return top[0]
+    except Exception:
+        return None
+
+

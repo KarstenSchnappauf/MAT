@@ -223,11 +223,18 @@ class Finding(BaseModel):
             v = [v]
         
         normalized = []
+        try:
+            from mas_legislative.tools.norm_normalizer import normalize_anchor as _norm_anchor
+        except Exception:
+            _norm_anchor = lambda x: x  # type: ignore
         for citation in v:
             if isinstance(citation, str):
                 # String direkt übernehmen
                 if citation.strip():
-                    normalized.append(citation.strip())
+                    try:
+                        normalized.append(_norm_anchor(citation.strip()))
+                    except Exception:
+                        normalized.append(citation.strip())
             elif isinstance(citation, dict):
                 # Dict zu String konvertieren
                 citation_text = None
@@ -245,7 +252,11 @@ class Finding(BaseModel):
                     citation_text = citation['norm_ref']
                 
                 if citation_text and str(citation_text).strip():
-                    normalized.append(str(citation_text).strip())
+                    ct = str(citation_text).strip()
+                    try:
+                        normalized.append(_norm_anchor(ct))
+                    except Exception:
+                        normalized.append(ct)
                 else:
                     # Fallback: JSON-String des gesamten Dicts
                     try:
@@ -1152,7 +1163,10 @@ class BaseAgent(ABC):
         try:
             from langchain_openai import ChatOpenAI
             from mas_legislative.config import AGENT_MODEL, OPENAI_API_KEY
-            return ChatOpenAI(model=getattr(self, 'model_name', AGENT_MODEL), temperature=0.2, openai_api_key=OPENAI_API_KEY)
+            # Use temperature=1 for GPT-5/O* models; otherwise fall back to configured AGENT_TEMPERATURE
+            model_name = getattr(self, 'model_name', AGENT_MODEL)
+            temp = 1 if str(model_name).lower().startswith(("o", "gpt-5")) else 0.2
+            return ChatOpenAI(model=model_name, temperature=temp, openai_api_key=OPENAI_API_KEY)
         except Exception:
             return None
 
@@ -1288,8 +1302,21 @@ class BaseAgent(ABC):
             # L2M path
             steps = self._l2m_generate_steps(issue, chunk, context)
             l2m_text = self._l2m_consolidate(steps, issue, chunk, context) if steps else ""
+            try:
+                from mas_legislative.utils.logger import logger as _lg
+                if l2m_text:
+                    _lg.log_agent_ai_message(self.__class__.__name__.upper(), l2m_text[:800], kind="reasoning", meta={"phase": "l2m_consolidate"})
+            except Exception:
+                pass
             # SC sampling
             sc_cands = self._sc_generate_candidates(issue, chunk, context, k=3)
+            try:
+                from mas_legislative.utils.logger import logger as _lg
+                for idx, c in enumerate(sc_cands or []):
+                    if c:
+                        _lg.log_agent_ai_message(self.__class__.__name__.upper(), str(c)[:600], kind="reasoning", meta={"phase": "sc_candidate", "index": idx})
+            except Exception:
+                pass
             candidates = [
                 c for c in [current, l2m_text] + sc_cands if c and self._count_sentences(c) >= min_sentences
             ]
@@ -1325,7 +1352,9 @@ class BaseAgent(ABC):
             from langchain_openai import ChatOpenAI
             from langchain.prompts import ChatPromptTemplate
             from mas_legislative.config import OPENAI_API_KEY
-            llm = ChatOpenAI(model=self.model_name if hasattr(self, 'model_name') else 'gpt-5', temperature=0, openai_api_key=OPENAI_API_KEY)
+            model_name = self.model_name if hasattr(self, 'model_name') else 'gpt-5'
+            temp = 1 if str(model_name).lower().startswith(("o", "gpt-5")) else 0.2
+            llm = ChatOpenAI(model=model_name, temperature=temp, openai_api_key=OPENAI_API_KEY)
             prompt = ChatPromptTemplate.from_messages([
                 ("system", "Du verbesserst ein juristisches Finding gezielt, um definierte Qualitätsmetriken zu erfüllen. Antworte strikt als JSON."),
                 ("human", (
@@ -1340,6 +1369,12 @@ class BaseAgent(ABC):
                 "finding": json.dumps(finding.dict() if hasattr(finding, 'dict') else finding, ensure_ascii=False),
                 "context": context[:2000],
             })
+            try:
+                from mas_legislative.utils.logger import logger as _lg
+                if isinstance(raw, str) and raw.strip():
+                    _lg.log_agent_ai_message(self.__class__.__name__.upper(), raw[:800], kind="assistant", meta={"phase": "improve_towards_metrics"})
+            except Exception:
+                pass
             data = json.loads(raw.strip())
             return Finding(**data)
         except Exception:

@@ -225,12 +225,37 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
     
     LMR = sum(lmr_scores) / len(lmr_scores) if lmr_scores else 0.0
 
-    # 4) CRR: Canonical Resolution Rate — weighted by URL quality and specificity
+    # 4) CRR: Canonical Resolution Rate — share of findings with stable canonical sources
+    # Promote details.canonical_sources to top-level if missing to stabilize metric
+    for i, f in enumerate(vf):
+        try:
+            if isinstance(f, dict):
+                if not f.get("canonical_sources"):
+                    det = f.get("details") or {}
+                    if isinstance(det, dict) and det.get("canonical_sources"):
+                        f["canonical_sources"] = det.get("canonical_sources")
+            else:
+                cs = getattr(f, "canonical_sources", None)
+                if not cs:
+                    det = getattr(f, "details", {}) or {}
+                    if isinstance(det, dict) and det.get("canonical_sources"):
+                        setattr(f, "canonical_sources", det.get("canonical_sources"))
+        except Exception:
+            pass
+
+    # 4) CRR: Canonical Resolution Rate — align to compliance counting per finding
+    # Treat presence of any canonical source (including details.canonical_sources for dicts) as the basis,
+    # then weight by URL quality for the score.
     crr_scores = []
     for f in vf:
-        # Canonical sources from dict or object
+        # Canonical sources from dict or object; include details.canonical_sources for dicts to align with compliance
         if isinstance(f, dict):
-            canon = f.get("canonical_sources") or []
+            det = f.get("details") or {}
+            canon = list(f.get("canonical_sources") or [])
+            if isinstance(det, dict):
+                extra = det.get("canonical_sources") or []
+                if isinstance(extra, list):
+                    canon.extend(extra)
         else:
             try:
                 canon = getattr(f, "canonical_sources", None)
@@ -366,6 +391,28 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
             
             evidence_quality = max(evidence_quality, min(1.0, snippet_quality))
         
+        # Consider PDF anchor coverage as dual-evidence signal (best-effort)
+        try:
+            pam = det.get("pdf_anchor_matches") or []
+            if isinstance(pam, list) and pam:
+                evidence_quality = max(evidence_quality, 0.6)
+            else:
+                psm = det.get("pdf_section_matches") or {}
+                sims = psm.get("similarities") if isinstance(psm, dict) else []
+                if isinstance(sims, list) and sims:
+                    best = 0.0
+                    for row in sims:
+                        try:
+                            sc = float(row.get("normalized_score", row.get("similarity_score", row.get("score", 0.0))) or 0.0)
+                        except Exception:
+                            sc = 0.0
+                        best = max(best, sc)
+                    if best >= 0.5:
+                        # treat as acceptable dual-evidence
+                        evidence_quality = max(evidence_quality, min(1.0, 0.5 + 0.5 * best))
+        except Exception:
+            pass
+
         dea_scores.append(evidence_quality)
     
     DEA = sum(dea_scores) / len(dea_scores) if dea_scores else 0.0

@@ -280,6 +280,11 @@ class ConstitutionEUVerifier(BaseAgent):
             | self.llm
             | RunnableLambda(lambda x: self._parse_constitutional_response(x.content, "standard"))
         )
+    
+    # Ensure graph picks up LCEL automatically by exposing the generic hook
+    def create_lcel_analysis_chain(self):
+        """Generic LCEL hook delegating to the constitutional/EU LCEL chain."""
+        return self.create_constitutional_analysis_lcel_chain()
 
     def run(self, chunk: str, context: str, collections: List[str] = None, 
             planning_context: Dict[str, Any] = None, scratchpad=None) -> Finding:
@@ -492,8 +497,35 @@ class ConstitutionEUVerifier(BaseAgent):
         Returns:
             Tuple of (Finding, search_context)
         """
-        # Perform robust collection search with retries and optional deep web
-        search_result = robust_smart_collection_search(
+        # Enforce per-agent collection policy before retrieval
+        try:
+            from mas_legislative.config import get_agent_collections as _get_cols, get_agent_collection_weights as _get_w
+            eff_allowed = _get_cols("CONSTITUTION_EU_VERIFIER")
+            if eff_allowed:
+                collections = [c for c in (collections or []) if c in eff_allowed] or list(eff_allowed)
+            _ = _get_w("CONSTITUTION_EU_VERIFIER")  # weights are applied within retrieval layer
+        except Exception:
+            pass
+        # Perform robust collection search with retries and optional deep web (supervisor-gated)
+        try:
+            from mas_legislative.utils import supervisor as _sup
+            # Use class name as agent key for consistent budget bucketing
+            agent_key = getattr(self, "__class__").__name__
+            if not _sup.allow_qdrant(agent_key):
+                from mas_legislative.utils.logger import logger as _lg
+                _lg.log_agent_progress(agent_key.upper(), "qdrant_budget_exhausted", "Skipping Qdrant search due to supervisor budget")
+                search_result = {"results": [], "confidence_metrics": {"overall_confidence": 0.0}, "attempts": [], "used_web": False, "web_results": [], "query_used": chunk[:120]}
+            else:
+                search_result = robust_smart_collection_search(
+                    query=chunk,
+                    collections=collections,
+                    top_k=(top_k_override or int(get_retrieval_profile().get("top_k_per_collection", TOP_K))),
+                    confidence_threshold=self.confidence_threshold,
+                    max_retries=2,
+                    enable_deep_web=bool(get_retrieval_profile().get("enable_deep_web", True))
+                )
+        except Exception:
+            search_result = robust_smart_collection_search(
             query=chunk,
             collections=collections,
             top_k=(top_k_override or int(get_retrieval_profile().get("top_k_per_collection", TOP_K))),
@@ -501,6 +533,12 @@ class ConstitutionEUVerifier(BaseAgent):
             max_retries=2,
             enable_deep_web=bool(get_retrieval_profile().get("enable_deep_web", True))
         )
+        # After retrieval, log budget snapshot
+        try:
+            from mas_legislative.utils import supervisor as _sup
+            _sup.log_snapshot(self.__class__.__name__)
+        except Exception:
+            pass
         
         retrieved_docs = search_result.get("results", [])
         confidence_metrics = search_result.get("confidence_metrics", {})
@@ -595,14 +633,31 @@ class ConstitutionEUVerifier(BaseAgent):
             return None
         # Build fresh contexts for enforcement
         use_cols = collections or [QDRANT_COLLECTION]
-        sr = robust_smart_collection_search(
-            query=chunk,
-            collections=use_cols,
-            top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)),
-            confidence_threshold=0.6,
-            max_retries=2,
-            enable_deep_web=bool(get_retrieval_profile().get("enable_deep_web", False))
-        )
+        try:
+            from mas_legislative.utils import supervisor as _sup
+            agent_key = self.__class__.__name__
+            if not _sup.allow_qdrant(agent_key):
+                from mas_legislative.utils.logger import logger as _lg
+                _lg.log_agent_progress(agent_key.upper(), "qdrant_budget_exhausted", "Skipping Qdrant search (enforced pass) due to supervisor budget")
+                sr = {"results": []}
+            else:
+                sr = robust_smart_collection_search(
+                    query=chunk,
+                    collections=use_cols,
+                    top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)),
+                    confidence_threshold=0.6,
+                    max_retries=2,
+                    enable_deep_web=bool(get_retrieval_profile().get("enable_deep_web", False))
+                )
+        except Exception:
+            sr = robust_smart_collection_search(
+                query=chunk,
+                collections=use_cols,
+                top_k=int(get_retrieval_profile().get("top_k_per_collection", TOP_K)),
+                confidence_threshold=0.6,
+                max_retries=2,
+                enable_deep_web=bool(get_retrieval_profile().get("enable_deep_web", False))
+            )
         docs = sr.get("results", [])
         de_context = "\n\n".join([r.get("content", "") for r in docs if r.get("source_collection") == QDRANT_COLLECTION])[:2000]
         eu_context = "\n\n".join([r.get("content", "") for r in docs if r.get("source_collection") == EU_LAW_COLLECTION])[:2000]

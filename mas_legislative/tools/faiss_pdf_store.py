@@ -978,9 +978,9 @@ def search_pdf_hybrid(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
     try:
         prof = get_retrieval_profile()
         if not top_k or top_k == 5:
-            top_k = int(prof.get("pdf_top_k", top_k))
+            top_k = int(prof.get("pdf_top_k", 8))
     except Exception:
-        pass
+        top_k = 8 if (not top_k or top_k == 5) else top_k
     dense = search_pdf_faiss(query, top_k * 2)
     sparse = search_pdf_sparse(query, top_k * 2)
     # Normalize scores per source and merge by chunk_id preference
@@ -1060,6 +1060,7 @@ def search_pdf_hybrid(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
             else:
                 # In-process fallback: BGE FlagReranker → CrossEncoder → cosine
                 from FlagEmbedding import FlagReranker  # type: ignore
+                # Apple Silicon: use_fp16 works via Metal-accelerated torch; falls back to CPU if needed
                 ce = FlagReranker(RERANKER_MODEL, use_fp16=True)
                 pairs = [(query, r.get("content", "")[:800]) for r in out[:max(top_k*2, int(PDF_RERANKER_TOPN))]]
                 scores = ce.compute_score(pairs, normalize=True)

@@ -178,8 +178,52 @@ class AuditManager:
             cits = f.get("citations") or []
             citations_total += len(cits)
             pinpoints += sum(1 for c in cits if _has_pinpoint(c))
-            if f.get("details", {}).get("evidence") or f.get("justification_spans"):
+
+            det = f.get("details") or {}
+            dual = False
+            try:
+                # Path 1: normalized norm_evidence entries
+                nev = det.get("norm_evidence") or {}
+                if isinstance(nev, dict):
+                    for _tok, ev in list(nev.items())[:3]:
+                        if not isinstance(ev, dict):
+                            continue
+                        if ev.get("target") and (ev.get("url") or ev.get("doc_id")):
+                            dual = True
+                            break
+                # Path 2: evidence_snippet + (evidence_url or doc_id)
+                if not dual and isinstance(det.get("evidence_snippet"), dict):
+                    es = det.get("evidence_snippet") or {}
+                    if es.get("target") and (det.get("evidence_url") or es.get("doc_id")):
+                        dual = True
+                # Path 3: PDF anchor coverage (anchor_coverage_enrichment)
+                if not dual:
+                    pam = det.get("pdf_anchor_matches") or []
+                    if isinstance(pam, list) and len(pam) > 0:
+                        dual = True
+                # Path 4: Alternate key used by some agents/tools
+                if not dual:
+                    psm = det.get("pdf_section_matches") or {}
+                    sims = psm.get("similarities") if isinstance(psm, dict) else []
+                    if isinstance(sims, list) and sims:
+                        try:
+                            thr = float(os.getenv("EVIDENCE_PDF_MIN_SCORE", "0.5"))
+                        except Exception:
+                            thr = 0.5
+                        for row in sims:
+                            try:
+                                sc = float(row.get("normalized_score", row.get("similarity_score", row.get("score", 0.0))) or 0.0)
+                            except Exception:
+                                sc = 0.0
+                            if sc >= thr:
+                                dual = True
+                                break
+            except Exception:
+                dual = dual or False
+
+            if dual:
                 dual_evidence_hits += 1
+
             if f.get("canonical_sources"):
                 canonical_bound += 1
 

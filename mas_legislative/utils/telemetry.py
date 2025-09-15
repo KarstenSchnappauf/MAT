@@ -63,6 +63,23 @@ class TelemetryManager:
     def log_retrieval(self, meta: Dict[str, Any]) -> None:
         self.log("retrieval_step", meta)
 
+    def log_retrieval_policy(self, *, agent: str, allowed_cols: list[str], effective_cols: list[str], policy_weights: Dict[str, Any]) -> None:
+        self.log("retrieval_policy", {
+            "agent": agent,
+            "allowed_cols": allowed_cols,
+            "effective_cols": effective_cols,
+            "policy_weights": policy_weights,
+        })
+
+    # Stage 3: Specific retrieval diagnostics helpers
+    def log_retrieval_diagnostics(self, *, duplicate_embeddings_count: int = 0, reason_for_skip: str = "", guidance_applied: Dict[str, Any] = None, sources: Dict[str, Any] = None) -> None:
+        self.log("retrieval_diagnostics", {
+            "duplicate_embeddings_count": int(duplicate_embeddings_count or 0),
+            "reason_for_skip": str(reason_for_skip or ""),
+            "guidance_applied": dict(guidance_applied or {}),
+            "sources": dict(sources or {}),
+        })
+
     def log_agent(self, meta: Dict[str, Any]) -> None:
         self.log("agent_step", meta)
 
@@ -71,6 +88,22 @@ class TelemetryManager:
 
     def log_decision(self, meta: Dict[str, Any]) -> None:
         self.log("decision", meta)
+
+    # New helpers for report structure quality
+    def log_report_filtering(self, pre_count: int, post_checklist: int, post_dedup: int) -> None:
+        self.log("report_filtering", {
+            "pre_count": pre_count,
+            "post_checklist": post_checklist,
+            "post_dedup": post_dedup,
+        })
+
+    def log_section_fill_rates(self, section_nonempty: Dict[str, bool]) -> None:
+        self.log("report_sections", section_nonempty)
+
+    def log_llm_micro(self, *, kind: str, decision: Dict[str, Any]) -> None:
+        """Record micro LLM decisions (kind, decision payload)."""
+        payload = {"kind": kind, **(decision or {})}
+        self.log("llm_micro", payload)
 
 
 # Singleton-style accessor

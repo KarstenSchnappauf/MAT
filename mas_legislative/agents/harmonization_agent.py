@@ -164,9 +164,21 @@ class AdvancedHarmonizationAgent(BaseAgent):
                 "scratchpad": scratchpad,
                 "custom_prompt": getattr(scratchpad, "custom_prompt", ""),
             })
+            # Log the raw AI message (best-effort): re-run prompt|llm to capture content when available
+            try:
+                raw = (self.primary_prompt | self.llm).invoke({"chunk": chunk, "context": context}).content
+                if isinstance(raw, str) and raw.strip():
+                    logger.log_agent_ai_message("HARMONIZATION_AGENT", raw, kind="assistant", meta={"stage": "lcel_chain"})
+            except Exception:
+                pass
         except Exception:
             # Fallback non-LCEL path
             out = (self.primary_prompt | self.llm).invoke({"chunk": chunk, "context": context})
+            try:
+                if isinstance(out.content, str) and out.content.strip():
+                    logger.log_agent_ai_message("HARMONIZATION_AGENT", out.content, kind="assistant", meta={"stage": "fallback"})
+            except Exception:
+                pass
             finding = self._parse_harmonization_response(out.content)
 
         # Persist profile into scratchpad for downstream agents

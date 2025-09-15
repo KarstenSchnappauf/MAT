@@ -191,6 +191,11 @@ class AdvancedStructureAgent(BaseAgent):
             # Phase 6: Final Structure Assessment
             | RunnableLambda(self._finalize_structure_finding)
         )
+    
+    # Ensure graph picks up LCEL automatically by exposing the generic hook
+    def create_lcel_analysis_chain(self):
+        """Generic LCEL hook delegating to the structure-specific LCEL chain."""
+        return self.create_structure_analysis_lcel_chain()
         
     def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
         """Main structure analysis with scratchpad integration"""
@@ -225,13 +230,27 @@ class AdvancedStructureAgent(BaseAgent):
         )
         try:
             claim = (finding.issue or "") + "\n" + str((finding.details or {}).get("structure_analysis", ""))
-            web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
+            try:
+                from mas_legislative.utils import supervisor as _sup
+                if not _sup.allow_web(self.__class__.__name__):
+                    web = {"results": []}
+                else:
+                    web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
+            except Exception:
+                web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
             nli = nli_pairwise_conflicts(claim, web.get("results", []))
             det = dict(finding.details or {})
             det["nli_conflict_check"] = nli
             finding.details = det
             if nli.get("has_conflict"):
-                web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
+                try:
+                    from mas_legislative.utils import supervisor as _sup
+                    if not _sup.allow_web(self.__class__.__name__):
+                        web2 = {"results": []}
+                    else:
+                        web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
+                except Exception:
+                    web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
                 if web2.get("results"):
                     det.setdefault("web_research_results", [])
                     det["web_research_results"] = (det["web_research_results"] or []) + web2["results"][:3]
@@ -363,9 +382,16 @@ class AdvancedStructureAgent(BaseAgent):
                 from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
                 cits = [str(c) for c in (finding.citations or [])]
                 if cits:
-                    canon = to_canonical_sources(resolve_links_for_citations(cits))
-                    if canon:
-                        finding.canonical_sources = canon
+                    from mas_legislative.tools.link_resolver import choose_best_canonical
+                    rows = resolve_links_for_citations(cits)
+                    chosen = []
+                    for tok in cits:
+                        tok_rows = [r for r in rows if r.get("token") == tok]
+                        best = choose_best_canonical(tok_rows, anchor=tok, context=context) if tok_rows else None
+                        if best:
+                            chosen.append(best)
+                    if chosen:
+                        finding.canonical_sources = chosen
             except Exception:
                 pass
             
@@ -472,6 +498,117 @@ class AdvancedStructureAgent(BaseAgent):
             return None
         except Exception:
             return None
+
+    # --- LCEL helper chains and utilities (minimal, safe implementations) ---
+
+    def _detect_structure_indicators(self, x: Dict[str, Any]) -> Dict[str, bool]:
+        text = ((x.get("chunk", "") or "") + " " + (x.get("context", "") or "")).lower()
+        return {
+            "has_paragraphs": ("§" in text) or ("art." in text),
+            "has_headings": any(t in text for t in ["kapitel", "abschnitt", "teil", "unterabschnitt", "buch"]),
+        }
+
+    def _detect_reference_chains(self, chunk: str) -> Dict[str, bool]:
+        t = (chunk or "").lower()
+        return {"has_complex_references": any(k in t for k in ["vgl.", "siehe", "verweist auf", "gem.", "i.s.d."])}
+
+    def _detect_eu_structure_markers(self, context: str) -> Dict[str, bool]:
+        t = (context or "").lower()
+        return {"has_eu_structure_conflicts": ("richtlinie" in t or "verordnung" in t) and any(w in t for w in ["anhang", "kapitel", "artikel"]) }
+
+    def _detect_definition_markers(self, chunk: str) -> Dict[str, bool]:
+        t = (chunk or "").lower()
+        return {"has_definition_issues": any(w in t for w in ["definition", "begriff", "ist im sinne", "bedeutet"]) }
+
+    def _create_reference_chain_analysis_chain(self):
+        ref_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: VERWEISUNGSKETTEN\nAnalysiere komplexe Verweisungsketten und konsistenz der Struktur."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nAnalysiere Verweisungen/Referenzketten. Nur JSON.")
+        ])
+        return (
+            ref_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_structure_response(x.content, "reference_chain"))
+        )
+
+    def _create_eu_structure_compatibility_chain(self):
+        eu_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: EU‑STRUKTURKOMPATIBILITÄT\nPrüfe Kompatibilität der deutschen Gliederung mit EU‑Vorgaben."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nPrüfe EU‑Strukturkompatibilität. Nur JSON.")
+        ])
+        return (
+            eu_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_structure_response(x.content, "eu_structure"))
+        )
+
+    def _create_definition_analysis_chain(self):
+        def_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: DEFINITIONEN\nPrüfe Begriffs- und Definitionskonsistenz."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nAnalysiere Definitionen/Begriffe. Nur JSON.")
+        ])
+        return (
+            def_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_structure_response(x.content, "definitions"))
+        )
+
+    def _create_standard_structure_chain(self):
+        return (
+            self.prompt_standard
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_structure_response(x.content, "standard"))
+        )
+
+    def _create_reference_validation_chain(self):
+        return RunnableLambda(lambda _: {"reference_validation": []})
+
+    def _create_definition_research_chain(self):
+        return RunnableLambda(lambda _: {"definition_research": []})
+
+    def _create_structure_citation_enhancement_chain(self):
+        return RunnableLambda(lambda _: {"citation_enhancement": []})
+
+    def _create_structure_canonical_chain(self):
+        return RunnableLambda(lambda _: {"canonical_sources": []})
+
+    def _build_structure_consensus(self, parallel_results: Dict[str, Any]) -> Any:
+        try:
+            primary = parallel_results.get("structure_analysis")
+            from mas_legislative.agents.base import Finding as _F
+            if isinstance(primary, _F):
+                return primary
+            if isinstance(primary, str):
+                return self._parse_structure_response(primary, "consensus")
+            if isinstance(primary, dict) and primary:
+                try:
+                    return self._parse_structure_response(json.dumps(primary, ensure_ascii=False), "consensus")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return Finding(issue="Strukturanalyse (Consensus Fallback)", confidence=0.5, severity="info", details={})
+
+    def _enforce_structure_quality(self, finding: Any) -> Any:
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA
+            if isinstance(finding, Finding):
+                finding = _BA.ensure_top_level_citations(self, finding)
+        except Exception:
+            pass
+        return finding
+
+    def _finalize_structure_finding(self, finding: Any) -> Finding:
+        if isinstance(finding, Finding):
+            return finding
+        try:
+            if isinstance(finding, dict):
+                return self._parse_structure_response(json.dumps(finding, ensure_ascii=False), "finalize")
+            if isinstance(finding, str):
+                return self._parse_structure_response(finding, "finalize")
+        except Exception:
+            pass
+        return Finding(issue="Strukturanalyse abgeschlossen (Final Fallback)", confidence=0.5, severity="info", details={})
 
 # Backward compatibility
 StructureAgent = AdvancedStructureAgent

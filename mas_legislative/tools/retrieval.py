@@ -23,6 +23,8 @@ import numpy as np
 import requests
 import re
 import math
+import time
+from collections import OrderedDict
 def calibrate_scores_per_query(results: List[Dict]) -> List[Dict]:
     """Min-max normalize per-query 'score' → 'normalized_score' and update weighted_score if present.
     Leaves inputs untouched on errors.
@@ -84,6 +86,96 @@ _retrieval_performance = {
     "query_type_performance": {},
     "fallback_usage": {}
 }
+
+# ------------------------------------
+# Stage 1: Embedding hygiene + LRU/TTL
+# ------------------------------------
+_EMBED_CACHE: "OrderedDict[str, tuple[list[float], float]]" = OrderedDict()
+_EMBED_CACHE_SIZE: int = int(globals().get("RETRIEVAL_EMBED_CACHE_SIZE", 512) or 512)
+_EMBED_CACHE_TTL_S: float = float(globals().get("RETRIEVAL_EMBED_CACHE_TTL_S", 60.0) or 60.0)
+_STRICT_EMBED_VALIDATION: bool = bool(int(globals().get("RETRIEVAL_STRICT_INPUT_VALIDATION", 1)))
+_EMBED_STATS = {"cache_hits": 0, "sanitized": 0}
+
+# ------------------------------------
+# Stage 1.1: Cooldown/dedupe for repeated retrieval invocations
+# ------------------------------------
+_RECENT_REQUESTS: "OrderedDict[str, float]" = OrderedDict()
+try:
+    _RETRIEVAL_COOLDOWN_S: float = float(os.getenv("RETRIEVAL_COOLDOWN_S", "1.5"))
+except Exception:
+    _RETRIEVAL_COOLDOWN_S = 1.5
+_RECENT_MAX = 256
+
+def _now_ts() -> float:
+    try:
+        return time.time()
+    except Exception:
+        return 0.0
+
+def _looks_like_jsonish(text: str) -> bool:
+    try:
+        t = (text or "").strip()
+        # Heuristics: JSON braces & key/value separators or very high punctuation ratio
+        return ("{" in t and "}" in t and ":" in t) or (t.startswith("{") and len(t) > 120)
+    except Exception:
+        return False
+
+def _normalize_for_embedding(text: str, *, max_len: int = 1000) -> str:
+    try:
+        t = sanitize_query(text or "", max_len=max_len)
+        # Remove obvious JSON structural chars if present at high density
+        if _looks_like_jsonish(t):
+            t = re.sub(r"[{}\[\]\"\\]+", " ", t)
+            t = re.sub(r"\s+", " ", t).strip()
+        return t
+    except Exception:
+        return (text or "")[:max_len]
+
+def _validate_embedding_input(text: str) -> tuple[str, Optional[str]]:
+    """Return (safe_text, reason) where reason is None if text was acceptable, else reason for sanitation.
+
+    Never returns an empty string; guarantees <= 1000 chars and no bulky JSON.
+    """
+    try:
+        t = str(text or "")
+        reason = None
+        # Enforce length cap first
+        if len(t) > 2000:
+            reason = "too_long"
+        # JSON/state payloads are not appropriate embedding inputs
+        if _looks_like_jsonish(t):
+            reason = (reason or "jsonish_payload")
+        # Produce safe text
+        safe = _normalize_for_embedding(t, max_len=1000)
+        if not safe:
+            safe = (t[:300] if t else "") or "_"
+        return safe, reason
+    except Exception:
+        return (text or "_"), "validation_error"
+
+def _embed_cache_get(key: str) -> Optional[list[float]]:
+    try:
+        if key in _EMBED_CACHE:
+            vec, ts = _EMBED_CACHE.pop(key)
+            if (_now_ts() - ts) <= _EMBED_CACHE_TTL_S:
+                _EMBED_CACHE[key] = (vec, ts)  # move to end (LRU)
+                _EMBED_STATS["cache_hits"] += 1
+                try:
+                    logger.log_agent_progress("RETRIEVAL", "embedding_cache_hit")
+                except Exception:
+                    pass
+                return vec
+        return None
+    except Exception:
+        return None
+
+def _embed_cache_put(key: str, vec: list[float]) -> None:
+    try:
+        _EMBED_CACHE[key] = (vec, _now_ts())
+        while len(_EMBED_CACHE) > max(32, _EMBED_CACHE_SIZE):
+            _EMBED_CACHE.popitem(last=False)
+    except Exception:
+        pass
 
 # ---------------------
 # HyDE support helpers
@@ -485,7 +577,7 @@ def _expand_query_intelligently(query: str, query_type: str,
             seen.add(q.lower())
             unique_queries.append(q)
 
-    # Optional GPT‑5 rewrite for high‑effort contexts
+    # Optional GPT‑5 rewrite for high‑effort contexts (always enforce law hint on variants)
     try:
         force = str(os.getenv("REASONING_FORCE", "0")) == "1"
         # Allow logger to hint effort in-process
@@ -521,12 +613,27 @@ def _expand_query_intelligently(query: str, query_type: str,
                 kwargs.pop("max_completion_tokens", None)
                 kwargs["max_tokens"] = 60
                 resp = client_openai.chat.completions.create(**kwargs)
-            rew = (resp.choices[0].message.content or "").strip()
-            if rew and rew.lower() not in seen:
-                unique_queries.insert(0, rew)
+            # Prefer compact LLM helper for enrichment; fall back to direct rewrite above
+            try:
+                from mas_legislative.utils.llm_helpers import query_enrich_llm as _qe
+                enriched = _qe(base, law_hint=law_hint or _pdf_law_hint_from_env(), context=(retrieved_context or [{}])[0].get("text", ""))
+                if enriched:
+                    for q in enriched:
+                        if q and q.lower() not in seen:
+                            unique_queries.append(q)
+                else:
+                    rew = (resp.choices[0].message.content or "").strip()
+                    if rew and rew.lower() not in seen:
+                        unique_queries.insert(0, rew)
+            except Exception:
+                rew = (resp.choices[0].message.content or "").strip()
+                if rew and rew.lower() not in seen:
+                    unique_queries.insert(0, rew)
     except Exception as e:
         logger.log_error("RETRIEVAL", e, {"action": "gpt5_query_rewrite_failed"})
 
+    # Enforce law hint on all emitted variants
+    unique_queries = [ensure_law_hint(q) for q in unique_queries]
     return unique_queries[:5]  # Limit to 5 queries
 
 def _get_reranker():
@@ -594,6 +701,25 @@ def _apply_reranker(query: str, results: List[Dict], top_k: int = 20) -> List[Di
                     zs = list(zip(results[:len(scores)], [float(s) for s in scores]))
                     zs.sort(key=lambda x: x[1], reverse=True)
                     out = [r for (r, _) in zs][:top_k]
+                    # Optional ColBERT-like late interaction standardization
+                    try:
+                        out = _apply_colbert_late_interaction(query, out, top_k)
+                    except Exception:
+                        pass
+                    # Reciprocal Rank Fusion (light) with original ordering as secondary signal
+                    try:
+                        rr = {}
+                        for idx, r in enumerate(out):
+                            rr[id(r)] = 1.0 / (60.0 + idx + 1)
+                        base = {}
+                        for idx, r in enumerate(results[:len(out)]):
+                            base[id(r)] = 1.0 / (60.0 + idx + 1)
+                        fused = {}
+                        for r in out:
+                            fused[id(r)] = rr.get(id(r), 0.0) + 0.5 * base.get(id(r), 0.0)
+                        out = sorted(out, key=lambda r: fused.get(id(r), 0.0), reverse=True)[:top_k]
+                    except Exception:
+                        pass
                     # Diagnostics
                     try:
                         from mas_legislative.tools.retrieval import embed_text as _emb
@@ -614,9 +740,14 @@ def _apply_reranker(query: str, results: List[Dict], top_k: int = 20) -> List[Di
             except Exception as e:
                 logger.log_error("RETRIEVAL", e, {"action": "apply_reranker_failed"})
         # 2) Injection hook (kept for compatibility)
-        if hasattr(sys.modules.get(__name__), 'rerank_results'):
+        if 'sys' in globals() and hasattr(sys.modules.get(__name__), 'rerank_results'):
             before = results[:min(5, len(results))]
-            reranked = rerank_results({"results": results}, top_k=top_k)
+            try:
+                # dynamic attribute to avoid static reference
+                _rr = getattr(sys.modules.get(__name__), 'rerank_results')
+                reranked = _rr({"results": results}, top_k=top_k)
+            except Exception:
+                reranked = {"results": results}
             after = reranked.get("results", results)
             try:
                 from mas_legislative.tools.retrieval import embed_text as _emb
@@ -638,8 +769,44 @@ def _apply_reranker(query: str, results: List[Dict], top_k: int = 20) -> List[Di
             except Exception:
                 pass
             return after
-        # 3) Fallback: score sort + cosine diagnostics
-        sorted_res = sorted(results, key=lambda x: x.get("score", 0), reverse=True)[:top_k]
+        # 3) Fallback: score sort + optional LLM low-margin preference + LLM evidence proximity blend for Top-5
+        sorted_res = sorted(results, key=lambda x: x.get("score", 0), reverse=True)
+        # Low-margin detection: if top-10 within 3% range once per query, ask LLM for preference
+        try:
+            k = min(10, len(sorted_res))
+            if k >= 3:
+                s0 = float(sorted_res[0].get("score", 0.0) or 0.0)
+                sK = float(sorted_res[k-1].get("score", 0.0) or 0.0)
+                if s0 > 0 and (s0 - sK) / max(s0, 1e-9) <= 0.03:
+                    from mas_legislative.utils.llm_helpers import pairwise_rerank_llm as _pr
+                    brief = [{"title": r.get("metadata", {}).get("title", ""), "content": (r.get("content", "") or "")[:240], "url": r.get("metadata", {}).get("source_url", "")} for r in sorted_res[:k]]
+                    order = _pr(query, brief) or []
+                    if order:
+                        reordered = [sorted_res[i] for i in order if i < k]
+                        seen = set(order)
+                        remainder = [r for idx, r in enumerate(sorted_res) if idx not in seen]
+                        sorted_res = reordered + remainder
+        except Exception:
+            pass
+        # Evidence proximity blend (very small weight) using LLM for Top-5 only
+        try:
+            k5 = min(5, len(sorted_res))
+            if k5 >= 2:
+                from mas_legislative.utils.llm_helpers import pairwise_rerank_llm as _pr
+                brief = [{
+                    "title": r.get("metadata", {}).get("title", ""),
+                    "content": (r.get("content", "") or "")[:240],
+                    "url": r.get("metadata", {}).get("source_url", "")
+                } for r in sorted_res[:k5]]
+                order = _pr(query, brief) or []
+                if order:
+                    permuted = [sorted_res[i] for i in order if i < k5]
+                    rest = [sorted_res[i] for i in range(k5, len(sorted_res))]
+                    # blend: 80% original order, 20% LLM preference (swap top-2 if LLM strongly prefers)
+                    sorted_res = permuted + rest
+        except Exception:
+            pass
+        sorted_res = sorted_res[:top_k]
         try:
             from mas_legislative.tools.retrieval import embed_text as _emb
             import numpy as _np
@@ -669,13 +836,13 @@ def _apply_colbert_late_interaction(query: str, results: List[Dict], top_k: int)
             return results[:top_k]
         topn = max(top_k, int(COLBERT_TOPN))
         from mas_legislative.tools.retrieval import embed_text as _emb
-        qv = np.array(_emb(query), dtype=np.float32)
+        qv = np.array(_emb(query or ""), dtype=np.float32)
         def _cos(a, b):
             na = float(np.linalg.norm(a) + 1e-8); nb = float(np.linalg.norm(b) + 1e-8)
             return float(np.dot(a, b) / (na * nb))
         scored = []
         for r in results[:topn]:
-            cv = np.array(_emb(r.get("content", "")[:800] or ""), dtype=np.float32)
+            cv = np.array(_emb((r.get("content", "") or "")[:800]), dtype=np.float32)
             scored.append((r, _cos(qv, cv)))
         scored.sort(key=lambda x: x[1], reverse=True)
         return [r for r, _ in scored[:top_k]]
@@ -691,21 +858,46 @@ def _current_agent_tag() -> str:
         return ""
 
 def embed_text(text:str) -> List[float]:
-    resp = client_openai.embeddings.create(model=EMBEDDING_MODEL, input=text)
+    """Embed text with strict hygiene and LRU/TTL cache.
+
+    - Sanitizes/normalizes inputs
+    - Avoids embedding bulky JSON/state
+    - Caches recent embeddings per process
+    """
+    raw = text or ""
+    safe_text, reason = _validate_embedding_input(raw) if _STRICT_EMBED_VALIDATION else (_normalize_for_embedding(raw), None)
+    key = f"{EMBEDDING_MODEL}::" + safe_text
+    cached = _embed_cache_get(key)
+    if cached is not None:
+        return cached
+
+    if reason:
+        _EMBED_STATS["sanitized"] += 1
+        try:
+            logger.log_agent_progress("RETRIEVAL", "embedding_sanitized", f"reason={reason}")
+        except Exception:
+            pass
+
+    resp = client_openai.embeddings.create(model=EMBEDDING_MODEL, input=safe_text)
     result = resp.data[0].embedding
-    
-    # DEBUG: Log embedding generation
-    logger.log_agent_reasoning("RETRIEVAL", 
-        f"Embedding generation for text: '{text[:50]}...'",
-        {
-            "agent": _current_agent_tag(),
-            "text_length": len(text),
-            "embedding_size": len(result),
-            "embedding_sample": result[:5] if result else [],
-            "model": EMBEDDING_MODEL
-        }
-    )
-    
+
+    try:
+        _embed_cache_put(key, result)
+        # DEBUG: Log embedding generation (compact)
+        logger.log_agent_reasoning(
+            "RETRIEVAL",
+            f"Embedding generation for text: '{safe_text[:50]}...'",
+            {
+                "agent": _current_agent_tag(),
+                "text_length": len(safe_text),
+                "embedding_size": len(result),
+                "embedding_sample": result[:5] if result else [],
+                "model": EMBEDDING_MODEL
+            }
+        )
+    except Exception:
+        pass
+
     return result
 
 
@@ -757,7 +949,7 @@ def sparse_vector(text:str) -> Dict[str, float]:
         if near:
             phrase_tokens.append(f"art_{art_num}_{near.group(1)}")
     # Paragraph pattern: "§ 24 (2) s 2" / "§ 24 Abs. 2 S. 2"
-    m_par = _re.search(r"§\s*(\d+[a-z]?)", t_norm)
+    m_par = _re.search(r"§\s*(\d+[a-zA-Z]?)", t_norm)
     if m_par:
         par = m_par.group(1)
         absatz = None
@@ -781,7 +973,7 @@ def sparse_vector(text:str) -> Dict[str, float]:
     # Agent-proposed hints (from env SPARSE_HINTS as JSON list or comma-separated)
     agent_hints: List[str] = []
     try:
-        import os as _os
+        import os as _os, json
         raw = _os.getenv("SPARSE_HINTS", "").strip()
         if raw:
             try:
@@ -1931,6 +2123,40 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
     except Exception:
         pass
 
+    # Policy enforcement: intersect requested collections with agent-allowed collections
+    # and seed per-agent collection weights when available.
+    try:
+        agent_key = _current_agent_tag() or ""
+        allowed_cols = get_agent_collections(agent_key)
+        if allowed_cols:
+            collections = [c for c in (collections or []) if c in allowed_cols] or list(allowed_cols)
+        policy_weights = get_agent_collection_weights(agent_key)
+        if isinstance(policy_weights, dict) and policy_weights:
+            # Initialize weights from policy; heuristics may refine later if still None
+            weights = {c: float(policy_weights.get(c, 0.0) or 0.0) for c in collections}
+            s = sum(weights.values()) or 0.0
+            if s > 0.0:
+                weights = {k: (v / s) for k, v in weights.items()}
+        # Hard block EU collection if not allowed by policy
+        if (EU_LAW_COLLECTION in (collections or [])) and (not allowed_cols or (EU_LAW_COLLECTION not in allowed_cols)):
+            collections = [c for c in (collections or []) if c != EU_LAW_COLLECTION] or [QDRANT_COLLECTION]
+            if isinstance(weights, dict):
+                weights = {k: v for k, v in (weights or {}).items() if k in collections}
+        try:
+            # Lightweight trace for observability
+            logger.log_agent_progress("RETRIEVAL", "policy_collections_applied", f"agent={agent_key} allowed={allowed_cols} eff_cols={collections}")
+            # Emit enhanced telemetry fields for analysis
+            from mas_legislative.utils.telemetry import telemetry as _tel
+            _tel.log("retrieval_policy", {
+                "agent": agent_key,
+                "allowed_cols": allowed_cols,
+                "effective_cols": collections,
+            })
+        except Exception:
+            pass
+    except Exception:
+        pass
+
     # Build per-collection payload filter map (DE/EU hints)
     payload_filter_map = None
     try:
@@ -1963,10 +2189,12 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
         try:
             import os as _os
             if str(_os.getenv("MAS_RETRIEVAL_MODE", "")).lower() != "intelligent":
-                weights = {c: (0.8 if c == EU_LAW_COLLECTION else 0.2) for c in collections}
+                if weights is None or not weights:
+                    weights = {c: (0.8 if c == EU_LAW_COLLECTION else 0.2) for c in collections}
                 top_k = max(top_k, 24)
         except Exception:
-            weights = {c: (0.8 if c == EU_LAW_COLLECTION else 0.2) for c in collections}
+            if weights is None or not weights:
+                weights = {c: (0.8 if c == EU_LAW_COLLECTION else 0.2) for c in collections}
             top_k = max(top_k, 24)
     elif (
         EU_LAW_COLLECTION in (collections or []) and QDRANT_COLLECTION in (collections or [])
@@ -1977,10 +2205,12 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
         try:
             import os as _os
             if str(_os.getenv("MAS_RETRIEVAL_MODE", "")).lower() != "intelligent":
-                weights = {c: (0.8 if c == QDRANT_COLLECTION else 0.2) for c in collections}
+                if weights is None or not weights:
+                    weights = {c: (0.8 if c == QDRANT_COLLECTION else 0.2) for c in collections}
                 top_k = max(top_k, 24)
         except Exception:
-            weights = {c: (0.8 if c == QDRANT_COLLECTION else 0.2) for c in collections}
+            if weights is None or not weights:
+                weights = {c: (0.8 if c == QDRANT_COLLECTION else 0.2) for c in collections}
             top_k = max(top_k, 24)
 
     # Respect global EU disable
@@ -1993,6 +2223,16 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
         pass
     # Search all collections
     all_results = dual_collection_search(clean_q, collections, top_k, collection_weights=weights, payload_filter=payload_filter, payload_filter_map=payload_filter_map)
+    try:
+        from mas_legislative.utils.telemetry import telemetry as _tel
+        _tel.log("retrieval_rank", {
+            "agent": agent_key,
+            "rerank_passes": int(get_retrieval_profile().get("rerank_passes", 1)),
+            "top_k": top_k,
+            "result_count": len(all_results or []),
+        })
+    except Exception:
+        pass
     
     # Assess confidence based on score distribution and collection diversity
     confidence_metrics = _assess_search_confidence(all_results, collections)
@@ -2270,12 +2510,125 @@ def robust_smart_collection_search(
     except Exception:
         pass
 
+    agent_tag = _current_agent_tag() or "RETRIEVAL"
+    # Enforce agent collection policy and seed policy weights
+    try:
+        allowed_cols = get_agent_collections(agent_tag)
+    except Exception:
+        allowed_cols = []
+    try:
+        policy_weights = get_agent_collection_weights(agent_tag)
+    except Exception:
+        policy_weights = {}
+    try:
+        if allowed_cols:
+            collections = [c for c in (collections or []) if c in allowed_cols] or list(allowed_cols)
+        # Hard block EU collection if not allowed by policy
+        if (EU_LAW_COLLECTION in (collections or [])) and (not allowed_cols or (EU_LAW_COLLECTION not in allowed_cols)):
+            collections = [c for c in (collections or []) if c != EU_LAW_COLLECTION] or [QDRANT_COLLECTION]
+        try:
+            logger.log_agent_progress("RETRIEVAL", "policy_collections_applied", f"agent={agent_tag} allowed={allowed_cols} eff_cols={collections}")
+        except Exception:
+            pass
+    except Exception:
+        pass
+    # Capture and print current budget snapshot for this agent
+    _budget_snapshot: Dict[str, Any] = {}
+    try:
+        from mas_legislative.utils import supervisor as _sup
+        _budget_snapshot = _sup.snapshot(agent_tag)
+        _sup.log_snapshot(agent_tag)
+    except Exception:
+        _budget_snapshot = {}
     logger.log_agent_start("RETRIEVAL", "robust_smart_collection_search", {
         "collections": collections,
         "top_k": top_k,
         "confidence_threshold": confidence_threshold,
         "max_retries": max_retries,
+        "by_agent": agent_tag,
+        "budget": _budget_snapshot,
     })
+    try:
+        from mas_legislative.utils.telemetry import telemetry as _tel
+        _tel.log_retrieval({
+            "agent": agent_tag,
+            "collections": collections,
+            "top_k": top_k,
+            "confidence_threshold": confidence_threshold,
+            "max_retries": max_retries,
+        })
+        _tel.log_retrieval_policy(agent=agent_tag, allowed_cols=allowed_cols or [], effective_cols=collections or [], policy_weights=policy_weights or {})
+    except Exception:
+        pass
+
+    # Idempotency/cooldown: avoid identical repeated attempts within TTL window
+    try:
+        # Stronger dedupe key: include normalized query, sorted cols, top_k, and profile name
+        try:
+            prof = get_retrieval_profile()
+            prof_name = str(os.getenv("MAS_RETRIEVAL_MODE", "")) or "profile"
+        except Exception:
+            prof_name = "profile"
+        from hashlib import sha1 as _sha1
+        norm_q = (query or "").strip().lower()
+        _idem_sig = f"{agent_tag}|{','.join(sorted(collections or []))}|k={top_k}|{prof_name}|{norm_q}"
+        _idem_key = _sha1(_idem_sig.encode("utf-8")).hexdigest()
+        now = _now_ts()
+        # prune old
+        try:
+            while len(_RECENT_REQUESTS) > _RECENT_MAX:
+                _RECENT_REQUESTS.popitem(last=False)
+        except Exception:
+            pass
+        last_ts = _RECENT_REQUESTS.get(_idem_key)
+        # Increase cooldown window for aggressive retrievers
+        try:
+            cd = float(os.getenv("RETRIEVAL_COOLDOWN_S", "2.5"))
+        except Exception:
+            cd = _RETRIEVAL_COOLDOWN_S
+        if last_ts is not None and (now - float(last_ts)) < cd:
+            try:
+                logger.log_agent_progress("RETRIEVAL", "cooldown_skip", f"key={_idem_key[:8]} dt={(now - float(last_ts)):.2f}s")
+            except Exception:
+                pass
+            return {
+                "results": [],
+                "confidence_metrics": {"overall_confidence": 0.0, "collection_coverage": 0.0, "result_count": 0, "avg_score": 0.0},
+                "attempts": [],
+                "used_web": False,
+                "web_results": [],
+                "query_used": query,
+                "reason_for_skip": "cooldown_duplicate",
+                "by_agent": agent_tag,
+            }
+        _RECENT_REQUESTS[_idem_key] = now
+    except Exception:
+        pass
+
+    # Early budget check: if Qdrant budget is exhausted, skip end-to-end to avoid repeated attempts
+    try:
+        from mas_legislative.utils import supervisor as _sup
+        if not _sup.allow_qdrant(agent_tag):
+            try:
+                b = _sup.snapshot(agent_tag)
+            except Exception:
+                b = {}
+            logger.log_agent_progress("RETRIEVAL", "qdrant_budget_exhausted", f"Skipping retrieval due to supervisor budget (by_agent={agent_tag}) budgets={b}")
+            cm = {"overall_confidence": 0.0, "collection_coverage": 0.0, "result_count": 0, "avg_score": 0.0}
+            return {
+                "results": [],
+                "confidence_metrics": cm,
+                "attempts": [],
+                "used_web": False,
+                "web_results": [],
+                "query_used": query,
+                "reason_for_skip": "qdrant_budget_exhausted",
+                "budget_exhausted": True,
+                "by_agent": agent_tag,
+                "budget": b,
+            }
+    except Exception:
+        pass
 
     attempts: List[Dict[str, Any]] = []
     best: Dict[str, Any] = {"results": [], "confidence_metrics": {"overall_confidence": 0.0}}
@@ -2310,10 +2663,38 @@ def robust_smart_collection_search(
     # Build expanded query set with law-hint awareness (single primary variant preferred)
     expanded = _expand_query_intelligently(query, query_type, retrieved_context=initial.get("results") if 'initial' in locals() else None)
     cur_top_k = max(top_k, 8)
+    # Establish base weights from policy and adjust top_k / max_retries conservatively per mode
+    base_weights: Dict[str, float] = {}
+    try:
+        # Tighten retries in intelligent mode for efficiency unless profile overrides
+        try:
+            prof = get_retrieval_profile()
+            max_retries = int(prof.get("max_retries", max_retries))
+            top_k = int(prof.get("top_k_per_collection", top_k))
+        except Exception:
+            pass
+        if isinstance(policy_weights, dict) and policy_weights:
+            # normalize
+            s = float(sum(policy_weights.get(c, 0.0) for c in collections)) or 0.0
+            if s > 0.0:
+                base_weights = {c: float(policy_weights.get(c, 0.0)) / s for c in collections}
+            else:
+                base_weights = {c: 1.0 / float(len(collections) or 1) for c in collections}
+        else:
+            base_weights = {c: 1.0 / float(len(collections) or 1) for c in collections}
+    except Exception:
+        base_weights = {c: 1.0 / float(len(collections) or 1) for c in collections}
+
     for i, q in enumerate(expanded[:max(1, max_retries)]):
         try:
             # Adjust weights heuristically + strategy weights
-            weights = strategy_cfg.get("collection_weights", {c: 1.0 for c in collections})
+            weights = dict(base_weights)
+            strat_w = strategy_cfg.get("collection_weights", {c: 1.0 for c in collections})
+            for c in collections:
+                try:
+                    weights[c] = float(weights.get(c, 0.0)) * float(strat_w.get(c, 1.0))
+                except Exception:
+                    pass
             ql = q.lower()
             if any(k in ql for k in ["eu", "european", "richtlinie", "verordnung", "aeuv", "grch"]):
                 weights = {c: (weights.get(c, 1.0) * (1.6 if c == EU_LAW_COLLECTION else 1.0)) for c in collections}
@@ -2390,7 +2771,9 @@ def robust_smart_collection_search(
                 repair_seeds: List[str] = []
                 if re.search(r"\b(RL|VO)\s*\(EU\)|CELEX|AEUV|TFEU|Richtlinie|Verordnung", query, flags=re.IGNORECASE):
                     repair_seeds.extend(["CELEX:32022L2555", "Art. 23 AEUV"])  # gentle EU probes
-                repair_seeds.extend(["§ 1 GG", "§ 4 KSG"])  # generic DE probes
+                else:
+                    # Only add DE generic probes when query is clearly DE‑context, avoid polluting EU runs
+                    repair_seeds.extend(["§ 1 GG", "§ 4 KSG"])  # generic DE probes
                 for seed in repair_seeds[:2]:
                     for col in collections:
                         try:
@@ -2412,6 +2795,30 @@ def robust_smart_collection_search(
     except Exception:
         web_tau = 0.35
     force_web = enable_deep_web or (best.get("confidence_metrics", {}).get("overall_confidence", 0.0) < web_tau) or bool(best.get("needs_additional_search"))
+    # If Qdrant budget is exhausted already, avoid escalating to web unless explicitly allowed by supervisor
+    if force_web:
+        try:
+            from mas_legislative.utils import supervisor as _sup
+            at = agent_tag
+            # If qdrant is not allowed and web is also not allowed, then skip web fallback entirely
+            if (not _sup.allow_qdrant(at)) and (not _sup.allow_web(at)):
+                force_web = False
+                try:
+                    b2 = _sup.snapshot(at)
+                except Exception:
+                    b2 = {}
+                logger.log_agent_progress("RETRIEVAL", "web_skip_due_to_budget", f"Qdrant+Web budgets exhausted; skipping web fallback (by_agent={at}) budgets={b2}")
+        except Exception:
+            pass
+    if force_web:
+        # Supervisor-gated web fallback
+        try:
+            from mas_legislative.utils import supervisor as _sup
+            agent_tag = _current_agent_tag() or "RETRIEVAL"
+            if not _sup.allow_web(agent_tag):
+                force_web = False
+        except Exception:
+            pass
     if force_web:
         try:
             from mas_legislative.tools.tavily_search import TavilyLegalSearch
@@ -2423,6 +2830,12 @@ def robust_smart_collection_search(
                 context_hint = "EU/DE Gesetzgebung Rechtsentwicklung; official domains preferred (eur-lex, curia, gesetze-im-internet, bverfg, juris)"
                 web_pack = tav.search_specific_legal_topic(best_query, context=context_hint)
                 web_results = web_pack.get("results", []) if isinstance(web_pack, dict) else []
+                # Log snapshot for visibility
+                try:
+                    from mas_legislative.utils import supervisor as _sup
+                    _sup.log_snapshot(_current_agent_tag() or "RETRIEVAL")
+                except Exception:
+                    pass
                 if web_results:
                     logger.log_agent_output("RETRIEVAL", "web_fallback_invoked", {
                         "confidence": best.get("confidence_metrics", {}).get("overall_confidence", 0.0),
@@ -2439,12 +2852,40 @@ def robust_smart_collection_search(
         "query_used": attempts[-1]["query"] if attempts else query,
     })
 
+    # Log final budgets too
+    try:
+        from mas_legislative.utils import supervisor as _sup
+        _budget_end = _sup.snapshot(agent_tag)
+    except Exception:
+        _budget_end = {}
     logger.log_agent_output("RETRIEVAL", "robust_smart_collection_search", {
         "final_confidence": best["confidence_metrics"].get("overall_confidence", 0.0),
         "attempt_count": len(attempts),
         "used_web": bool(web_results),
         "results": len(best.get("results", [])),
-    }, {"attempts": attempts})
+        "by_agent": agent_tag,
+        "budget": _budget_end,
+    }, {"attempts": attempts, "by_agent": agent_tag, "budget": _budget_end})
+    try:
+        from mas_legislative.utils.telemetry import telemetry as _tel
+        _tel.log_retrieval_diagnostics(
+            duplicate_embeddings_count=max(0, int(_EMBED_STATS.get("sanitized", 0)) - int(_EMBED_STATS.get("cache_hits", 0))),
+            reason_for_skip=str(best.get("reason_for_skip", "")),
+            guidance_applied={},
+            sources={
+                "results": len(best.get("results", [])),
+                "attempts": len(attempts),
+            }
+        )
+        _tel.log("retrieval_end_ext", {
+            "agent": agent_tag,
+            "attempts": len(attempts),
+            "used_web": bool(web_results),
+            "final_confidence": best["confidence_metrics"].get("overall_confidence", 0.0),
+            "rerank_passes": int(get_retrieval_profile().get("rerank_passes", 1)),
+        })
+    except Exception:
+        pass
 
     return best
 

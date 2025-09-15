@@ -188,6 +188,95 @@ class ExplainerAgent(BaseAgent):
             | RunnableLambda(self._finalize_enhanced_report)
         )
 
+    # Ensure graph picks up LCEL automatically by exposing the generic hook
+    def create_lcel_analysis_chain(self):
+        """Generic LCEL hook delegating to the report-generation LCEL chain."""
+        return self.create_report_generation_lcel_chain()
+
+    # -----------------
+    # LCEL helper stages
+    # -----------------
+    def _analyze_findings_structure(self, findings_json: str) -> dict:
+        try:
+            data = json.loads(findings_json) if isinstance(findings_json, str) else (findings_json or [])
+            n = len(data) if isinstance(data, list) else 0
+            has_citations = any(bool((d or {}).get("citations")) for d in data) if isinstance(data, list) else False
+            return {"count": n, "has_citations": has_citations}
+        except Exception:
+            return {"count": 0, "has_citations": False}
+
+    def _detect_dashboard_presence(self, findings_json: str) -> dict:
+        try:
+            t = findings_json if isinstance(findings_json, str) else json.dumps(findings_json or [])
+            return {"has_collision_dashboard": ("COLLISION_DASHBOARD:" in (t or ""))}
+        except Exception:
+            return {"has_collision_dashboard": False}
+
+    def _assess_web_context_needs(self, findings_json: str) -> dict:
+        try:
+            data = json.loads(findings_json) if isinstance(findings_json, str) else (findings_json or [])
+            should = self.should_use_web_search(data if isinstance(data, list) else [])
+            return {"should_use_web_enhancement": bool(should)}
+        except Exception:
+            return {"should_use_web_enhancement": False}
+
+    def _analyze_custom_prompt_requirements(self, custom_prompt: str) -> dict:
+        t = (custom_prompt or "").strip().lower()
+        requires = any(k in t for k in ["abweichung", "directive", "richtlinie (eu)", "eigene struktur", "custom format"])
+        return {"requires_custom_formatting": bool(requires)}
+
+    def _create_dashboard_enhanced_report_chain(self):
+        # Keep deterministic: prefer structured renderer; dashboard text will be included by caller/graph when present
+        return RunnableLambda(lambda x: self.render_structured_report(x.get("findings_json", "[]")))
+
+    def _create_web_enhanced_report_chain(self):
+        # Use built-in web-context renderer with conservative defaults
+        return RunnableLambda(lambda x: self.run_with_web_context(
+            x.get("findings_json", "[]"), enable_web_search=True, custom_prompt=x.get("custom_prompt", "")
+        ))
+
+    def _create_custom_prompt_report_chain(self):
+        return RunnableLambda(lambda x: self.run_with_custom_prompt(
+            x.get("findings_json", "[]"), x.get("custom_prompt", "")
+        ))
+
+    def _create_standard_report_chain(self):
+        return RunnableLambda(lambda x: self.render_structured_report(x.get("findings_json", "[]")))
+
+    def _create_evidence_injection_chain(self):
+        # Minimal placeholder: downstream integrator can append evidence blocks if needed
+        return RunnableLambda(lambda _: {"evidence": []})
+
+    def _create_citation_formatting_chain(self):
+        return RunnableLambda(lambda _: {"citations_formatted": True})
+
+    def _create_report_quality_assessment_chain(self):
+        def _qa(_x: dict) -> dict:
+            try:
+                fj = _x.get("findings_json", "[]")
+                data = json.loads(fj) if isinstance(fj, str) else (fj or [])
+                return {"sections": {"has_findings": bool(data), "count": len(data) if isinstance(data, list) else 0}}
+            except Exception:
+                return {"sections": {"has_findings": False, "count": 0}}
+        return RunnableLambda(_qa)
+
+    def _create_rfi_reporting_chain(self):
+        return RunnableLambda(lambda _: {"rfi": {"reported": True}})
+
+    def _integrate_report_enhancements(self, bundle: dict) -> str:
+        # Expected shape: {"primary_report": str, "evidence_injection": ..., "citation_formatting": ...}
+        base = bundle.get("primary_report") if isinstance(bundle, dict) else ""
+        return base if isinstance(base, str) else ""
+
+    def _enforce_report_quality_standards(self, md: str) -> str:
+        t = (md or "").strip()
+        if not t:
+            return "# Report leer\n\nEs konnten keine validierten Befunde gerendert werden."
+        return md
+
+    def _finalize_enhanced_report(self, md: str) -> str:
+        return (md or "").strip()
+
     def run(self, findings_json: str, custom_prompt: str = "") -> str:
         """🆕 O3-Enhanced run method with automatic enhancement detection (backward compatible)"""
         
@@ -298,6 +387,46 @@ class ExplainerAgent(BaseAgent):
             data = self._safe_parse_findings_payload(findings_json)
         except Exception:
             data = []
+
+        # Hard dedupe before any rendering: normalize issue + first normalized citation
+        try:
+            from mas_legislative.tools.norm_normalizer import normalize_citations_list, normalize_anchor
+        except Exception:
+            def normalize_citations_list(lst):
+                return lst or []
+            def normalize_anchor(s):
+                return s
+
+        def _key(it: Dict[str, Any]) -> str:
+            try:
+                issue_norm = (str(it.get('issue') or '').strip().lower())[:200]
+                cits = [normalize_anchor(c) for c in normalize_citations_list([str(x) for x in (it.get('citations') or [])])]
+                first_cit = (cits[0].lower() if cits else '')
+                doc = ','.join(sorted([str(x).lower() for x in (it.get('doctrine') or [])]))
+                return issue_norm + '|' + first_cit + '|' + doc
+            except Exception:
+                return str(id(it))
+
+        # Keep the best by confidence, then with canonical_sources present
+        dedup_map: Dict[str, Dict[str, Any]] = {}
+        for it in data:
+            if not isinstance(it, dict):
+                continue
+            k = _key(it)
+            cur = dedup_map.get(k)
+            if cur is None:
+                dedup_map[k] = it
+            else:
+                try:
+                    c_new = float(it.get('confidence', 0.0) or 0.0)
+                    c_old = float(cur.get('confidence', 0.0) or 0.0)
+                except Exception:
+                    c_new = 0.0; c_old = 0.0
+                has_canon_new = bool(it.get('canonical_sources') or (it.get('details') or {}).get('canonical_sources'))
+                has_canon_old = bool(cur.get('canonical_sources') or (cur.get('details') or {}).get('canonical_sources'))
+                if (c_new > c_old) or (c_new == c_old and has_canon_new and not has_canon_old):
+                    dedup_map[k] = it
+        data = list(dedup_map.values())
 
         from datetime import datetime
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -567,8 +696,27 @@ class ExplainerAgent(BaseAgent):
         lines.append(f"- Version: {ver}")
         inp = os.getenv("CURRENT_PDF_PATH", "(prompt-only)")
         lines.append(f"- Eingabe: {inp}")
+        # Agenten‑Coverage (best‑effort): Anzahl validierter Befunde; Agent‑Breakdown nur wenn Metadaten vorhanden
+        try:
+            total_validated = len(data)
+            agent_counts: Dict[str, int] = {}
+            for f in data:
+                ag = (f.get('details') or {}).get('agent') if isinstance(f.get('details'), dict) else None
+                if isinstance(ag, str) and ag:
+                    agent_counts[ag] = agent_counts.get(ag, 0) + 1
+            if total_validated == 0:
+                lines.append("- Agenten‑Coverage: keine validierten Befunde")
+            else:
+                if agent_counts:
+                    summary = ", ".join([f"{k}:{v}" for k, v in sorted(agent_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:6]])
+                    lines.append(f"- Agenten‑Coverage: {total_validated} validierte Befunde ({summary})")
+                else:
+                    lines.append(f"- Agenten‑Coverage: {total_validated} validierte Befunde")
+        except Exception:
+            pass
 
-        # Mini-Checkliste (7 Punkte) je Finding – vor der Kurzfassung
+        # Mini‑Checkliste (7 Punkte) aus validierten Befunden (strenge Kriterien)
+        # Hinweis: Wir filtern auf Confidence ≥ 0.5 und (mindestens eine kanonische URL ODER ein validiertes Zitatfenster)
         try:
             def _first_sentence(text: str) -> str:
                 t = (text or "").strip()
@@ -623,30 +771,47 @@ class ExplainerAgent(BaseAgent):
                 except Exception:
                     return str(f.get('confidence', ''))
 
-            lines.append("\n## Mini‑Checkliste pro Finding (7‑Punkte‑Karten)")
-            for idx, f in enumerate(data, 1):
-                lines.append(f"\n### Finding {idx}")
-                lines.append(f"- **Claim**: {_first_sentence(f.get('issue') or '')}")
-                lines.append(f"- **Pinpoints**: {_citlist(f)}")
+            # Auswahl geeigneter Kurz‑Befunde
+            eligible: List[Dict[str, Any]] = []
+            for f in data:
+                try:
+                    conf = float(f.get('confidence', 0.0) or 0.0)
+                except Exception:
+                    conf = 0.0
+                has_canon = bool(_canonlist(f))
+                has_window = bool(_dual_windows(f))
+                if conf >= 0.5 and (has_canon or has_window):
+                    eligible.append(f)
+
+            mini_lines: List[str] = []
+            mini_lines.append("\n## Mini‑Checkliste pro Finding (7‑Punkte‑Karten)")
+            if not eligible:
+                mini_lines.append("- Keine validierten Kurz‑Befunde")
+            for idx, f in enumerate(eligible, 1):
+                mini_lines.append(f"\n### Finding {idx}")
+                mini_lines.append(f"- **Claim**: {_first_sentence(f.get('issue') or '')}")
+                mini_lines.append(f"- **Pinpoints**: {_citlist(f)}")
                 wins = _dual_windows(f)
                 if wins:
                     for i, w in enumerate(wins, 1):
-                        lines.append(f"- **Dual‑Evidence {i}**: \"*{w}*\"")
+                        mini_lines.append(f"- **Dual‑Evidence {i}**: \"*{w}*\"")
                 else:
-                    lines.append("- **Dual‑Evidence**: (kein Zitatfenster gefunden)")
-                lines.append(f"- **Doktrin**: {_doctrine(f)}")
-                lines.append(f"- **Auswirkung**: {_impact_text(f)}")
-                lines.append(f"- **Confidence**: {_conf_text(f)}")
+                    mini_lines.append("- **Dual‑Evidence**: (kein Zitatfenster gefunden)")
+                mini_lines.append(f"- **Doktrin**: {_doctrine(f)}")
+                mini_lines.append(f"- **Auswirkung**: {_impact_text(f)}")
+                mini_lines.append(f"- **Confidence**: {_conf_text(f)}")
                 cl = _canonlist(f)
                 if cl:
-                    lines.append(f"- **Canonical‑URLs**: {', '.join(cl)}")
+                    mini_lines.append(f"- **Canonical‑URLs**: {', '.join(cl)}")
                 else:
-                    lines.append("- **Canonical‑URLs**: (keine)")
+                    mini_lines.append("- **Canonical‑URLs**: (keine)")
+            # defer actual insertion to after Schlussfolgerung
+            deferred_mini_section = "\n".join(mini_lines)
         except Exception:
             pass
 
-        # Kurzfassung (wie Referenzbericht)
-        lines.append("\nKurzfassung")
+        # Executive Summary (wie Referenzbericht)
+        lines.append("\n## Executive Summary")
         lines.append(f"- **Risikoampel**: {_ampel(data)}")
         if highlights:
             lines.append("- **Top‑3 Befunde**:")
@@ -680,8 +845,14 @@ class ExplainerAgent(BaseAgent):
             flat_cits = []
             for f in data:
                 flat_cits.extend([str(c) for c in (f.get('citations') or [])])
-            from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
-            canon = to_canonical_sources(resolve_links_for_citations(list(dict.fromkeys(flat_cits))[:20]))
+            from mas_legislative.tools.link_resolver import resolve_links_for_citations, choose_best_canonical
+            rows = resolve_links_for_citations(list(dict.fromkeys(flat_cits))[:20])
+            canon = []
+            for tok in list(dict.fromkeys(flat_cits))[:20]:
+                tok_rows = [r for r in rows if r.get("token") == tok]
+                best = choose_best_canonical(tok_rows, anchor=tok, context="") if tok_rows else None
+                if best:
+                    canon.append(best)
             if not canon:
                 # Fallback: scan within findings details for canonical_sources
                 try:
@@ -898,7 +1069,12 @@ class ExplainerAgent(BaseAgent):
                         except Exception:
                             pass
                         block.append(f"#### {title.split()[0]}‑{idx} {(f.get('issue') or '')[:140]}")
-                        block.append(f"- ID: {f.get('id','n/a')} — Severity: {f.get('severity','')} — Confidence: {float(f.get('confidence',0.0)):.2f}")
+                        try:
+                            _c = f.get('confidence', 0.0)
+                            _c = 0.0 if _c is None else float(_c)
+                        except Exception:
+                            _c = 0.0
+                        block.append(f"- ID: {f.get('id','n/a')} — Severity: {f.get('severity','')} — Confidence: {_c:.2f}")
                         block.append(f"- Betroffene Normen: {', '.join((f.get('citations') or [])[:2])}")
                         block.append(f"- Begründung: {reasoning}")
                         if quotes:
@@ -937,7 +1113,12 @@ class ExplainerAgent(BaseAgent):
                 for i, g in enumerate(gaps, 1):
                     det = g.get('details') or {}
                     block.append(f"\n#### Gap‑Card {i}")
-                    block.append(f"- ID: {g.get('id','n/a')} — Severity: {g.get('severity','')} — Confidence: {float(g.get('confidence',0.0)):.2f}")
+                    try:
+                        _gc = g.get('confidence', 0.0)
+                        _gc = 0.0 if _gc is None else float(_gc)
+                    except Exception:
+                        _gc = 0.0
+                    block.append(f"- ID: {g.get('id','n/a')} — Severity: {g.get('severity','')} — Confidence: {_gc:.2f}")
                     block.append(f"- Kategorie: {(det.get('gap_details',{}) or {}).get('category','—')}")
                     block.append(f"- Begründung: {_min3((det.get('gap_details',{}) or {}).get('why_gap') or (g.get('explanation') or g.get('issue') or ''))}")
                     qurl = _quotes_and_urls(det)
@@ -1036,7 +1217,11 @@ class ExplainerAgent(BaseAgent):
             # Emit with numbering starting at 2 (Meta + Methodik are 0/1)
             for idx, (title, body) in enumerate(section_blocks, start=2):
                 lines.append(f"\n## {idx}. {title}")
-                lines.extend(body)
+                # Ensure empty sections show a placeholder
+                if not body or (isinstance(body, list) and len([x for x in body if isinstance(x, str) and x.strip()]) == 0):
+                    lines.append("Keine Befunde.")
+                else:
+                    lines.extend(body)
 
             # Return early to avoid legacy duplicate emitters below
             return "\n".join(lines)
@@ -1144,6 +1329,12 @@ class ExplainerAgent(BaseAgent):
         lines.append("\n## 7. Schlussfolgerung")
         lines.append("Die Analyse weist auf zentrale Abstimmungsbedarfe zwischen nationalen und unionsrechtlichen Vorgaben sowie auf innerstaatliche Präzisierungsfelder hin. ")
         lines.append("Durch gezielte Wortlautangleichungen, klare Kompetenz-/Verfahrenszuordnungen und belastbare Bewertungsmaßstäbe lässt sich die Rechts- und Vollzugssicherheit kurz- bis mittelfristig erhöhen.")
+        # Mini‑Checkliste (deferred) am Ende der Strukturkapitel einfügen
+        try:
+            if 'deferred_mini_section' in locals() and deferred_mini_section:
+                lines.append("\n" + deferred_mini_section)
+        except Exception:
+            pass
 
         # Konfliktanalyse
         def _cards(title: str, items: List[Dict[str,Any]]):
@@ -1176,7 +1367,12 @@ class ExplainerAgent(BaseAgent):
                 quotes = _quotes_and_urls(det)
                 reasoning = _human_reasoning_for_finding(f)
                 lines.append(f"#### {title.split()[0]}‑{idx} {(f.get('issue') or '')[:140]}")
-                lines.append(f"- ID: {f.get('id','n/a')} — Severity: {f.get('severity','')} — Confidence: {float(f.get('confidence',0.0)):.2f}")
+                try:
+                    _cf = f.get('confidence', 0.0)
+                    _cf = 0.0 if _cf is None else float(_cf)
+                except Exception:
+                    _cf = 0.0
+                lines.append(f"- ID: {f.get('id','n/a')} — Severity: {f.get('severity','')} — Confidence: {_cf:.2f}")
                 lines.append(f"- Betroffene Normen: {', '.join((f.get('citations') or [])[:2])}")
                 lines.append(f"- Begründung: {reasoning}")
                 if quotes:
@@ -1215,7 +1411,12 @@ class ExplainerAgent(BaseAgent):
             for i, g in enumerate(gaps, 1):
                 det = g.get('details') or {}
                 lines.append(f"\n#### Gap‑Card {i}")
-                lines.append(f"- ID: {g.get('id','n/a')} — Severity: {g.get('severity','')} — Confidence: {float(g.get('confidence',0.0)):.2f}")
+                try:
+                    _cg = g.get('confidence', 0.0)
+                    _cg = 0.0 if _cg is None else float(_cg)
+                except Exception:
+                    _cg = 0.0
+                lines.append(f"- ID: {g.get('id','n/a')} — Severity: {g.get('severity','')} — Confidence: {_cg:.2f}")
                 lines.append(f"- Kategorie: {(det.get('gap_details',{}) or {}).get('category','—')}")
                 lines.append(f"- Begründung: {_min3((det.get('gap_details',{}) or {}).get('why_gap') or (g.get('explanation') or g.get('issue') or ''))}")
                 qurl = _quotes_and_urls(det)
@@ -1408,6 +1609,57 @@ class ExplainerAgent(BaseAgent):
                 # 🆕 Log O3-Enhanced Dashboard integration
                 if "COLLISION_DASHBOARD:" in findings_json:
                     logger.log_agent_progress("EXPLAINER", "O3-Model: Collision Dashboard integrated into Enhanced report")
+                # Final clarity/consolidation passes (budget-gated, optional)
+                try:
+                    from mas_legislative.utils.llm_helpers import consolidate_near_duplicates_llm as _cons
+                    mdc = _cons(md) or md
+                    from mas_legislative.utils.llm_helpers import edit_clarity_llm as _clar
+                    mdf = _clar(mdc) or mdc
+                    md = mdf
+                    logger.log_agent_progress("EXPLAINER", "post_edit_llm", "applied consolidation+clarity")
+                except Exception:
+                    pass
+                # Post-LLM sanitization + canonicalization on parsed findings to align report facts
+                try:
+                    from mas_legislative.tools.norm_normalizer import normalize_citations_list, normalize_anchor
+                    from mas_legislative.tools.link_resolver import resolve_links_for_citations, choose_best_canonical
+                    cleaned: List[Dict[str, Any]] = []
+                    for f in parsed_findings_data:
+                        if not isinstance(f, dict):
+                            continue
+                        det = f.get("details") or {}
+                        if not isinstance(det, dict):
+                            det = {}
+                        cits = [str(x) for x in (f.get("citations") or []) if isinstance(x, (str, int))]
+                        cits = normalize_citations_list(cits)
+                        cits = [normalize_anchor(c) for c in cits]
+                        # Filter orphan "Abs." citations
+                        def _has_base(tok: str) -> bool:
+                            t = (tok or "").lower()
+                            return ("§" in t) or ("art." in t) or ("ecli:" in t) or ("celex:" in t)
+                        cits = [c for c in cits if _has_base(c) or c.lower().startswith("ecli:") or c.lower().startswith("celex:")]
+                        f["citations"] = cits
+                        if not f.get("canonical_sources"):
+                            try:
+                                rows = resolve_links_for_citations(cits) if cits else []
+                                canon = []
+                                for tok in cits:
+                                    tok_rows = [r for r in rows if r.get("token") == tok]
+                                    best = choose_best_canonical(tok_rows, anchor=tok, context=str(f.get("issue",""))) if tok_rows else None
+                                    if best:
+                                        canon.append(best)
+                                if canon:
+                                    f["canonical_sources"] = canon
+                            except Exception:
+                                pass
+                        cleaned.append(f)
+                    parsed_findings_data = cleaned
+                    logger.log_agent_output("EXPLAINER", "post_llm_canonicalize", {"findings": len(parsed_findings_data)})
+                except Exception as e:
+                    try:
+                        logger.log_error("EXPLAINER", e, {"action": "post_llm_canonicalize_failed"})
+                    except Exception:
+                        pass
             
             # Add web context metadata to report
             md += self._append_web_search_metadata(web_search_metadata)

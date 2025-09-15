@@ -452,6 +452,13 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             citations = collision_data.get("citations", [])
             if citations:
                 intent = f"Kollision {citations[0]} Deutschland Recht"
+                try:
+                    from mas_legislative.utils import supervisor as _sup
+                    agent_key = self.__class__.__name__
+                    if not _sup.allow_web(agent_key):
+                        return {"web_research_results": []}
+                except Exception:
+                    pass
                 web_results = tavily_search.deep_research(intent=intent, anchors=citations[:2], de_only=False)
                 return {"web_research_results": web_results.get("results", [])[:3]}
         except Exception:
@@ -463,9 +470,14 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
         try:
             citations = collision_data.get("citations", [])
             if citations:
-                from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
+                from mas_legislative.tools.link_resolver import resolve_links_for_citations, choose_best_canonical
                 link_rows = resolve_links_for_citations(citations)
-                canonical_sources = to_canonical_sources(link_rows)
+                canonical_sources = []
+                for tok in citations:
+                    tok_rows = [r for r in link_rows if r.get("token") == tok]
+                    best = choose_best_canonical(tok_rows, anchor=tok, context="") if tok_rows else None
+                    if best:
+                        canonical_sources.append(best)
                 return {"canonical_sources": canonical_sources}
         except Exception:
             pass
@@ -511,6 +523,11 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             pass
         return {"enhanced_citations": collision_data.get("citations", [])}
     
+    # Ensure graph picks up LCEL automatically by exposing the generic hook
+    def create_lcel_analysis_chain(self):
+        """Generic LCEL hook delegating to the collision-specific LCEL chain."""
+        return self.create_collision_detection_lcel_chain()
+
     def _build_collision_consensus(self, parallel_results: Dict[str, Any]) -> Dict[str, Any]:
         """Build consensus from parallel collision analysis results."""
         collision_analysis = parallel_results.get("collision_analysis", {})
@@ -757,7 +774,7 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 planned_wts = None
             # Strict per‑agent collections (policy from config), fallback to planner
             try:
-                from mas_legislative.config import get_agent_collections as _get_cols
+                from mas_legislative.config import get_agent_collections as _get_cols, get_agent_collection_weights as _get_w
                 allowed = _get_cols("ADVANCED_COLLISION_DETECTOR")
                 if allowed:
                     # intersect with planned
@@ -765,6 +782,12 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                     cols = inter or allowed
                 else:
                     cols = planned_cols or [QDRANT_COLLECTION, EU_LAW_COLLECTION]
+                try:
+                    # make planned_wts reflect policy defaults when empty
+                    if not planned_wts:
+                        planned_wts = _get_w("ADVANCED_COLLISION_DETECTOR")
+                except Exception:
+                    pass
             except Exception:
                 cols = planned_cols or [QDRANT_COLLECTION, EU_LAW_COLLECTION]
             from mas_legislative.utils.text_sanitizer import sanitize_query as _sq

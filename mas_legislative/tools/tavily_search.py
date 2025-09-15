@@ -68,10 +68,20 @@ class TavilyLegalSearch:
         else:
             self.search_tool = None
             
+        try:
+            from mas_legislative.tools.retrieval import _current_agent_tag as _cur_agent
+            from mas_legislative.utils import supervisor as _sup
+            by_agent = _cur_agent() or "TAVILY"
+            budget = _sup.snapshot(by_agent)
+            _sup.log_snapshot(by_agent)
+        except Exception:
+            by_agent = "TAVILY"; budget = {}
         logger.log_agent_start("TAVILY", "initialization", {
             "available": self.available,
             "api_key_configured": bool(TAVILY_API_KEY),
-            "search_depth": "advanced" if self.available else "unavailable"
+            "search_depth": "advanced" if self.available else "unavailable",
+            "by_agent": by_agent,
+            "budget": budget,
         })
 
     def _normalize_tool_output(self, raw: Any) -> List[Dict[str, Any]]:
@@ -150,10 +160,20 @@ class TavilyLegalSearch:
         if not self.available:
             return {"available": False, "results": [], "error": "Tavily search not available"}
         
+        try:
+            from mas_legislative.tools.retrieval import _current_agent_tag as _cur_agent
+            from mas_legislative.utils import supervisor as _sup
+            by_agent = _cur_agent() or "TAVILY"
+            budget = _sup.snapshot(by_agent)
+            _sup.log_snapshot(by_agent)
+        except Exception:
+            by_agent = "TAVILY"; budget = {}
         logger.log_agent_start("TAVILY", "current_legal_context_search", {
             "findings_count": len(findings),
             "max_searches": max_searches,
-            "search_strategy": "legal_context_focused"
+            "search_strategy": "legal_context_focused",
+            "by_agent": by_agent,
+            "budget": budget,
         })
         
         # Extract key legal concepts and issues for search
@@ -196,7 +216,12 @@ class TavilyLegalSearch:
                 continue
             seen_queries.add(query)
             try:
-                logger.log_agent_progress("TAVILY", f"Executing search {i+1}/{len(search_queries)}", query[:100])
+                from mas_legislative.utils import supervisor as _sup
+                b = _sup.snapshot(by_agent)
+            except Exception:
+                b = {}
+            try:
+                logger.log_agent_progress("TAVILY", f"Executing search {i+1}/{len(search_queries)}", f"{query[:100]} (by_agent={by_agent}) budgets={b}")
                 
                 # Execute search with German legal context (extended domain whitelist)
                 # Domain targeting from curated legal sources
@@ -215,6 +240,12 @@ class TavilyLegalSearch:
 
                 normalized = self._normalize_tool_output(results_raw)
                 processed_results = self._process_search_results(normalized, query)
+                # Extra hard filter to enforce whitelist in case upstream changes bypass _process_search_results
+                try:
+                    whitelist_hosts = [w.split(":",1)[-1] for w in (WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST)]
+                    processed_results = [r for r in processed_results if any(h in str(r.get("url","")) .lower() for h in whitelist_hosts)]
+                except Exception:
+                    pass
                 # Count authoritative hits for monitoring and early stop
                 authoritative_hits = 0
                 try:
@@ -236,6 +267,11 @@ class TavilyLegalSearch:
                         results_raw_fb = self.search_tool.run(fallback_query)
                     normalized_fb = self._normalize_tool_output(results_raw_fb)
                     processed_results = self._process_search_results(normalized_fb, query)
+                    try:
+                        whitelist_hosts = [w.split(":",1)[-1] for w in (WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST)]
+                        processed_results = [r for r in processed_results if any(h in str(r.get("url","")) .lower() for h in whitelist_hosts)]
+                    except Exception:
+                        pass
 
                 if not processed_results:
                     # 2) English bridge if still empty
@@ -246,6 +282,11 @@ class TavilyLegalSearch:
                         results_raw_en = self.search_tool.run(english_query)
                     normalized_en = self._normalize_tool_output(results_raw_en)
                     processed_results = self._process_search_results(normalized_en, query)
+                    try:
+                        whitelist_hosts = [w.split(":",1)[-1] for w in (WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST)]
+                        processed_results = [r for r in processed_results if any(h in str(r.get("url","")) .lower() for h in whitelist_hosts)]
+                    except Exception:
+                        pass
                 all_results.extend(processed_results)
                 
                 search_metadata["queries_executed"] += 1
@@ -290,6 +331,13 @@ class TavilyLegalSearch:
                     search_metadata["stop_reason"] = "consecutive_errors_or_empty"
                     break
         
+        # Final hard whitelist enforcement as a safety net
+        try:
+            whitelist_hosts = [w.split(":",1)[-1] for w in (WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST)]
+            all_results = [r for r in all_results if any(h in str(r.get("url","")) .lower() for h in whitelist_hosts)]
+        except Exception:
+            pass
+
         result = {
             "available": bool(all_results),
             "results": all_results,
@@ -297,11 +345,18 @@ class TavilyLegalSearch:
             "summary": self._generate_search_summary(all_results) if all_results else ""
         }
         
+        try:
+            from mas_legislative.utils import supervisor as _sup
+            b_end = _sup.snapshot(by_agent)
+        except Exception:
+            b_end = {}
         logger.log_agent_output("TAVILY", "current_legal_context_search", {
             "total_results": len(all_results),
             "successful_queries": search_metadata["successful_searches"],
             "failed_queries": search_metadata["queries_executed"] - search_metadata["successful_searches"],
-            "summary_available": bool(result["summary"])
+            "summary_available": bool(result["summary"]),
+            "by_agent": by_agent,
+            "budget": b_end,
         }, search_metadata)
         
         return result
@@ -322,10 +377,74 @@ class TavilyLegalSearch:
         if not self.available:
             return {"available": False, "results": [], "error": "Tavily search not available"}
         
+        try:
+            from mas_legislative.tools.retrieval import _current_agent_tag as _cur_agent
+            from mas_legislative.utils import supervisor as _sup
+            by_agent = _cur_agent() or "TAVILY"
+            budget = _sup.snapshot(by_agent)
+            _sup.log_snapshot(by_agent)
+        except Exception:
+            by_agent = "TAVILY"; budget = {}
+        # Pre-gating: budget and trivial/malformed intent guard before logging "Starting"
+        try:
+            from mas_legislative.utils import supervisor as _sup
+            if not _sup.allow_web(by_agent):
+                logger.log_agent_output("TAVILY", "specific_topic_search_gated", {
+                    "reason": "budget_or_stall",
+                    "topic": topic,
+                    "by_agent": by_agent,
+                    "budget": _sup.snapshot(by_agent)
+                })
+                return {"available": True, "results": [], "topic": topic, "query_used": topic, "error": "gated_by_budget"}
+        except Exception:
+            pass
+        # Intent gating (regex first)
+        import re as _re
+        _t_norm = str(topic or "").strip()
+        trivial_anchor = bool(_re.fullmatch(r"(?i)\s*(?:art\.|§)\s*\d+[a-z]?\s*", _t_norm))
+        has_law_hint = bool(_re.search(r"\b([A-ZÄÖÜ]{2,6}|AEUV|TFEU|CELEX:|ECLI:)\b", _t_norm))
+        if trivial_anchor and not has_law_hint and int(ENFORCE_LAW_QUALIFIED_QUERIES or 0) == 1:
+            logger.log_agent_output("TAVILY", "specific_topic_search_gated", {
+                "reason": "trivial_anchor_no_hint",
+                "topic": topic,
+                "by_agent": by_agent,
+            })
+            return {"available": True, "results": [], "topic": topic, "query_used": topic, "error": "gated_by_intent"}
+        # LLM tie-breaker only if ambiguous (not trivial, not clearly doctrine/case-law)
+        try:
+            if not has_law_hint and not trivial_anchor:
+                from mas_legislative.utils.llm_helpers import intent_tiebreak_llm as _itb
+                itb = _itb(_t_norm, context)
+                if isinstance(itb, dict) and itb.get("intent") in {"trivial_anchor", "malformed"}:
+                    logger.log_agent_output("TAVILY", "specific_topic_search_gated", {
+                        "reason": f"llm_{itb.get('intent')}",
+                        "topic": topic,
+                        "by_agent": by_agent,
+                    })
+                    return {"available": True, "results": [], "topic": topic, "query_used": topic, "error": "gated_by_llm_intent"}
+                # Borderline: authority intent probe – only if LLM says likely authoritative sources
+                if isinstance(itb, dict) and itb.get("intent") == "doctrine_research":
+                    try:
+                        from mas_legislative.utils.llm_helpers import authority_intent_llm as _ai
+                        ai = _ai(_t_norm, context) or {}
+                        if not bool(ai.get("should_search", True)):
+                            logger.log_agent_output("TAVILY", "specific_topic_search_gated", {
+                                "reason": "llm_authority_intent_false",
+                                "topic": topic,
+                                "by_agent": by_agent,
+                            })
+                            return {"available": True, "results": [], "topic": topic, "query_used": topic, "error": "gated_by_llm_authority"}
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
         logger.log_agent_start("TAVILY", "specific_topic_search", {
             "topic": topic,
             "context_available": bool(context),
-            "search_strategy": "topic_focused"
+            "search_strategy": "topic_focused",
+            "by_agent": by_agent,
+            "budget": budget,
         })
         
         # Create focused query for specific legal topic
@@ -391,15 +510,23 @@ class TavilyLegalSearch:
 
             normalized = self._normalize_tool_output(results_raw)
             processed_results = self._process_search_results(normalized, topic)
+            try:
+                whitelist_hosts = [w.split(":",1)[-1] for w in (WEB_SEARCH_DOMAIN_WHITELIST + WEB_SEARCH_EU_DOMAIN_WHITELIST)]
+                processed_results = [r for r in processed_results if any(h in str(r.get("url","")) .lower() for h in whitelist_hosts)]
+            except Exception:
+                pass
 
-            # Fallbacks if empty
+            # No-result lockout: avoid thrashing on this topic within the run
             if not processed_results:
-                query_fb = f"{topic} Verfassungsrecht EU Recht"
                 try:
-                    raw_fb = self.search_tool.invoke({"query": query_fb})
+                    from mas_legislative.utils import supervisor as _sup
+                    logger.log_agent_output("TAVILY", "specific_topic_search_lockout", {
+                        "topic": topic,
+                        "by_agent": by_agent,
+                        "budget": _sup.snapshot(by_agent)
+                    })
                 except Exception:
-                    raw_fb = self.search_tool.run(query_fb)
-                processed_results = self._process_search_results(self._normalize_tool_output(raw_fb), topic)
+                    pass
             
             result = {
                 "available": bool(processed_results),
@@ -408,26 +535,42 @@ class TavilyLegalSearch:
                 "topic": topic
             }
             
+            try:
+                from mas_legislative.utils import supervisor as _sup
+                b_end = _sup.snapshot(by_agent)
+            except Exception:
+                b_end = {}
             logger.log_agent_output("TAVILY", "specific_topic_search", {
                 "results_found": len(processed_results),
                 "query_successful": True,
-                "topic": topic
+                "topic": topic,
+                "by_agent": by_agent,
+                "budget": b_end,
             })
             
             return result
             
         except Exception as e:
+            try:
+                from mas_legislative.utils import supervisor as _sup
+                b_err = _sup.snapshot(by_agent)
+            except Exception:
+                b_err = {}
             logger.log_error("TAVILY", e, {
                 "topic": topic,
                 "query": query,
-                "action": "specific_topic_search"
+                "action": "specific_topic_search",
+                "by_agent": by_agent,
+                "budget": b_err,
             })
             return {
                 "available": True,
                 "results": [],
                 "error": str(e),
                 "query_used": query,
-                "topic": topic
+                "topic": topic,
+                "by_agent": by_agent,
+                "budget": b_err,
             }
 
     def _generate_search_queries(self, findings: List[Dict], max_queries: int) -> List[str]:
@@ -680,6 +823,13 @@ class TavilyLegalSearch:
                     return snippet
             except Exception:
                 continue
+        # LLM fallback sentence locator (budget-gated)
+        try:
+            from mas_legislative.utils.llm_helpers import sentence_locator_llm as _sl
+            out = _sl(anchor, text) or ""
+            return out[:max_len] if out else ""
+        except Exception:
+            pass
         return ""
 
     def _process_search_results(self, raw_results: List[Dict], query: str) -> List[Dict]:
@@ -859,6 +1009,24 @@ class TavilyLegalSearch:
         if not self.available:
             return {"available": False, "results": [], "error": "Tavily search not available"}
 
+        try:
+            from mas_legislative.tools.retrieval import _current_agent_tag as _cur_agent
+            from mas_legislative.utils import supervisor as _sup
+            by_agent = _cur_agent() or "TAVILY"
+            b0 = _sup.snapshot(by_agent)
+            _sup.log_snapshot(by_agent)
+        except Exception:
+            by_agent = "TAVILY"; b0 = {}
+        logger.log_agent_start("TAVILY", "deep_research", {
+            "intent": (intent or "")[:120],
+            "anchors": anchors[:3] if anchors else [],
+            "de_only": bool(de_only),
+            "max_hops": max_hops,
+            "max_pages": max_pages,
+            "by_agent": by_agent,
+            "budget": b0,
+        })
+
         include_domains = self._include_domains_list(de_only=de_only)
 
         seeds: List[str] = []
@@ -908,7 +1076,12 @@ class TavilyLegalSearch:
                 if consecutive_empty >= 2:
                     break
             except Exception as e:
-                logger.log_error("TAVILY", e, {"action": "deep_research", "query": q})
+                try:
+                    from mas_legislative.utils import supervisor as _sup
+                    bq = _sup.snapshot(by_agent)
+                except Exception:
+                    bq = {}
+                logger.log_error("TAVILY", e, {"action": "deep_research", "query": q, "by_agent": by_agent, "budget": bq})
                 consecutive_empty += 1
                 if consecutive_empty >= 2:
                     break
@@ -968,11 +1141,18 @@ class TavilyLegalSearch:
                         queue.append(({"url": cu, "title": "(followed)", "content": ""}, hop + 1, url))
 
         payload = enriched if enriched else all_results
+        try:
+            from mas_legislative.utils import supervisor as _sup
+            bend = _sup.snapshot(by_agent)
+        except Exception:
+            bend = {}
         return {
             "available": True,
             "results": payload,
             "summary": self._generate_search_summary(payload),
             "metadata": meta,
+            "by_agent": by_agent,
+            "budget": bend,
         }
 
 

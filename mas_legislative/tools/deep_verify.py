@@ -75,7 +75,7 @@ def nli_pairwise_conflicts(claim: str, sources: List[Dict[str, Any]]) -> Dict[st
         try:
             if client is not None:
                 # Compact prompt; short budget to control cost
-                model_used = os.getenv("NLI_MODEL", os.getenv("O3_MODEL", "gpt-4o-mini"))
+                model_used = os.getenv("NLI_MODEL", "gpt-5")
                 sys_msg = (
                     "You are a legal NLI verifier. Classify if the source TEXT entails or contradicts the CLAIM. "
                     "Return only one of: entails|contradicts|unknown."
@@ -84,7 +84,7 @@ def nli_pairwise_conflicts(claim: str, sources: List[Dict[str, Any]]) -> Dict[st
                 resp = client.chat.completions.create(
                     model=model_used,
                     messages=[{"role": "system", "content": sys_msg}, {"role": "user", "content": user}],
-                    temperature=0,
+                    temperature=1,
                     max_tokens=4,
                 )
                 out = (resp.choices[0].message.content or "").strip().lower()
@@ -102,6 +102,15 @@ def nli_pairwise_conflicts(claim: str, sources: List[Dict[str, Any]]) -> Dict[st
             label, score = "unknown", 0.5
         decisions.append({"url": url, "label": label, "score": score})
     has_conflict = any(d.get("label") == "contradicts" for d in decisions)
+    # Telemetry hook: report decisions summary
+    try:
+        from mas_legislative.utils.logger import logger
+        ent = sum(1 for d in decisions if d.get("label") == "entails")
+        con = sum(1 for d in decisions if d.get("label") == "contradicts")
+        unk = sum(1 for d in decisions if d.get("label") == "unknown")
+        logger.log_agent_output("DEEP_VERIFY", "nli_pairwise_conflicts", {"entails": ent, "contradicts": con, "unknown": unk, "model": model_used})
+    except Exception:
+        pass
     return {"has_conflict": has_conflict, "decisions": decisions, "model": model_used}
 
 

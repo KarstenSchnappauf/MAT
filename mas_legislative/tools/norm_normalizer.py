@@ -99,6 +99,68 @@ def normalize_norm_refs(norm_refs: List[Union[Dict[str, Any], str]]) -> List[str
     return dedup
 
 
+# -----------------------------
+# Anchor normalization (strict)
+# -----------------------------
+_RE_PAR = re.compile(r"^\s*§\s*([0-9]+[a-zA-Z]?)\s*(?:\((\d{1,2})\))?\s*(?:s(?:atz)?\.?\s*(\d{1,2}))?\s*$", re.IGNORECASE)
+_RE_PAR_FLEX = re.compile(r"§\s*([0-9]+[a-zA-Z]?)|Abs\.?\s*(\d{1,2})|\(\s*(\d{1,2})\s*\)|S(?:atz|\.)\s*(\d{1,2})", re.IGNORECASE)
+_RE_ART = re.compile(r"^\s*Art\.\s*([0-9]+[a-zA-Z]?)\s*(?:Abs\.?\s*(\d{1,2}))?\s*(?:S(?:atz|\.)\s*(\d{1,2}))?\s*$", re.IGNORECASE)
+
+
+def normalize_anchor(cite: str) -> str:
+    """Normalize compact or malformed anchors to a canonical German legal format.
+
+    Rules:
+    - § 24(2)s2 -> § 24 Abs. 2 Satz 2
+    - §44s      -> § 44 (drop dangling 's')
+    - Art. 41 Abs. 2 -> Art. 41 Abs. 2
+    - Preserve unknown extras (law hints) by leaving them to callers to append.
+    """
+    if not cite or not isinstance(cite, str):
+        return cite
+    s = re.sub(r"\s+", " ", cite).strip()
+    # Fast path: Article
+    m_art = _RE_ART.match(s)
+    if m_art:
+        art, absn, satz = m_art.group(1), m_art.group(2), m_art.group(3)
+        parts = [f"Art. {art}"]
+        if absn:
+            parts.append(f"Abs. {absn}")
+        if satz:
+            parts.append(f"Satz {satz}")
+        return " ".join(parts)
+    # Paragraph compact form
+    m = _RE_PAR.match(s)
+    if m:
+        par, absn, satz = m.group(1), m.group(2), m.group(3)
+        parts = [f"§ {par}"]
+        if absn:
+            parts.append(f"Abs. {absn}")
+        if satz:
+            parts.append(f"Satz {satz}")
+        return " ".join(parts)
+    # Flexible extraction from mixed tokens
+    if "§" in s or s.lower().startswith("art"):
+        par = absn = satz = None
+        for g in _RE_PAR_FLEX.finditer(s):
+            if g.group(1) and not par:
+                par = g.group(1)
+            if (g.group(2) or g.group(3)) and not absn:
+                absn = (g.group(2) or g.group(3))
+            if g.group(4) and not satz:
+                satz = g.group(4)
+        if par:
+            parts = [f"§ {par}"]
+            if absn:
+                parts.append(f"Abs. {absn}")
+            if satz:
+                parts.append(f"Satz {satz}")
+            return " ".join(parts)
+    # Ensure that dangling '.. S 1' becomes 'Satz 1'
+    s = re.sub(r"\bS\.?\s*(\d)\b", r"Satz \1", s)
+    return s
+
+
 def looks_like_counter_norm(citations: List[str], normalized_refs: List[str]) -> bool:
     """
     Heuristic: consider 'concrete counter-norm' present if either norm_refs exist or

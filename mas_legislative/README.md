@@ -1,4 +1,3 @@
-
 ## Agent Explanation Synthesis: Self-Consistency + Least-to-Most
 
 ### Warum diese Änderung?
@@ -151,11 +150,12 @@ Two research modes balance speed and depth; parameters are centrally configured 
 
 Profiles (excerpt):
 ```python
-# config.py
-DEFAULT_RETRIEVAL_MODE = os.getenv("MAS_RETRIEVAL_MODE", "standard")
+# config.py (excerpt)
+DEFAULT_RETRIEVAL_MODE = os.getenv("MAS_RETRIEVAL_MODE", "intelligent").lower()
 RETRIEVAL_PROFILES = {
   "standard": {"top_k_per_collection": 8, "hybrid_prefetch_multiplier": 1, "enable_reranker": True, "reranker_topn": 12, "enable_dense_cosine_rescore": False, "rerank_passes": 1, "max_retries": 1, "enable_deep_web": False, "pdf_top_k": 6},
-  "detailed": {"top_k_per_collection": 20, "hybrid_prefetch_multiplier": 2, "enable_reranker": True, "reranker_topn": 40, "enable_dense_cosine_rescore": True, "rerank_passes": 1, "max_retries": 2, "enable_deep_web": True, "pdf_top_k": 10}
+  "detailed": {"top_k_per_collection": 20, "hybrid_prefetch_multiplier": 2, "enable_reranker": True, "reranker_topn": 40, "enable_dense_cosine_rescore": True, "rerank_passes": 3, "max_retries": 4, "enable_deep_web": True, "pdf_top_k": 20},
+  "intelligent": {"top_k_per_collection": 14, "hybrid_prefetch_multiplier": 1, "enable_reranker": True, "reranker_topn": 8, "enable_dense_cosine_rescore": True, "rerank_passes": 2, "max_retries": 4, "enable_deep_web": True, "pdf_top_k": 14}
 }
 ```
 
@@ -244,7 +244,7 @@ This release adds two well-established IR signals as sidecar rerankers on top of
 
 Sidecar signals are fused with the existing scores using a conservative weighted sum on normalized scales (defaults: base lexical 1.0, SPLADE 1.2, ColBERT 1.4). RRF is available as an alternative fusion operator (Cormack, Clarke, & Buettcher, 2009).
 
-- What’s new
+- What's new
   - No index changes: Qdrant keeps serving hybrid candidates; SPLADE/ColBERT rerank only the Top‑N.
   - SPLADE doc vectors are cached as sidecar files (deterministic, reproducible), query vectors computed on the fly.
   - ColBERT scoring runs on the Top‑N only; GPU is used when available, otherwise CPU.
@@ -292,7 +292,7 @@ Conclusion: The sidecar SPLADE/ColBERT integration is production‑safe (no inde
 
 This release strengthens PDF‑level pinpoint retrieval and evaluation. The pipeline now constructs anchor‑windows around statute/case anchors (e.g., `§13(1)s2`, `Art.23(1)`, `ECLI:… Rn. 30`) and integrates them into the FAISS layer and downstream validation.
 
-- What’s new
+- What's new
   - Anchor‑window inventory and dual indexing in the FAISS PDF store (short, law‑aware windows next to legal sections).
   - Anchor‑aware hybrid search: lexical + dense + reranker with boosts for exact anchors and window hits.
   - Configurable reranker Top‑N for PDF, on/off switch for FAISS PDF indexing.
@@ -330,18 +330,17 @@ PDF_ANCHOR_TITLE_BOOST=0.04
   - Each row in `reports/eval_results_RFI.csv` now includes: `mode_active`, `enable_pdf_faiss`, `pdf_reranker_topn`, anchor boost knobs, and a full `config_json` plus `config_hash` for exact replay.
 
 - Scientific grounding (APA)
-  - Nogueira, R., & Cho, K. (2019). Passage re‑ranking with BERT. arXiv:1901.04085. https://arxiv.org/abs/1901.04085. “BERT‑based re‑ranking substantially improves ranking quality …”
-  - Thakur, N., Reimers, N., Daxenberger, J., & Gurevych, I. (2021). BEIR: A heterogeneous benchmark for zero‑shot evaluation of IR models. arXiv:2104.08663. https://arxiv.org/abs/2104.08663. “Cross‑encoders consistently improve top‑K precision.”
-  - Khattab, O., & Zaharia, M. (2020). ColBERT: Efficient and effective passage search via late interaction. arXiv:2004.12832. https://arxiv.org/abs/2004.12832. “Late interaction preserves fine‑grained matching.”
+  - Nogueira, R., & Cho, K. (2019). Passage re‑ranking with BERT. arXiv:1901.04085. https://arxiv.org/abs/1901.04085. "BERT‑based re‑ranking substantially improves ranking quality …"
+  - Thakur, N., Reimers, N., Daxenberger, J., & Gurevych, I. (2021). BEIR: A heterogeneous benchmark for zero‑shot evaluation of IR models. arXiv:2104.08663. https://arxiv.org/abs/2104.08663. "Cross‑encoders consistently improve top‑K precision."
+  - Khattab, O., & Zaharia, M. (2020). ColBERT: Efficient and effective passage search via late interaction. arXiv:2004.12832. https://arxiv.org/abs/2004.12832. "Late interaction preserves fine‑grained matching."
   - Formal, T., Lassance, C., Piwowarski, B., & Clinchant, S. (2021). SPLADE v2: Sparse lexical and expansion model for IR. arXiv:2109.10086. https://arxiv.org/abs/2109.10086.
   - Gao, L., Ma, X., Lin, J., & Callan, J. (2022). Precise zero‑shot dense retrieval without relevance labels (HyDE). arXiv:2212.10496. https://arxiv.org/abs/2212.10496.
-  - Park, M., Oh, H., Choi, E., & Hwang, W. (2025). LRAGE: Legal Retrieval‑Augmented Generation Evaluation Tool. arXiv:2504.01840. https://arxiv.org/abs/2504.01840. “Evidence‑level evaluation at citation granularity … reduces unsupported claims.”
+  - Park, M., Oh, H., Choi, E., & Hwang, W. (2025). LRAGE: Legal Retrieval‑Augmented Generation Evaluation Tool. arXiv:2504.01840. https://arxiv.org/abs/2504.01840. "Evidence‑level evaluation at citation granularity … reduces unsupported claims."
   - (Context) Xu, Y., Li, M., Cui, L., et al. (2020). LayoutLM: Pre‑training of text and layout for document image understanding. arXiv:1912.13318. https://arxiv.org/abs/1912.13318.
-
-Short quotes (≤3 Sätze) relevant to anchors & reranking
-- “Cross‑encoders consistently improve top‑K precision across diverse datasets.” (Thakur et al., 2021)
-- “Late interaction preserves fine‑grained matching.” (Khattab & Zaharia, 2020)
-- “Evidence‑level evaluation at citation granularity … reduces unsupported claims.” (Park et al., 2025)
+Short quotes (≤3 sentences) relevant to anchors & reranking
+- "Cross‑encoders consistently improve top‑K precision across diverse datasets." (Thakur et al., 2021)
+- "Late interaction preserves fine‑grained matching." (Khattab & Zaharia, 2020)
+- "Evidence‑level evaluation at citation granularity … reduces unsupported claims." (Park et al., 2025)
 
 ---
 
@@ -355,7 +354,7 @@ Guarantees and contracts:
 
 #### Per‑Agent Retrieval Rationale (Why / What / When)
 
-This section specifies, for each agent, (1) why its retrieval scope is restricted, (2) which concrete data it must collect to satisfy evidence‑level requirements, and (3) when it escalates from Qdrant collections to web search and deep research. The policy is enforced centrally via `config.py` (`AGENT_COLLECTIONS_POLICY`, `get_agent_collections`, `get_agent_collection_weights`) and applied in the graph’s agent node (planner selections are intersected with the agent’s allowed set).
+This section specifies, for each agent, (1) why its retrieval scope is restricted, (2) which concrete data it must collect to satisfy evidence‑level requirements, and (3) when it escalates from Qdrant collections to web search and deep research. The policy is enforced centrally via `config.py` (`AGENT_COLLECTIONS_POLICY`, `get_agent_collections`, `get_agent_collection_weights`) and applied in the graph's agent node (planner selections are intersected with the agent's allowed set).
 
 - Why (principles)
   - Evidence‑first legal analysis requires pinpoint citations and authoritative canonicals; restricting sources by agent domain improves precision, reduces unsupported claims, and stabilizes audits (LRAGE; Handbuch der Rechtsförmlichkeit).
@@ -373,10 +372,10 @@ This section specifies, for each agent, (1) why its retrieval scope is restricte
 
 - When (source selection logic)
   - FAISS PDF layer: always used to build intra‑PDF context; never substitutes authoritative external sources for citations.
-  - Qdrant collections: baseline retrieval strictly limited to each agent’s allowed set (as above). Planner‑selected collections are intersected with the agent’s policy.
+  - Qdrant collections: baseline retrieval strictly limited to each agent's allowed set (as above). Planner‑selected collections are intersected with the agent's policy.
   - Web search (Tavily) escalation: triggered when metrics/judge indicate gaps (e.g., TAS=0, missing canonicals/dual evidence, low overall_confidence) or domain triggers (e.g., vertical collision → EuGH/BGH). Sources are filtered to official domains (EUR‑Lex/Curia; gesetze‑im‑internet/BVerfG).
   - Deep research: used by Constitution/EU and Collision when judge guidance requires retry_deep or confidence remains low after baseline retrieval; complements, never replaces, collection evidence.
-  - Runtime Judge guidance: `retrieval_plan` may raise `top_k`, flip reranker/meta filters, or add queries; the graph executes the plan but still enforces the agent’s collection policy.
+  - Runtime Judge guidance: `retrieval_plan` may raise `top_k`, flip reranker/meta filters, or add queries; the graph executes the plan but still enforces the agent's collection policy.
 
 - Implementation pointers
   - `config.py`: `AGENT_COLLECTIONS_POLICY`, `get_agent_collections`, `get_agent_collection_weights` (supports env overrides per agent).
@@ -478,6 +477,118 @@ Short original quotes (≤3 sentences)
 "*Verification chains reduce hallucinations by checking claims against sources before finalizing outputs*" (Dhuliawala et al., 2023).
 
 
+### Continous Learning (Online‑Guidance, Pattern‑Lernen, Reflexive Diagnosen)
+
+Warum: Das System lernt über Läufe hinweg, welche Tokens/Domains/Prompts und Router‑Einstellungen zu belegstarken Befunden führen. Persistente, semantische und episodische Memories beschleunigen zukünftige Runs, reduzieren Retries und heben Evidenz‑Metriken (LMR/CRR/DEA/PAC/HMQ).
+
+- Wann wird gespeichert?
+  - Workflow‑Start: Semantische Hinweise werden aus Qdrant geladen und in `scratchpad.shared_context.memory_hints` gelegt; Planner/Router übernehmen ggf. `retrieval_priors` (Collections/Weights) für einen „sanften Bias“.
+  - Vor Agent‑Runs: `CrossAgentLearner.suggest_hints(topic)` liefert gelernte Tokens, Domains, Prompt‑Fragmente sowie Priors; diese werden als `SPARSE_HINTS`, `preferred_domains` und Gewichts‑Blend angewendet.
+  - Nach Agent‑Runs: `CrossAgentLearner.analyze_agent_performance(...)` persistiert Erfolgs‑/Fehler‑Muster (semantisch) und Episoden (episodisch). Optional erzeugt ein budgetierter LLM‑Pass Pattern‑Cards und „reflective diagnostics“ (Root‑Cause + Router‑Plan) und speichert sie.
+
+- Wie wird gespeichert?
+  - Semantische Memory (Qdrant Vektorstore): `mtype`-basierte Payloads mit `key`, `value`, `tags`, `agent`, optional `score_hint`.
+  - Episodische Memory (Qdrant): komprimierte Run‑Episoden pro Finding mit RFI‑Signalen; dient Reflektion und schnellerem Wiederfinden erfolgreicher Evidenzkombinationen.
+  - Gängige Typen (`mtype`): `retrieval_prior`, `success_pattern`, `failure_pattern`, `pattern_card`, `success_token`, `success_domain`, `success_prompt`, `reflective_diagnostic`.
+
+- Was wird gespeichert (Auszug):
+  - `retrieval_prior` (per Topic/Query‑Typ): empfohlene Collections/Weights, Rerank‑Pässe → früh höhere HMQ/PAC.
+  - `success_pattern`/`failure_pattern`: normalisierte Erfolgs‑ und Fehler‑Modi mit Kontextmerkmalen → gezielte Strategieableitung.
+  - `pattern_card` (LLM‑optional): benannte Cluster inkl. kurzer Begründung/Beispiel → „zuerst probieren“‑Listen.
+  - `success_token`/`success_domain`/`success_prompt`: leichtgewichtige Heuristiken für Seeds/Whitelists/Prompt‑Skeletons.
+  - `reflective_diagnostic` (LLM‑optional): hypothesized causes + empfohlene Router‑Aktionen (collections/weights/top_k/reranker/domains/seeds) mit Diagnose‑Konfidenz.
+
+- Observability (CLI): Bei jeder Nutzung/Schreibrunde wird geloggt: `MEMORY: loaded_workflow_hints`, `loaded_agent_hints`, `applied_agent_hints`, `persisted_after_run`, `persisted_reflective_diagnostic`, sowie CAL‑interne `persist_*` (priors/patterns/episodes). Damit ist die Lernschleife transparent und nachvollziehbar.
+
+- Beispiele (repräsentative Payloads)
+
+```json
+{
+  "type": "retrieval_prior",
+  "key": "legal_citation",
+  "value": {"weights": {"eu_law": 0.6, "bundesgesetze": 0.4}, "rerank_passes": 1},
+  "tags": ["prior", "router"],
+  "agent": "CROSS_AGENT_LEARNER",
+  "score_hint": 0.73
+}
+```
+
+```json
+{
+  "type": "pattern_card",
+  "key": "nis2:pinpoint_then_canonical",
+  "value": {
+    "name": "Pinpoint zuerst, dann Canonical",
+    "type": "success",
+    "rationale": "Erhöht LMR und CRR stabil durch statutarische Pinpoints vor Canonical‑Resolver.",
+    "example": "Art. 23(1) NIS2 → CELEX; § 24(2) KSG → gesetze‑im‑internet",
+    "topic": "NIS2"
+  },
+  "tags": ["success", "nis2"],
+  "agent": "CROSS_AGENT_LEARNER",
+  "score_hint": 0.82
+}
+```
+
+```json
+{
+  "type": "failure_pattern",
+  "key": "ADVANCEDDELEGATIONCHECKER_missing_citations",
+  "value": {
+    "failure_reasons": ["missing_citations", "no_dual_evidence"],
+    "context": {"agent": "ADVANCEDDELEGATIONCHECKER", "qtype": "legal_citation"}
+  },
+  "tags": ["failure", "constitutional"],
+  "agent": "ADVANCEDDELEGATIONCHECKER",
+  "score_hint": 0.20
+}
+```
+
+```json
+{
+  "type": "reflective_diagnostic",
+  "key": "nis2:has_pinpoint/has_canonical_official_missing",
+  "value": {
+    "topic": "nis2",
+    "failure_signals": ["has_pinpoint=false", "has_canonical_official=false"],
+    "hypothesized_causes": ["Zitate ohne Absatz/Satz", "CELEX/EUR‑Lex nicht aufgelöst"],
+    "recommended_actions": {
+      "router": {
+        "collections": ["eu_law", "bundesgesetze"],
+        "weights": {"eu_law": 0.65, "bundesgesetze": 0.35},
+        "preferred_domains": ["eur-lex.europa.eu", "gesetze-im-internet.de"],
+        "seed_queries": ["Art. 23(1) 2022/2555", "§ 24 Abs. 2 KSG"]
+      },
+      "edits": {"prompt_fragments": ["Erzwinge Abs./Satz", "CELEX/ECLI ergänzen"]}
+    },
+    "evidence_refs": ["CELEX:32022L2555"],
+    "diagnosis_confidence": 0.78,
+    "source": "eval+gpt-5"
+  },
+  "tags": ["diagnostic", "reflection"],
+  "agent": "CROSS_AGENT_LEARNER"
+}
+```
+
+```json
+{ "type": "success_token",  "key": "nis2",     "value": "§13(1)s2",              "tags": ["token", "prior"],  "agent": "CROSS_AGENT_LEARNER" }
+{ "type": "success_domain", "key": "general",  "value": "eur-lex.europa.eu",     "tags": ["domain", "prior"], "agent": "CROSS_AGENT_LEARNER" }
+{ "type": "success_prompt", "key": "art80gg",  "value": "Pinpoint→Canonical; EU‑Bias bei AEUV", "tags": ["prompt", "prior"], "agent": "CROSS_AGENT_LEARNER" }
+```
+
+- Wirkung auf die Metriken (typisch):
+  - **LMR/CRR/DEA** steigen durch Pinpoint‑/Canonical‑/Zitatfenster‑Pfad mit Seeds/Whitelists.
+  - **PAC/HMQ** steigen durch frühe Priors (Collections/Weights) und besseres Candidate‑Set (Reranker bleibt präzisionswahrend).
+  - **TAS** steigt durch Domain‑Whitelists in Seeds und Router‑Plänen.
+
+- Wissenschaftliche Begründung (APA)
+  - Asai, A., Wang, X., Ishii, E., Lin, J., Radev, D., & Hajishirzi, H. (2023). Self‑RAG: Learning to retrieve, generate, and critique for reliable LLMs. arXiv:2310.11511. https://arxiv.org/abs/2310.11511 — Retrieval‑gekoppelte Kritik/Verbesserung rechtfertigt das Abspeichern verwertbarer Heuristiken.
+  - Shinn, N., Labash, B., & Gopinath, A. (2023). Reflexion: Language agents with verbal reinforcement learning. arXiv:2303.11366. https://arxiv.org/abs/2303.11366 — Reflektive Diagnosen und verbale Policy‑Updates begründen „reflective_diagnostic“ als speicherbaren Lernschritt.
+  - LangChain. (2024). LangGraph Memory (Docs). https://langchain-ai.github.io/langgraph/concepts/memory/ — Persistente Zustände/Memories in mehrstufigen Agenten‑Workflows.
+  - Thakur, N., Reimers, N., Daxenberger, J., & Gurevych, I. (2021). BEIR: A heterogeneous benchmark for zero‑shot evaluation of information retrieval models. arXiv:2104.08663. https://arxiv.org/abs/2104.08663 — Belegt, dass zusätzliche Signale (Rerank/Priors) Top‑K‑Präzision erhöhen.
+  - Nogueira, R., & Cho, K. (2019). Passage re‑ranking with BERT. arXiv:1901.04085. https://arxiv.org/abs/1901.04085 — Präzisionsgewinn durch Reranking, der mit Priors synergiert.
+
+
 ### Unklare Rechtsbegriffe (Vagheitsmanagement)
 
 Alle relevanten Agenten erkennen und behandeln ab sofort unklare Rechtsbegriffe („Vagheit“) konsistent und quellenbasiert:
@@ -563,7 +674,6 @@ sequenceDiagram
   A2A-->>Client: SSE events (status/log/end)
   Client->>A2A: artifacts.list / artifacts.get
 ```
-
 Standards:
 - JSON‑RPC 2.0: "stateless, light‑weight RPC protocol." (`https://www.jsonrpc.org/specification`)
 - Server‑Sent Events (SSE): WHATWG Living Standard (`https://html.spec.whatwg.org/multipage/server-sent-events.html`)
@@ -911,7 +1021,6 @@ Rationale:
   - „- § 4 Abs. 1 S. 2 KSG: "*…Jahresgesamtbudget…*" (https://www.gesetze-im-internet.de/ksg/__4.html)“
 - Der Judge erzwang in mehreren Schritten detailliertere Begründungen (Guidance `require_explanation=true`), bevor der Konflikt akzeptiert wurde; schwache Evidenz löste Deep‑Research‑Versuche aus, ohne bare Anchors ins Web zu geben.
 - Audit JSONL enthält nun final die evidenzrelevanten Felder; DateTime‑Serialisierung ist stabil (ISO 8601).
-
 ### Design & Algorithmic Details (kurz)
 
 - Evidence‑Extraktion
@@ -1157,7 +1266,7 @@ What changed (implementation)
 
 How it works (system integration)
 - CoVe Gate (BaseAgent): Each agent exposes `should_gate_stop(finding, context_metrics) -> {stop|continue|escalate}`. Stop when all hold: confidence ≥ `COVE_CONF_TAU`; pinpoints/citations ≥ `COVE_PINPOINT_MIN`; canonical sources ≥ `COVE_CANONICAL_REQ`. Escalate if more sources are needed or pinpoints/canonicals are missing; otherwise continue.
-- Retry Budget & Diminishing Returns (Graph): The graph tracks `state.agent_retry_budget[agent_key]`. A retry is scheduled only if budget remains and the improvement over the agent’s previous best confidence is ≤ `IMPROVEMENT_TAU`; otherwise the retry is blocked and logged.
+- Retry Budget & Diminishing Returns (Graph): The graph tracks `state.agent_retry_budget[agent_key]`. A retry is scheduled only if budget remains and the improvement over the agent's previous best confidence is ≤ `IMPROVEMENT_TAU`; otherwise the retry is blocked and logged.
 - Consensus Early‑Stop (Validation): After `validate_findings`, the system builds signatures per finding (normalized issue + first main citation + collision type). If the top signature ratio across planned agents ≥ `CONSENSUS_STOP_TAU`, the run sets `early_exit=True` and proceeds to report.
 
 Configuration (new flags in `config.py`)
@@ -1257,7 +1366,6 @@ Literatur (APA):
 - Zheng, L., et al. (2024). How Reliable Are LLMs as Evaluators? arXiv.
 
 ### Target KPIs (Definition of Done)
-
 - Pinpoint‑Rate ≥ 70% (≥1 authoritative pinpoint per finding)
 - Unsupported‑Claim‑Rate ≤ 10%
 - Evidence F1@paragraph ≥ 0.45
@@ -1426,7 +1534,7 @@ The MAS Legislative system employs a sophisticated **3-stage workflow** with **7
   - Outputs: `grundrechte_check`, `citations`, `hierarchy`, `remedy`.
 
 - **CompetenceAgent (Bund/Länder/EU)**
-  - Aufgaben: Art. 30, 70–74 GG (Art. 72), Art. 23 GG/EU‑Kompetenz; `hierarchy`/`remedy` setzen.
+  - Aufgaben: Art. 30, 70–74 GG (Art. 72), Art. 23 GG/EU‑Kompetenz; `hierarchy/remedy` setzen.
   - Prompt‑Kerne: Pinpoints; Canonicals; Zitatfenster; EU‑Bias bei Indikatoren.
   - Outputs: `competence_check`, `citations`, `hierarchy`, `remedy`.
 
@@ -1604,7 +1712,6 @@ The system generates comprehensive reports with the following structure, optimiz
 ### Cross-System Conflicts (Constitutional/Administrative/Civil)
 | Domain 1 | Domain 2 | Conflict Nature | Impact Assessment |
 |----------|----------|-----------------|-------------------|
-
 ## ⚖️ DETAILED NORM HIERARCHY ANALYSIS
 ### 🔴 **CRITICAL COLLISION 1:**
 - **Norm Conflict**: EU-RL 2022/2555 Art. 23 Abs. 1 lit. a ↔ BSI-Gesetz-Entwurf § 24 Abs. 2
@@ -1943,6 +2050,43 @@ flowchart TD
   click J href "#judge-node-runtime-eval--guidance" "Judge‑Details"
   click V href "#phase-1-validation-evidence--hierarchy" "Gates"
 ```
+```
+</details>
+
+<details>
+  <summary>Stage 3 – Reporting</summary>
+
+```mermaid
+flowchart TD
+  E["Explainer"]
+  E --> F["Report Generation"]
+  F --> G["Dashboard Integration"]
+  click E href "mas_legislative/agents/explainer.py" "Open explainer.py"
+```
+
+| Node | Zweck | Link |
+|------|-------|------|
+| Explainer | Report Generation & Dashboard Integration | `mas_legislative/agents/explainer.py` |
+
+</details>
+
+## RFI Regression & Scientific Rationale
+
+### Regression-Vergleich (RFI pre/post)
+
+```bash
+export RFI_CSV_PATH="$(pwd)/reports/eval_results_RFI.csv"
+python -m mas_legislative.tools.regression_compare  # optional: COMPARE_PDF_PATH=/path/to/doc COMPARE_WINDOW=3
+```
+
+Das Script gibt `prev`, `cur`, `delta` für RFI und Submetriken (PAC, HMQ, LMR, CRR, DEA, TAS, HY) aus und gruppiert nach `pdf_path` die letzten N Einträge.
+
+### Wissenschaftliche Begründung (APA)
+
+- Khattab, O., & Zaharia, M. (2020). ColBERT: Efficient and Effective Passage Search via Contextualized Late Interaction over BERT. In SIGIR. https://arxiv.org/abs/2004.12832
+- Xu, Y., Li, M., Cui, L., Huang, S., Wei, F., Li, Z., & Zhou, M. (2020). LayoutLM: Pre-training of Text and Layout for Document Image Understanding. In KDD. https://arxiv.org/abs/1912.13318
+- Dhuliawala, S., Komeili, M., Xu, J., Raileanu, R., Li, X., Celikyilmaz, A., & Weston, J. (2023). Chain-of-Verification Reduces Hallucination in Large Language Models. arXiv:2309.11495. https://arxiv.org/abs/2309.11495
+- Park, M., Oh, H., Choi, E., & Hwang, W. (2025). LRAGE: Legal Retrieval Augmented Generation Evaluation Tool. arXiv:2504.01840. https://arxiv.org/abs/2504.01840
 
 | Node | Zweck | Link |
 |------|-------|------|
@@ -2293,7 +2437,6 @@ The LCGS is a content‑only metric: it measures whether the normative anchors c
      - Canonical‑Compliance (10%) — CELEX/ECLI/amtliche URI vorhanden
      - Cross‑Agent‑Consensus (10%) — Token‑/Label‑Übereinstimmung über Befunde
    - Entscheidung: pass (≥0.70, jede Teilmetrik ≥0.55), warn (0.50–0.69), fail (<0.50 oder harter Gate‑Verstoß)
-
 6) Logging/Output
    - Was: Ergebnis und Diagnostik werden in `--eval-csv` geschrieben; im Terminal zusätzlich Skalen (Prozent und 0–1).
    - Warum: Nachvollziehbarkeit, Reproduzierbarkeit und Reporting.
@@ -2487,26 +2630,7 @@ Wie: Alle Metriken werden aus bereits vorliegenden Findings/Golds berechnet und 
 Hinweise
 - **ECE‑Proxy**: Zur einfachen Integration wird Pinpoint‑Vorliegen als Korrektheits‑Proxy genutzt. Das ermöglicht Kalibrierungs‑Monitoring ohne zusätzliche Annotation und genügt für Trend‑Analysen. Die Reliability‑Kurve wird als JSON (`reliability_bins_path`) gespeichert und kann im Dashboard visualisiert werden.
 
-(CE-Proxy: Normalerweise braucht man "wahr/falsch"-Labels, um Expected Calibration Error (ECE) zu messen. Statt teurer Human-Labels nehmen wir ein leicht verfügbares Surrogat: Ein Finding gilt als "korrekt" (für die Kalibrierung), wenn es einen Pinpoint trägt. So können wir ECE und eine Reliability-Kurve berechnen, ohne zusätzliche Annotationen. Das ist gut für Trends/Regressions, nicht für absolute Qualitätsurteile.
-Was ist "Pinpoint" hier?
-
-Ein präziser Nachweis auf Quellen‑Ebene, z. B.:
-Gericht: ECLI/ Aktenzeichen + Randnummer (z. B. "ECLI:DE:BVerfG:2021:… Rn. 183")
-EU/Gesetz: Artikel mit Absatz/Satz (z. B. "Art. 23(1)", "§ 24 Abs. 2 S. 2")
-Kurz: kein vager Verweis, sondern eine konkret ansteuerbare Stelle (Art./§/Abs./Satz/Rn./ECLI).
-
-Wie wird ECE berechnet?
-
-Wir "bucken" die Modell‑Confidences (z. B. 10 Bins) und vergleichen je Bin die mittlere Confidence mit der beobachteten "Trefferquote", wobei "Treffer" = "Pinpoint vorhanden" ist.
-ECE ist die gewichtete Abweichung (kleiner ist besser). Zusätzlich speichern wir die Reliability‑Kurve (Accuracy vs. Confidence) als JSON unter reliability_bins_path.
-
-Wofür gut?
-
-Schnelles Kalibrierungs‑Monitoring (über Zeit/Commits/Ablationen).
-Dashboard‑Plot der Kurve hilft, Over‑/Underconfidence zu erkennen.
-
-Einschränkung:
-Pinpoint≠garantiert "dogmatisch korrekt"; es ist ein praktischer Proxy. Gut für Trends, nicht als alleinige Qualitätsmetrik.)
+(CE-Proxy: Normalerweise braucht man "wahr/falsch"-Labels, um Expected Calibration Error (ECE) zu messen. Statt teurer Human-Labels nehmen wir ein leicht verfügbares Surrogat: Ein Finding gilt als "korrekt" (für die Kalibrierung), wenn es einen Pinpoint trägt. So können wir ECE und eine Reliability-Kurve berechnen, ohne zusätzliche Annotationen. Das ist gut für Trends/Regressions, nicht für absolute Qualitätsurteile.)
 
 
 
@@ -2626,7 +2750,6 @@ This system ships with and expects a local Qdrant collection that indexes German
 #### Purpose
 - Provide a legally structured, citation-ready corpus of German laws for semantic and lexical retrieval.
 - Preserve legal hierarchy and context via multi-level chunking to support reliable agent reasoning and collision detection.
-
 #### Current Local Snapshot (from `http://localhost:6333`)
 - **Points**: 298,102
 - **Indexed vectors**: 595,550
@@ -2975,7 +3098,6 @@ Each analysis provides:
 - **Web-Enhanced Context**: Current jurisprudence and legal developments
 
 ## 🚀 **POC Status**
-
 ### **Core Production Features**
 
 #### **🔥 Advanced Multi-Agent Architecture**
@@ -3139,7 +3261,7 @@ export CONSENSUS_CONFIDENCE_BOOST=0.1
 
 ### Was wurde implementiert
 - Cross‑Encoder/BGE‑Reranker (optional, Top‑N):
-  - Lazy‑Load eines Cross‑Encoders (präferiert BAAI BGE‑Reranker; Fallback: Sentence‑Transformers CrossEncoder).
+  - Lazy‑Load eines Cross‑Encoders (präferiert BAAI BGE‑reranker; Fallback: Sentence‑Transformers CrossEncoder).
   - Anwendung auf die Top‑N Retrieval‑Ergebnisse nach Hybrid‑Suche (Qdrant: dense+lexical, RRF/Fusion). Ergebnisse werden nach Rerank‑Score neu sortiert.
 - Metadaten‑Filter (Payload‑basiert):
   - Law‑Hint‑Filter (DE): Wenn Query einen Gesetzeshinweis enthält (z. B. "KSG"), müssen `parent_law.law_abbreviation`/`metadata.law_abbreviation` matchen.
@@ -3206,7 +3328,7 @@ Hinweis: Diese Quellen untermauern die Entscheidung, einen optionalen Cross‑En
 - Findings carry an explicit contract (backward compatible): type, doctrine, remedy, timeframe, citations, hierarchy.
 - Evidence Gate (EvidenceTagger): Findings must contain at least one normalized pinpoint citation before they are eligible for reporting.
 - Hierarchy Gate (HierarchyTagger): If not already set by agents, the system infers and writes an explicit hierarchy label (e.g., `gg_supremacy`, `eu_primacy`) using transparent heuristics.
-- Validation-before-report: Only validated findings reach the reporter; blocked findings are summarized in the report under "Validation Notes (Phase 1)" for full auditability.
+- Validation-before-report: Only validated findings reach the reporter; blocked findings are summarized in the report for full auditability.
 
 ### How it works in the workflow
 1. Multi-agent analysis produces raw findings.
@@ -3286,7 +3408,7 @@ Phase 1 enforces citation completeness and explicit hierarchy, turning quality f
 
 Hinweise zur Reproduzierbarkeit und Speicherung:
 - Ergebnisse und A/B‑Vergleiche werden standardmäßig unter `reports/` abgelegt (CSV/Markdown/PDF) [[memory:5659861]].
-- Planung nutzt regulär das O3‑Modell mit Trace‑Aktivierung gemäß `.env` [[memory:5445979], [memory:5444847]].
+- Planung nutzt regulär das O3‑Model mit Trace‑Aktivierung gemäß `.env` [[memory:5445979], [memory:5444847]].
 
 ## 📈 Improvements — Phase 2: Robust Retrieval, Structured Gaps, and Deterministic Planning
 
@@ -3323,7 +3445,6 @@ python -m mas_legislative.main \
   --eval-csv "/Users/karsten/MAT/reports/eval_results.csv" \
   --pdf
 ```
-
 ### Letzte Ergebnisse (Stand: 2025‑08‑11)
 
 Auszug `reports/eval_results.csv` (relevante jüngste Läufe):
@@ -3569,7 +3690,7 @@ For each agent: Input, Method, Why, Output → Next.
   - Remedy/hierarchy defaults reduce variance (e.g., `remedy=amend` when collision present but empty).
 
 - Evaluation agent guidance:
-  - Runtime evaluator returns structured `guidance` (require_pinpoint/dual_evidence/canonical/ECLI, `seed_queries`, `collections_override`, `top_k_override`, `max_retries`, `de_only`).
+  - Runtime evaluator returns structured `guidance` (require_pinpoint/dual_evidence/canonical/ECLI, `seed_queries`, `collections_override`, `top_k_override`, `max_retries`, `de_only`)
   - Workflow consumes guidance to run targeted retries and deep‑research, lifting pinpoint rate and canonical compliance.
 
 - Audit and traceability enhancements:
@@ -3604,25 +3725,25 @@ For each agent: Input, Method, Why, Output → Next.
 
 ### Evaluation ohne Gold Referenz (RFI)
 
-Wenn kein belastbares Gold‑Dokument vorliegt, misst der Retrieval Fitness Index (RFI) die Evidenz‑Passung des Systems zum übergebenen Gesetzesentwurf. Ziel ist eine belastbare, zitierfähige Erschließung der Quellenbasis (PDF‑Wortlaut, Qdrant‑Sammlungen, optionale Web‑Quellen) auf Evidenz‑Ebene, nicht bloß semantische Ähnlichkeit. Damit folgt der RFI der evidenz‑zentrierten Evaluationslogik aktueller Legal‑RAG‑Forschung: “*Evidence‑level evaluation at citation granularity … reduces unsupported claims.*” (Park, Oh, Choi, & Hwang, 2025, p. 1, `https://arxiv.org/abs/2504.01840`). Parallel verdeutlicht RAGAS, dass retrieval‑gebundene Metriken (Faithfulness/Kontext‑Relevanz) die Belegtreue operationalisieren (Es et al., 2024, `https://arxiv.org/abs/2403.13649`).
+Wenn kein belastbares Gold‑Dokument vorliegt, misst der Retrieval Fitness Index (RFI) die Evidenz‑Passung des Systems zum übergebenen Gesetzesentwurf. Ziel ist eine belastbare, zitierfähige Erschließung der Quellenbasis (PDF‑Wortlaut, Qdrant‑Sammlungen, optionale Web‑Quellen) auf Evidenz‑Ebene, nicht bloß semantische Ähnlichkeit. Damit folgt der RFI der evidenz‑zentrierten Evaluationslogik aktueller Legal‑RAG‑Forschung: "Evidence‑level evaluation at citation granularity … reduces unsupported claims." (Park, Oh, Choi, & Hwang, 2025, p. 1, `https://arxiv.org/abs/2504.01840`). Parallel verdeutlicht RAGAS, dass retrieval‑gebundene Metriken (Faithfulness/Kontext‑Relevanz) die Belegtreue operationalisieren (Es et al., 2024, `https://arxiv.org/abs/2403.13649`).
 
 - Definition (0–1): RFI = 0.25·PAC + 0.20·HMQ + 0.15·LMR + 0.10·CRR + 0.10·DEA + 0.10·TAS + 0.10·HY
 - Designprinzip (Komposit): Gewichte/Aggregation folgen OECD/JRC‑Leitlinien für Kompositindikatoren (Transparenz, Monotonie, Robustheit) (OECD/JRC, 2008, `https://www.oecd.org/sti/ind/42495745.pdf`).
 
 Komponenten (definition, Messlogik, wissenschaftliche Begründung)
-- PAC (PDF Anchor Coverage): Anteil validierter Findings mit `details.pdf_section_matches.similarities` ≥ 1 (Anker‑Fenster in PDF getroffen). Feingranulare Evidenzlokalisierung wird durch späte Interaktion unterstützt: “*Late interaction preserves fine‑grained matching.*” (Khattab & Zaharia, 2020, `https://arxiv.org/abs/2004.12832`). Layout‑Signale (Abschnitt/Randnummer) sind bei Dokumenten zentral: “*Pre‑training of text and layout for document image understanding.*” (Xu et al., 2020, `https://arxiv.org/abs/1912.13318`).
-- HMQ (Hybrid Match Quality): Ø `normalized_score` der Top‑Treffer (PDF/Qdrant) nach Hybrid‑Fusion + Cross‑Encoder‑Reranking. Präzision↑: “*BERT‑based re‑ranking substantially improves ranking quality …*” (Nogueira & Cho, 2019, `https://arxiv.org/abs/1901.04085`); “*Cross‑encoders consistently improve top‑K precision …*” (Thakur et al., 2021, `https://arxiv.org/abs/2104.08663`).
-- LMR (Pinpoint‑Rate): Anteil Findings mit präzisen Pinpoints (ECLI/Rn. oder §/Art.+Abs./Satz) in `citations`. “*Attributable to Identified Sources is a core criterion for verifiable claims.*” (Rashkin et al., 2023, `https://doi.org/10.1162/coli_a_00467`); LRAGE bekräftigt Zitationsgranularität (Park et al., 2025).
+- PAC (PDF Anchor Coverage): Anteil validierter Findings mit `details.pdf_section_matches.similarities` ≥ 1 (Anker‑Fenster in PDF getroffen). Feingranulare Evidenzlokalisierung wird durch späte Interaktion unterstützt: "Late interaction preserves fine‑grained matching." (Khattab & Zaharia, 2020, `https://arxiv.org/abs/2004.12832`). Layout‑Signale (Abschnitt/Randnummer) sind bei Dokumenten zentral: "Pre‑training of text and layout for document image understanding." (Xu et al., 2020, `https://arxiv.org/abs/1912.13318`).
+- HMQ (Hybrid Match Quality): Ø `normalized_score` der Top‑Treffer (PDF/Qdrant) nach Hybrid‑Fusion + Cross‑Encoder‑Reranking. Präzision↑: "BERT‑based re‑ranking substantially improves ranking quality …" (Nogueira & Cho, 2019, `https://arxiv.org/abs/1901.04085`); "Cross‑encoders consistently improve top‑K precision …" (Thakur et al., 2021, `https://arxiv.org/abs/2104.08663`).
+- LMR (Pinpoint‑Rate): Anteil Findings mit präzisen Pinpoints (ECLI/Rn. oder §/Art.+Abs./Satz) in `citations`. "Attributable to Identified Sources is a core criterion for verifiable claims." (Rashkin et al., 2023, `https://doi.org/10.1162/coli_a_00467`); LRAGE bekräftigt Zitationsgranularität (Park et al., 2025).
 - CRR (Canonical Resolution Rate): Anteil Findings mit amtlichen Canonicals (`canonical_sources[*].canonical_uri`) von `gesetze-im-internet.de`, `eur-lex.europa.eu` (CELEX), `curia.europa.eu`/`bverfg.de` (ECLI). EU‑Standards: ELI/ECLI/CELEX (`https://op.europa.eu/`, `https://eur-lex.europa.eu/content/tools/celex.html`).
-- DEA (Dual‑Evidence Availability): Anteil Findings mit Zitatfenster (Quelle‑nahes Quote‑Fenster ≤3 Sätze) + URL (`norm_evidence` oder `evidence_snippet`/`evidence_url`). Evidenzketten senken Halluzinationen: “*… retrieve, generate, and critique for reliable LLMs.*” (Asai et al., 2023, `https://arxiv.org/abs/2310.11511`); “*Verification chains reduce hallucinations by checking claims against sources …*” (Dhuliawala et al., 2023, `https://arxiv.org/abs/2309.11495`).
+- DEA (Dual‑Evidence Availability): Anteil Findings mit Zitatfenster (Quelle‑nahes Quote‑Fenster ≤3 Sätze) + URL (`norm_evidence` oder `evidence_snippet`/`evidence_url`). Evidenzketten senken Halluzinationen: "… retrieve, generate, and critique for reliable LLMs." (Asai et al., 2023, `https://arxiv.org/abs/2310.11511`); "Verification chains reduce hallucinations by checking claims against sources …" (Dhuliawala et al., 2023, `https://arxiv.org/abs/2309.11495`).
 - TAS (Authority‑Score Web): Anteil Findings mit Web‑Belegen von autoritativen Domains (Whitelist). Kuratierte, verlässliche Quellen stabilisieren Verifikation (FEVER; Thorne et al., 2018, `https://aclanthology.org/N18-1074/`).
-- HY (HyDE‑Yield): ΔRecall@k durch HyDE‑Blend auf ankerarmen Queries (nur Embedding; kein Evidenz‑Leak). “*… generating a hypothetical answer … improving retrieval.*” (Gao, Ma, Lin, & Callan, 2022, `https://arxiv.org/abs/2212.10496`).
+- HY (HyDE‑Yield): ΔRecall@k durch HyDE‑Blend auf ankerarmen Queries (nur Embedding; kein Evidenz‑Leak). "… generating a hypothetical answer … improving retrieval." (Gao, Ma, Lin, & Callan, 2022, `https://arxiv.org/abs/2212.10496`).
 - RR (Redundancy Ratio, diagnostisch): 1 − unique(doc_id,collection)/total in `audit_retrieval` (derzeit nicht in der RFI‑Summe; dient zur Diagnose von Retrieval‑Redundanz).
 
 Begründung der Gewichtung (theorie‑ und praxisgeleitet)
-- PAC (0.25) und HMQ (0.20) tragen am stärksten, da sie “Treffer der richtigen Evidenz‑Einheiten” (Recall) und “Top‑Rank‑Präzision” (Precision) gemeinsam abbilden. Cross‑Encoder‑Reranking hebt die Präzision in den vorderen Rängen (Nogueira & Cho, 2019; BEIR, 2021).
-- LMR (0.15) operationalisiert Nachprüfbarkeit (“Attribution to Identified Sources”, Rashkin et al., 2023) und ist ein starker Proxy gegen unsupported claims (LRAGE).
-- CRR/DEA/TAS (je 0.10) sichern juristische Zitierfähigkeit (amtliche Canonicals), Evidenznähe (Zitatfenster) und Quellenautorität (Whitelist) — zusammen bilden sie die “Qualität der Belegkette”.
+- PAC (0.25) und HMQ (0.20) tragen am stärksten, da sie "Treffer der richtigen Evidenz‑Einheiten" (Recall) und "Top‑Rank‑Präzision" (Precision) gemeinsam abbilden. Cross‑Encoder‑Reranking hebt die Präzision in den vorderen Rängen (Nogueira & Cho, 2019; BEIR, 2021).
+- LMR (0.15) operationalisiert Nachprüfbarkeit ("Attribution to Identified Sources", Rashkin et al., 2023) und ist ein starker Proxy gegen unsupported claims (LRAGE).
+- CRR/DEA/TAS (je 0.10) sichern juristische Zitierfähigkeit (amtliche Canonicals), Evidenznähe (Zitatfenster) und Quellenautorität (Whitelist) — zusammen bilden sie die "Qualität der Belegkette".
 - HY (0.10) wirkt selektiv als Recall‑Booster bei Ankerarmut (HyDE) und bleibt deshalb moderat gewichtet; Präzision wird nachgelagert (Rerank) abgesichert.
 - Methodik: Gewichtstransparenz, Sensitivitäts‑/Robustheitsanalysen gemäß OECD/JRC (2008).
 
@@ -3645,10 +3766,10 @@ Risiken/Limitierungen und Mitigations
 - HyDE: Nur dichte Embedding‑Blend; strikte Evidenz‑Firewall (HyDE‑Text wird nie als Quelle gerendert) — Präzision bleibt durch Reranking geschützt.
 
 Kurz‑Zitate (≤ 2 Sätze, kanonische Links)
-- “*Cross‑encoders consistently improve top‑K precision across diverse datasets.*” (Thakur et al., 2021, `https://arxiv.org/abs/2104.08663`)
-- “*Attributable to Identified Sources is a core criterion for verifiable claims.*” (Rashkin et al., 2023, `https://doi.org/10.1162/coli_a_00467`)
-- “*We propose generating a hypothetical answer … improving retrieval.*” (Gao et al., 2022, `https://arxiv.org/abs/2212.10496`)
-- “*Evidence‑level evaluation at citation granularity … reduces unsupported claims.*” (Park et al., 2025, `https://arxiv.org/abs/2504.01840`)
+- "Cross‑encoders consistently improve top‑K precision across diverse datasets." (Thakur et al., 2021, `https://arxiv.org/abs/2104.08663`)
+- "Attributable to Identified Sources is a core criterion for verifiable claims." (Rashkin et al., 2023, `https://doi.org/10.1162/coli_a_00467`)
+- "We propose generating a hypothetical answer … improving retrieval." (Gao et al., 2022, `https://arxiv.org/abs/2212.10496`)
+- "Evidence‑level evaluation at citation granularity … reduces unsupported claims." (Park et al., 2025, `https://arxiv.org/abs/2504.01840`)
 
 Literatur (APA)
 - Asai, A., Wang, X., Ishii, E., Lin, J., Radev, D., & Hajishirzi, H. (2023). Self‑RAG: Learning to retrieve, generate, and critique for reliable LLMs. arXiv:2310.11511. `https://arxiv.org/abs/2310.11511`
@@ -3673,7 +3794,6 @@ Wir ergänzen einen leichten, regelbasierten Query‑Planner vor der Retriieval�
 - Ontologie‑Heuristiken: LKIF‑Core/LegalRuleML‑Muster (Norm→Definition→Ausnahme; „i.V.m.“; lex specialis/posterior) als regelhafte Query‑Features.
 - Kontrollierte Vokabulare: EuroVoc, CELEX/ECLI‑Pattern, amtliche Abkürzungen (KSG, BGB, GG) werden normalisiert; daraus werden Qdrant‑Payload‑Filter (parent_law.law_abbreviation, celex) abgeleitet.
 - Doctrinen‑Seeds: Kuratierte Seeds (Anwendungsvorrang, praktische Konkordanz, Art. 80 GG) speisen doctrinal‑Queries zur Prüfung vertikaler/horizontaler Konflikte.
-
 Aktivierung/Flags:
 - ENABLE_QUERY_PLANNER=1, ENABLE_EUROVOC_EXPANSION=1, ENABLE_RECITAL_ANNEX_HOPS=1, ENABLE_ONTOLOGY_HEURISTICS=1, INTENT_REFORMULATION_MAX=2.
 

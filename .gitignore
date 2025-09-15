@@ -54,7 +54,7 @@ Thumbs.db
 logs/
 
 # Generated reports
-
+reports/
 reports/web_snapshots
 reports/telemetry/splade_cache
 reports/audit

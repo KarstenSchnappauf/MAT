@@ -31,7 +31,7 @@ class AdvancedPlannerAgent(BaseAgent):
             
             "**VERFÜGBARE AGENTEN:**\n"
             "- **AdvancedHarmonizationAgent**: EU-Harmonisierung (Voll-/Mindest-/gemischt) + Öffnungsklauseln (vor Kollision)\n"
-            "- **AdvancedCollisionDetector**: Hauptkollisionserkennung (läuft in der Regel zuerst; bei EU-Kontext nach Harmonization)\n"
+            "- **AdvancedCollisionDetector**: Hauptkollisionserkennung (nur bei EU‑Vergleich/Kollision erforderlich; nach Harmonization)\n"
             "- **ConstitutionEUVerifier**: Verfassungs- und EU-Rechtsprüfung\n"
             "- **FundamentalRightsAgent**: Grundrechte (Art. 1–19 GG), Verhältnismäßigkeit, Zitiergebot, Wesentlichkeit\n"
             "- **CompetenceAgent**: Kompetenzordnung Bund/Länder/EU (Art. 30, 70–74, 72, 23 GG; AEUV)\n"
@@ -60,7 +60,7 @@ class AdvancedPlannerAgent(BaseAgent):
             "Analysiere Task und Custom Prompt. Bestimme:\n"
             "1. Collections (bundesgesetze/eu_law)\n"
             "2. Research Mode (standard/deep)\n"
-            "3. Agent-Sequenz (CollisionDetector IMMER zuerst)\n"
+            "3. Agent-Sequenz (CollisionDetector nur bei EU‑Vergleich/Kollision)\n"
             "4. Spezielle Prioritäten basierend auf Kollisionsrisiko\n\n"
             
             "Antworte als JSON:\n"
@@ -94,7 +94,7 @@ class AdvancedPlannerAgent(BaseAgent):
  Analysiere die gegebene Aufgabe und erstelle einen optimalen Analyse-Plan mit detaillierter Begründung.
  
  **VERFÜGBARE AGENTEN:**
- - **AdvancedCollisionDetector**: Hauptkollisionserkennung (MUSS immer zuerst laufen)
+ - **AdvancedCollisionDetector**: Hauptkollisionserkennung (nur bei EU‑Vergleich/Kollision einsetzen)
  - **ConstitutionEUVerifier**: Verfassungs- und EU-Rechtsprüfung
  - **AdvancedDelegationChecker**: Art. 80 GG Ermächtigungsprüfung
  - **AdvancedTemporalLogicAgent**: Zeitliche Regelungen mit Lex posterior
@@ -243,7 +243,8 @@ class AdvancedPlannerAgent(BaseAgent):
                 cleaned_planning_json = self._clean_json_response(planning_json)
                 planning_result = json.loads(cleaned_planning_json)
                 
-                # Ensure preferred sequence (collision → constitution → delegation → temporal → structure → language)
+                # Ensure preferred baseline sequence (harmonization → collision → constitution → ...),
+                # but gate CollisionDetector to EU‑Vergleich/Kollisionsbedarf.
                 preferred = [
                     "AdvancedHarmonizationAgent",
                     "AdvancedCollisionDetector",
@@ -290,7 +291,18 @@ class AdvancedPlannerAgent(BaseAgent):
                     "richtlinie", "verordnung", "directive", "regulation", "eu-norm", "eu norm", "grch", "grundrechtecharta"
                 ]
                 eu_context = ("eu_law" in result["collections"]) or any(t in eu_context_text for t in eu_triggers)
-                if eu_context and "AdvancedHarmonizationAgent" not in result["agent_sequence"]:
+                # Harmonizer decision: for EU context, always derive a harmonization profile first.
+                # Broaden triggers to also catch deviation/implementation phrasing.
+                harmonizer_triggers = [
+                    "harmonisierung", "harmonisation", "öffnungsklausel", "opening clause", "vollharmonisierung", "mindestharmonisierung", "gemischte harmonisierung",
+                    "abweichung", "abweichungen", "deviation", "umsetzung", "implementierung"
+                ]
+                # Enforce harmonizer whenever EU context is present (robust default)
+                needs_harmonizer = bool(eu_context)
+                # Gate: include CollisionDetector only when EU comparison/collision is requested
+                if not eu_context:
+                    result["agent_sequence"] = [a for a in result["agent_sequence"] if a != "AdvancedCollisionDetector"]
+                if needs_harmonizer and "AdvancedHarmonizationAgent" not in result["agent_sequence"]:
                     seq = result["agent_sequence"]
                     # place harmonization before collision if collision present; else prepend
                     try:
@@ -621,7 +633,7 @@ class AdvancedPlannerAgent(BaseAgent):
             "collections": collections,
             "research_mode": research_mode,
             "agent_sequence": [
-                "AdvancedCollisionDetector", "ConstitutionEUVerifier", "FundamentalRightsAgent", "CompetenceAgent", "AdvancedDelegationChecker",
+                "AdvancedHarmonizationAgent", "AdvancedCollisionDetector", "ConstitutionEUVerifier", "FundamentalRightsAgent", "CompetenceAgent", "AdvancedDelegationChecker",
                 "AdvancedTemporalLogicAgent", "AdvancedStructureAgent", "AdvancedLanguageReviewer"
             ],
             "collision_focus_areas": ["vertical", "horizontal", "cross_system"],

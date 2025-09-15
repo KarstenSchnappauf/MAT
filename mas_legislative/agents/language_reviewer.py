@@ -193,6 +193,15 @@ class AdvancedLanguageReviewer(BaseAgent):
             # Phase 6: Final Language Assessment
             | RunnableLambda(self._finalize_language_finding)
         )
+
+    # Ensure graph picks up LCEL automatically by exposing the generic hook
+    def create_lcel_analysis_chain(self):
+        """Generic LCEL hook used by the graph to enable LCEL execution.
+
+        Delegates to the language-specific LCEL chain to keep naming consistent
+        with other agents and guarantee activation without planner flags.
+        """
+        return self.create_language_analysis_lcel_chain()
         
     def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
         """Main language analysis with scratchpad integration"""
@@ -222,13 +231,59 @@ class AdvancedLanguageReviewer(BaseAgent):
 
         try:
             claim = (finding.issue or "") + "\n" + str((finding.details or {}).get("terminology_analysis", ""))
-            web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
+            # Web eligibility guard: only search if Pinpoint or Law‑Hint present
+            def _has_pinpoint_or_hint(fnd: Finding) -> bool:
+                try:
+                    cits = [str(c) for c in (getattr(fnd, "citations", []) or [])]
+                except Exception:
+                    cits = []
+                blob = " ".join(cits).lower()
+                if any(tok in blob for tok in ["§", "art.", "ecli:", "celex:"]):
+                    return True
+                try:
+                    det = fnd.details if isinstance(fnd.details, dict) else {}
+                    diag = det.get("retrieval_diagnostics", {}) if isinstance(det, dict) else {}
+                    pl = diag.get("parent_law", {}) if isinstance(diag, dict) else {}
+                    hint = (pl.get("law_abbreviation") or pl.get("law_title") or "").strip()
+                    return bool(hint)
+                except Exception:
+                    return False
+            web_ok = _has_pinpoint_or_hint(finding)
+            try:
+                from mas_legislative.utils import supervisor as _sup
+                if (not web_ok) or (not _sup.allow_web(self.__class__.__name__)):
+                    web = {"results": []}
+                else:
+                    web = tavily_search.deep_research(
+                        intent=finding.issue or chunk[:160],
+                        anchors=(finding.details or {}).get("anchors", []) or [],
+                        fetch_pages=True,
+                        follow_links=False,
+                        max_hops=0,
+                        max_pages=2,
+                    )
+            except Exception:
+                web = {"results": []}
             nli = nli_pairwise_conflicts(claim, web.get("results", []))
             det = dict(finding.details or {})
             det["nli_conflict_check"] = nli
             finding.details = det
             if nli.get("has_conflict"):
-                web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
+                try:
+                    from mas_legislative.utils import supervisor as _sup
+                    if (not web_ok) or (not _sup.allow_web(self.__class__.__name__)):
+                        web2 = {"results": []}
+                    else:
+                        web2 = tavily_search.deep_research(
+                            intent=finding.issue or chunk[:160],
+                            anchors=(finding.details or {}).get("anchors", []) or [],
+                            fetch_pages=True,
+                            follow_links=False,
+                            max_hops=0,
+                            max_pages=2,
+                        )
+                except Exception:
+                    web2 = {"results": []}
                 if web2.get("results"):
                     det.setdefault("web_research_results", [])
                     det["web_research_results"] = (det["web_research_results"] or []) + web2["results"][:3]
@@ -421,9 +476,16 @@ class AdvancedLanguageReviewer(BaseAgent):
                 from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
                 cits = [str(c) for c in (finding.citations or [])]
                 if cits:
-                    canon = to_canonical_sources(resolve_links_for_citations(cits))
-                    if canon:
-                        finding.canonical_sources = canon
+                    from mas_legislative.tools.link_resolver import choose_best_canonical
+                    rows = resolve_links_for_citations(cits)
+                    chosen = []
+                    for tok in cits:
+                        tok_rows = [r for r in rows if r.get("token") == tok]
+                        best = choose_best_canonical(tok_rows, anchor=tok, context=context) if tok_rows else None
+                        if best:
+                            chosen.append(best)
+                    if chosen:
+                        finding.canonical_sources = chosen
             except Exception:
                 pass
             finding.manipulation_score = manipulation_score

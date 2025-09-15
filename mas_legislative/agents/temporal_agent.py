@@ -2,6 +2,7 @@ import sys
 import os
 import time
 from datetime import datetime
+import re
 
 from mas_legislative.agents.base import BaseAgent, Finding, CollisionData, NormReference, AgentScratchpad
 from mas_legislative.config import *
@@ -231,6 +232,23 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             | self.llm
             | RunnableLambda(lambda x: self._parse_temporal_response(x.content, "lex_posterior"))
         )
+    
+    # Ensure graph picks up LCEL automatically by exposing the generic hook
+    def create_lcel_analysis_chain(self):
+        """Generic LCEL hook delegating to the temporal-specific LCEL chain."""
+        return self.create_temporal_analysis_lcel_chain()
+
+    def _create_standard_temporal_chain(self):
+        """Fallback LCEL chain for general temporal analysis when no special branch fires."""
+        std_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: STANDARD-ZEITANALYSE\nFokussiere auf Inkrafttreten, Übergangs-/Sunset-Regeln, und zeitliche Geltung."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nPrüfe zeitliche Aspekte, inklusive Fristen/Übergangsregelungen. Nur JSON.")
+        ])
+        return (
+            std_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_temporal_response(x.content, "standard"))
+        )
         
     def run(self, chunk: str, context: str, scratchpad: Optional[AgentScratchpad] = None) -> Finding:
         """Main temporal analysis with scratchpad integration"""
@@ -370,13 +388,27 @@ class AdvancedTemporalLogicAgent(BaseAgent):
         
         try:
             claim = (finding.issue or "") + "\n" + str((finding.details or {}).get("temporal_analysis", ""))
-            web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
+            try:
+                from mas_legislative.utils import supervisor as _sup
+                if not _sup.allow_web(self.__class__.__name__):
+                    web = {"results": []}
+                else:
+                    web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
+            except Exception:
+                web = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=4)
             nli = nli_pairwise_conflicts(claim, web.get("results", []))
             det = dict(finding.details or {})
             det["nli_conflict_check"] = nli
             finding.details = det
             if nli.get("has_conflict"):
-                web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
+                try:
+                    from mas_legislative.utils import supervisor as _sup
+                    if not _sup.allow_web(self.__class__.__name__):
+                        web2 = {"results": []}
+                    else:
+                        web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
+                except Exception:
+                    web2 = tavily_search.deep_research(intent=finding.issue or chunk[:160], anchors=(finding.details or {}).get("anchors", []) or [], fetch_pages=True, follow_links=True, max_hops=1, max_pages=3)
                 if web2.get("results"):
                     det.setdefault("web_research_results", [])
                     det["web_research_results"] = (det["web_research_results"] or []) + web2["results"][:3]
@@ -519,9 +551,16 @@ class AdvancedTemporalLogicAgent(BaseAgent):
                 from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
                 cits = [str(c) for c in (finding.citations or [])]
                 if cits:
-                    canon = to_canonical_sources(resolve_links_for_citations(cits))
-                    if canon:
-                        finding.canonical_sources = canon
+                    from mas_legislative.tools.link_resolver import choose_best_canonical
+                    rows = resolve_links_for_citations(cits)
+                    chosen: List[Dict[str, Any]] = []
+                    for tok in cits:
+                        tok_rows = [r for r in rows if r.get("token") == tok]
+                        best = choose_best_canonical(tok_rows, anchor=tok, context=context) if tok_rows else None
+                        if best:
+                            chosen.append(best)
+                    if chosen:
+                        finding.canonical_sources = chosen
             except Exception:
                 pass
             
@@ -630,6 +669,99 @@ class AdvancedTemporalLogicAgent(BaseAgent):
             return None
         except Exception:
             return None
+
+# --- LCEL helper chains and utilities (minimal, safe implementations) ---
+
+    def _create_eu_timeline_chain(self):
+        """LCEL sub-chain focusing on EU implementation deadlines and timelines."""
+        timeline_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: EU‑ZEITLINIE\nFokussiere auf Umsetzungsfristen/Deadlines und deren Einhaltung sowie Konflikte mit nationalen Zeitplänen."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nAnalysiere EU‑Zeitlinien/Umsetzungsfristen inklusive Pinpoints und Konflikten.")
+        ])
+        return (
+            timeline_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_temporal_response(x.content, "eu_timeline"))
+        )
+
+    def _create_transition_analysis_chain(self):
+        """LCEL sub-chain for transition/sunset rules and temporal validity windows."""
+        trans_prompt = ChatPromptTemplate.from_messages([
+            ("system", self.system_prompt_standard + "\n\nSPEZIALISIERUNG: ÜBERGANG/BEFRISTUNG\nFokussiere auf Übergangs-/Befristungsregelungen, Evaluationsklauseln und Geltungszeiträume."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nAnalysiere Übergangs-/Befristungsregelungen systematisch mit Pinpoints.")
+        ])
+        return (
+            trans_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_temporal_response(x.content, "transition"))
+        )
+
+    def _create_timeline_research_chain(self):
+        """Parallel helper: optional research for timelines (no-op minimal)."""
+        return RunnableLambda(lambda _: {"timeline_research": []})
+
+    def _create_temporal_precedent_chain(self):
+        """Parallel helper: optional precedent lookup (no-op minimal)."""
+        return RunnableLambda(lambda _: {"precedents": []})
+
+    def _create_temporal_citation_enhancement_chain(self):
+        """Parallel helper: optional citation enhancement (no-op minimal)."""
+        return RunnableLambda(lambda _: {"citation_enhancement": []})
+
+    def _create_temporal_canonical_chain(self):
+        """Parallel helper: optional canonical resolution (no-op minimal)."""
+        return RunnableLambda(lambda _: {"canonical_sources": []})
+
+    def _build_temporal_consensus(self, parallel_results: Dict[str, Any]) -> Any:
+        """Aggregate parallel outputs; prefer primary temporal analysis if present."""
+        try:
+            primary = parallel_results.get("temporal_analysis")
+            # If already a Finding, pass it through
+            from mas_legislative.agents.base import Finding as _F
+            if isinstance(primary, _F):
+                return primary
+            # If LLM raw output slipped through, try to parse
+            if isinstance(primary, str):
+                return self._parse_temporal_response(primary, "consensus")
+            if isinstance(primary, dict) and primary:
+                try:
+                    return self._parse_temporal_response(json.dumps(primary, ensure_ascii=False), "consensus")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        # Fallback: neutral finding
+        return Finding(issue="Zeitanalyse (Consensus Fallback)", confidence=0.5, severity="info", details={})
+
+    def _enforce_temporal_validity(self, finding: Any) -> Any:
+        """Best-effort enforcement: ensure top-level citations and minimal structure."""
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA
+            if isinstance(finding, Finding):
+                finding = _BA.ensure_top_level_citations(self, finding)
+        except Exception:
+            pass
+        return finding
+
+    def _finalize_temporal_finding(self, finding: Any) -> Finding:
+        """Finalize and guarantee a Finding object."""
+        if isinstance(finding, Finding):
+            return finding
+        try:
+            if isinstance(finding, dict):
+                return self._parse_temporal_response(json.dumps(finding, ensure_ascii=False), "finalize")
+            if isinstance(finding, str):
+                return self._parse_temporal_response(finding, "finalize")
+        except Exception:
+            pass
+        return Finding(issue="Zeitanalyse abgeschlossen (Final Fallback)", confidence=0.5, severity="info", details={})
+
+    def _detect_transition_markers(self, chunk: str) -> Dict[str, bool]:
+        """Detect indicators for transition/sunset rules in the draft chunk."""
+        text = (chunk or "").lower()
+        return {
+            "has_transition_issues": any(t in text for t in ["übergangsregel", "befrist", "evaluationsklausel", "inkrafttreten", "außerkraft"])
+        }
 
 # Backward compatibility
 TemporalLogicAgent = AdvancedTemporalLogicAgent
