@@ -1,3 +1,69 @@
+## Logs (Complete Reference)
+
+This section consolidates all logs and artifacts produced by `mas_legislative/` during a run. It complements the Audit and Telemetry sections above and lists concrete file paths, event types, and CSV columns.
+
+- Console logs (color‑coded, per agent)
+  - Source: `utils/logger.py` (`AgentLogger`)
+  - Events printed to stdout with timestamps and emojis:
+    - Workflow: `log_workflow_start`, `log_step_progress`, `log_workflow_complete`
+    - Agents: `log_agent_start` (inputs), `log_agent_reasoning` (thoughts), `log_agent_ai_message` (LLM outputs), `log_agent_progress` (milestones), `log_agent_output` (performance + outputs), `log_error`
+    - Retrieval: `log_retrieval_results` (query, top results)
+  - These console messages are also mirrored as lightweight audit events (type `cli_log` / `agent_output`).
+
+- Audit JSONL (daily file)
+  - Path: `reports/audit_YYYYMMDD.jsonl` (from `utils/runlog.get_default_audit_path()`)
+  - Contents:
+    - RunRecord lines (structured per‑finding records with retrieval, citations, provenance, meta)
+    - Generic audit events via `utils/runlog.append_audit_event(...)`, e.g.:
+      - `{ "type": "cli_log", "message": ... }`
+      - `{ "type": "retrieval_log", "query": ..., "search_type": ..., "top_norms": [...] }`
+      - `{ "type": "agent_output", "agent": ..., "action": ..., "preview": ... }`
+      - `{ "type": "artifact", "kind": "compliance_report", "path": ... }`
+
+- RFI CSV (per run line appended)
+  - Path: `reports/eval_results_RFI.csv`
+  - Columns (stable):
+    - Metrics: `PAC,HMQ,LMR,CRR,DEA,TAS,HY,RR,RFI`
+    - Meta: `timestamp,pdf_path,report_path,mode_active`
+    - PDF knobs: `enable_pdf_faiss,pdf_reranker_topn,pdf_anchor_exact_boost,pdf_anchor_window_boost,pdf_anchor_title_boost`
+    - Config snapshot: `config_hash,config_json`
+  - Columns (telemetry extensions):
+    - Memory: `mem_hit,mem_tokens,mem_domains,mem_prompts,mem_writes_ep,mem_writes_sem`
+    - Efficiency: `deep_web_calls,qdrant_calls,runtime_min`
+  - Notes: `config_json` contains the full effective configuration for reproducibility.
+
+- Compliance report (artifact)
+  - Path pattern: `reports/compliance_YYYYMMDD_HHMMSS.json` (exact path also emitted in console and audit)
+  - Generated after validation; lists validated findings and compliance gating status.
+
+- Telemetry (optional, if enabled)
+  - Dir: `reports/telemetry/` (see `utils/telemetry.py`)
+  - Captures run‑level stats, intermediate RFI metrics, and selected agent timing. Level controlled via `TELEMETRY_ENABLED` / `TELEMETRY_LEVEL`.
+
+- Web snapshots (for deep web research)
+  - Dir: `reports/web_snapshots/` (captured HTML/text snapshots with `sha256` filenames)
+  - Used to verify external legal sources; snapshot paths may be referenced in audit events.
+
+- Memory audit and stores
+  - Episodic JSONL (local): `~/.mas/episodic_audit.jsonl` — compact episode lines written by `tools/memory_store.py`.
+  - Qdrant semantic/episodic collections: `mas_legislative_Long-term_Semantic_memory`, `mas_legislative_Episodic_Memory` — carry semantic hints (canonical citations, collisions, glossary) and run episodes.
+  - Console telemetry (prefixed `MEMORY`):
+    - `suggest_hints` — `{hit, tokens, canon, collisions, priors}`
+    - `episode_write` — `{ok}`
+    - `semantic_write` — `{citations, defs}`
+
+- Retrieval supervisor (budgets)
+  - Console progress lines (agent `SUPERVISOR`): budget snapshots per agent and auto‑approval notices.
+  - Aggregates are exported into the CSV as `deep_web_calls` and `qdrant_calls`.
+
+### Where logs are emitted in code
+- Console: `utils/logger.py`
+- Audit JSONL: `utils/runlog.py` (`append_record`, `append_audit_event`)
+- RFI CSV: `tools/rfi_metrics.py.append_rfi_csv`
+- Compliance artifact: `utils/audit.AuditManager.generate_compliance_report`
+- Memory I/O + telemetry: `tools/memory_store.py`
+- Supervisor counters: `utils/supervisor.py`
+
 ## Agent Explanation Synthesis: Self-Consistency + Least-to-Most
 
 ### Warum diese Änderung?
@@ -59,14 +125,17 @@ High‑level dataflow (PDF or prompt) to validated findings and report — now w
 flowchart TD
   A["Input: PDF or Prompt"] --> B["FAISS PDF Layer"]
   A --> C["Adaptive Retrieval (Qdrant)"]
-  B --> D["Planner + Router"]
-  C --> D
-  D --> CAL["Online Cross‑Agent Guidance"]
-  CAL --> E["Agents: Harmonization/Collision/Constitution/Delegation/Temporal/Structure/Language"]
-  E --> GATE["CoVe Gate + Retry Budget"]
-  GATE --> F["Judge: Guidance + Retrieval Plan"]
-  F --> G["Phase‑1 Validation: Evidence + Hierarchy + Consensus Stop"]
-  G --> H["Explainer: Report (MD/PDF) + Evidence Rendering"]
+  B --> P["Planner"] --> R["Router"]
+  C --> R
+  R --> CAL["CrossAgentLearner (Guidance)"] --> R
+  R --> E["Agents: AdvancedHarmonization / AdvancedCollision / ConstitutionEU / FundamentalRights / Competence / Delegation / Temporal / Structure / Language"]
+  E --> J["Judge: Decision + Retrieval Plan"]
+  J --> X["Execute retrieval_plan"] --> R
+  R --> V["Phase‑1 Validation (Evidence + Hierarchy)"]
+  V --> CNL["Canonicalize"]
+  CNL --> AC["Anchor Coverage"]
+  AC --> VER["Verification (CoVe)"]
+  VER --> H["Explainer: Report (MD/PDF)"]
 ```
 
 Diagram index (overview → details):
@@ -2016,40 +2085,44 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  D["Scratchpad"]
   R["Router"]
   J["Judge"]
   V["Phase‑1 Validation"]
+  CNL["Canonicalize"]
+  AC["Anchor Coverage"]
+  VER["Verification (CoVe)"]
 
   %% Core path
-  D --> HAM["HarmonizationAgent"]
-  R --> HAM --> J --> R
-  R --> ACD["CollisionDetector"]
-  R --> ACD --> J --> R
+  R --> ACD["AdvancedCollisionDetector"] --> J --> R
+  R --> HAM["AdvancedHarmonizationAgent"] --> J --> R
+
+  %% Additional agents
+  R --> CEV["ConstitutionEUVerifier"] --> J
+  R --> FRA["FundamentalRightsAgent"] --> J
+  R --> CMP["CompetenceAgent"] --> J
+  R --> DEL["AdvancedDelegationChecker"] --> J
+  R --> TMP["AdvancedTemporalLogicAgent"] --> J
+  R --> STR["AdvancedStructureAgent"] --> J
+  R --> LNG["AdvancedLanguageReviewer"] --> J
+
   %% Judge executes retrieval_plan (if present) before next routing
   J --> P["Execute guidance.retrieval_plan\n(queries, collections, top_k, reranker/meta filters)"] --> R
 
-  %% Support agents
-  R --> CEV["ConstitutionEUVerifier"] --> J
-  R --> DEL["DelegationChecker"] --> J
-  R --> TMP["TemporalAgent"] --> J
-  R --> STR["StructureAgent"] --> J
-  R --> LNG["LanguageReviewer"] --> J
-
-  %% Validation
-  R --> V
+  %% Validation + Post‑Validation chain
+  R --> V --> CNL --> AC --> VER
 
   %% Clickable nodes
   click HAM href "mas_legislative/agents/harmonization_agent.py" "Open harmonization_agent.py"
   click ACD href "mas_legislative/agents/collision_detector.py" "Open collision_detector.py"
   click CEV href "mas_legislative/agents/constitution_eu_verifier.py" "Open constitution_eu_verifier.py"
+  click FRA href "mas_legislative/agents/fundamental_rights_agent.py" "Open fundamental_rights_agent.py"
+  click CMP href "mas_legislative/agents/competence_agent.py" "Open competence_agent.py"
   click DEL href "mas_legislative/agents/delegation_checker.py" "Open delegation_checker.py"
   click TMP href "mas_legislative/agents/temporal_agent.py" "Open temporal_agent.py"
   click STR href "mas_legislative/agents/structure_agent.py" "Open structure_agent.py"
   click LNG href "mas_legislative/agents/language_reviewer.py" "Open language_reviewer.py"
   click J href "#judge-node-runtime-eval--guidance" "Judge‑Details"
   click V href "#phase-1-validation-evidence--hierarchy" "Gates"
-```
 ```
 </details>
 
@@ -2162,14 +2235,18 @@ flowchart LR
 </details>
 
 <details>
-  <summary>Support Agents – Delegation, Temporal, Structure, Language</summary>
+  <summary>Support Agents – FundamentalRights, Competence, Delegation, Temporal, Structure, Language</summary>
 
 ```mermaid
 flowchart LR
-  R["Router"] --> DEL["DelegationChecker"] --> J["Judge"] --> R
-  R --> TMP["TemporalAgent"] --> J --> R
-  R --> STR["StructureAgent"] --> J --> R
-  R --> LNG["LanguageReviewer"] --> J --> R
+  R["Router"] --> FRA["FundamentalRightsAgent"] --> J["Judge"] --> R
+  R --> CMP["CompetenceAgent"] --> J --> R
+  R --> DEL["AdvancedDelegationChecker"] --> J --> R
+  R --> TMP["AdvancedTemporalLogicAgent"] --> J --> R
+  R --> STR["AdvancedStructureAgent"] --> J --> R
+  R --> LNG["AdvancedLanguageReviewer"] --> J --> R
+  click FRA href "mas_legislative/agents/fundamental_rights_agent.py" "Open fundamental_rights_agent.py"
+  click CMP href "mas_legislative/agents/competence_agent.py" "Open competence_agent.py"
   click DEL href "mas_legislative/agents/delegation_checker.py" "Open delegation_checker.py"
   click TMP href "mas_legislative/agents/temporal_agent.py" "Open temporal_agent.py"
   click STR href "mas_legislative/agents/structure_agent.py" "Open structure_agent.py"
@@ -2201,6 +2278,8 @@ sequenceDiagram
   participant TMP as TemporalAgent
   participant STR as StructureAgent
   participant LNG as LanguageReviewer
+  participant FRA as FundamentalRightsAgent
+  participant CMP as CompetenceAgent
   participant Judge as Judge
   participant V as Phase‑1 Validation
   participant Dash as Collision Dashboard
@@ -2215,6 +2294,12 @@ sequenceDiagram
 
   Router->>ACD: run(chunk, context)
   ACD-->>Judge: Finding
+  Judge-->>Router: decision/guidance
+  Router->>FRA: run(chunk, context)
+  FRA-->>Judge: Finding
+  Judge-->>Router: decision/guidance
+  Router->>CMP: run(chunk, context)
+  CMP-->>Judge: Finding
   Judge-->>Router: decision/guidance
   Note over Judge,Router: If guidance.retrieval_plan present → execute plan (iterate queries, apply overrides/toggles), merge to audit retrieval
   alt retry_enforced / retry_deep
@@ -3894,6 +3979,107 @@ Warum (APA):
 
 Erwartete Wirkung (RFI):
 - **TAS** > 0 durch garantierte autoritative Treffer; **CRR/DEA** profitieren indirekt durch zitierfähige URLs; „insufficient_data" verringert sich durch Refine/Nachsuche.
+ 
+## Additional Thesis‑Grade Features (neu)
+
+### LCEL‑Architektur über alle Agenten (RunnableBranch/Parallel/Consensus)
+- Was: Alle Finding‑Agenten nutzen LCEL‑Bausteine für bedingte Pfade (`RunnableBranch`), parallele Validierung (`RunnableParallel`: Citation/Evidence/Canonical), Kontext‑Erhalt (Passthrough) und abschließende Konsolidierung (Consensus‑Lambda).
+- Warum: Ketten‑basierte Verifikation senkt Halluzinationen und erhöht Nachvollziehbarkeit; parallele Evidenz‑Checks verbessern Präzision ohne großen Latenzzuwachs.
+- Wie es @mas_legislative/ stützt: Erhöht DEA/CRR/LMR durch systematische Prüfpfade und bewahrt Audit‑Kontext für den Report.
+- Dateien: `agents/*` (LCEL‑Chains), `graph/mas_graph_faiss.py` (Orchestrierung).
+- APA: Dhuliawala et al. (2023); Wang et al. (2024).
+
+### Planner: Harmonization‑first bei EU‑Abweichungs-/Umsetzungs‑Prompts
+- Was: Der Planner priorisiert `AdvancedHarmonizationAgent` am Sequenzanfang, wenn EU‑Kontext/Abweichungen/Umsetzung erkannt werden.
+- Warum: Harmonisierung (Vorrang/Umsetzung) bestimmt, ob nationale Abweichungen tragfähig sind; früh geklärt, sinkt Rauschen in Folgeagenten.
+- Wie: Heuristiken + Prompt‑Signale ("Abweichung", "Umsetzung", CELEX/EU‑Titel) setzen den Harmonizer an Position 1; Router/Gates übernehmen.
+- Dateien: `agents/planner_agent.py` (Entscheidung), `prompts/de/harmonization_agent.txt`.
+- APA: Craig & de Búrca (2020); Dhuliawala et al. (2023) für Verifikations‑Schleifen.
+
+### Micro‑LLM‑Helper und Budget‑Gating (utils/llm_helpers.py)
+- Was: Leichte, budgetierte Micro‑Aufrufe für Anker‑Parsing, Intent‑Tie‑Break, Canonical‑Tie‑Break/Validierung, Query‑Enrichment, Pairwise‑Rerank, Satz‑Locator, Clarity‑Edit, Near‑Duplicate‑Merge.
+- Warum: Kleine, gezielte LLM‑Helfer heben Evidenzqualität (CRR/DEA/LMR) ohne große Kosten; Budget‑Gate verhindert Übernutzung.
+- Wie: Zentrale Limitierung + Telemetrie; nur auf Ambiguität triggern; Ergebnisse werden in Gates/Resolver/Explainer genutzt.
+- Dateien: `utils/llm_helpers.py`, verwendet in `tools/link_resolver.py`, `tools/quality_gates.py`, `agents/explainer.py`, `graph/mas_graph_faiss.py`.
+- APA: Asai et al. (2023); Graves (2016).
+
+### Reranking: BGE v2.5 Gemma2‑lightweight (+ Apple Silicon FP16)
+- Was: Cross‑Encoder Reranker `BAAI/bge-reranker-v2.5-gemma2-lightweight` mit `use_fp16=True` (M‑Serie), `reranker_topn≈32–40`, mehrere Passes.
+- Warum: Hebt Top‑K‑Präzision (HMQ) deutlich; Lightweight‑Variante reduziert Latenz auf Apple Silicon.
+- Wie: Nach Hybrid‑Fusion wird Top‑N re‑gerankt; dichte Kosinus‑Rescore optional.
+- Dateien: `tools/retrieval.py` (Rerank‑Pipeline), `config.py` (Profile).
+- APA: Nogueira & Cho (2019); Thakur et al. (2021); FlagEmbedding Team (2023).
+
+### Kanonisierung (CELEX/ECLI) mit LLM‑Tie‑Break + Anker‑Validierung
+- Was: `link_resolver` wählt amtliche Canonicals (EUR‑Lex/ECLI/BVerfG/gesetze‑im‑internet) per Heuristik→LLM‑Tie‑Break und prüft, ob der Anker im Ziel enthalten ist.
+- Warum: Sichere Canonicals erhöhen CRR und Nachvollziehbarkeit des Reports.
+- Wie: `pick_canonical_llm` bei Gleichstand, `validate_canonical_contains_anchor_llm` für Ziel‑Check; CELEX/ECLI‑Ergänzung bei Bedarf.
+- Dateien: `tools/link_resolver.py`, `graph/mas_graph_faiss.py` (Fallback‑Canonical).
+- APA: Publications Office of the EU (ECLI/ELI/CELEX); Rashkin et al. (2023).
+
+### Explainer: harte Deduplikation + Post‑LLM Sanitize + Re‑Canonicalize
+- Was: Vor Rendering werden Findings hart dedupliziert; danach Klarheits‑Edit und zweite Canonical‑Passage, um LLM‑Artefakte zu korrigieren.
+- Warum: Senkt Dubletten/Inkonsistenzen, steigert Lesbarkeit und Zitierfähigkeit.
+- Wie: `consolidate_near_duplicates_llm` → `edit_clarity_llm` → Canonical‑Recheck; nur `validated_findings` werden gerendert.
+- Dateien: `agents/explainer.py`.
+- APA: Asai et al. (2023); Dhuliawala et al. (2023).
+
+### Tavily‑Websuche: Intent‑Gating, Whitelist, No‑Result‑Lockout, Budget
+- Was: Vorab‑Gates (Regex+LLM) prüfen Relevanz; strikte Domain‑Whitelist; bei 0‑Treffern Lockout; Budget wird dekrementiert und geloggt.
+- Warum: Höhere TAS bei geringeren Kosten; verhindert Such‑Loops/Spam‑Quellen.
+- Wie: `include_domains`/`site:`; Telemetrie pro Query; früher Stopp bei autoritativem Treffer.
+- Dateien: `tools/tavily_search.py`.
+- APA: Rashkin et al. (2023); Thorne et al. (2018, FEVER); Tavily Docs.
+
+### Anti‑Loop‑Safeguards (Retrieval/Planner)
+- Was: Wiederholungen nur bei neuen, eindeutigen Items; Planner vermeidet Zyklen durch Sequenz‑/Guidance‑Checks.
+- Warum: Reduziert Laufzeitkosten ohne Evidenzverlust.
+- Wie: Neuheits‑Check in `execute_retrieval_plan`; Router prüft letztes Agent‑Ergebnis.
+- Dateien: `graph/mas_graph_faiss.py`, `agents/planner_agent.py`.
+- APA: Shinn et al. (2023, Reflexion‑artige Stop‑Kriterien).
+
+### Telemetrie & Auditierbarkeit (LLM‑Micro‑Decisions)
+- Was: `log_llm_micro` zeichnet Micro‑Entscheidungen (Helper‑Aufrufe, Budget, Outcomes) strukturiert auf; CRR‑Drilldown erklärt Canonical‑Pfade.
+- Warum: Erhöht Transparenz/Reproduzierbarkeit; erleichtert Debugging und Thesis‑Nachweise.
+- Wie: JSONL‑Events mit Zeitstempel, Agent‑Tag, Input/Output‑Skizzen.
+- Dateien: `utils/telemetry.py`, Reports unter `reports/telemetry/*.jsonl`.
+- APA: Mitchell et al. (2019, Model Cards) – Transparenzprinzip.
+
+### GPT‑5 Settings (temperature=1)
+- Was: GPT‑5/O3‑Reasoning‑Modelle akzeptieren `temperature=1`; `temp=0` führt zu API‑Fehlern.
+- Warum: Stabiler Betrieb und konsistente Reproduzierbarkeit.
+- Wie: Zentral vereinheitlicht in Agent‑/Helper‑Aufrufen; Planner/Deep‑Verify angepasst.
+- Dateien: `utils/llm_helpers.py`, `agents/*`, `tools/deep_verify.py`.
+- Normativ: OpenAI API‑Dokumentation.
+
+### Satz‑Locator‑Fallback und strukturierte Zitations‑Anreicherung
+- Was: Fallback‑Satzlokalisierung für Zitatfenster und strukturierte Citation‑Erzeugung, wenn Roh‑Citations fehlen.
+- Warum: Steigert DEA/LMR verlässlich, auch bei knapper Evidenz.
+- Wie: `sentence_locator_llm` und `make_structured_citations_llm` in Gates/Explainer; Validierung vor Übernahme.
+- Dateien: `tools/quality_gates.py`, `agents/explainer.py`.
+- APA: Rashkin et al. (2023) – Attributable‑Prinzip auf Satz‑/Pinpoint‑Ebene.
+
+### RFI‑Details: CRR‑Promotion und Metrik‑Mapping
+- Was: Falls `details.canonical_sources` vorhanden, werden sie für CRR nach Top‑Level gehoben; Mapping aller acht Komponenten auf valide Felder dokumentiert.
+- Warum: Konsistente, robuste CRR‑Messung trotz variabler Agent‑Felder.
+- Wie: Implementiert in `tools/rfi_metrics.py`; Report‑Footer zeigt Teilwerte.
+- APA: EU Publications Office (ECLI/ELI/CELEX Spez.), Park et al. (2025, LRAGE).
+
+#### Literatur (APA) — Ergänzungen
+- Asai, A., Wang, X., Ishii, E., Lin, J., Radev, D., & Hajishirzi, H. (2023). Self‑RAG: Learning to retrieve, generate, and critique for reliable LLMs. arXiv:2310.11511.
+- Craig, P., & de Búrca, G. (2020). EU Law: Text, Cases, and Materials (7th ed.). Oxford University Press.
+- Dhuliawala, S., Komeili, M., Xu, J., Raileanu, R., Li, X., Celikyilmaz, A., & Weston, J. (2023). Chain‑of‑Verification reduces hallucination in LLMs. arXiv:2309.11495.
+- FlagEmbedding Team. (2023). BGE Reranker. Model Card.
+- Graves, A. (2016). Adaptive Computation Time for Neural Networks. arXiv:1603.08983.
+- Mitchell, M., Wu, S., Zaldivar, A., et al. (2019). Model Cards for Model Reporting. FAT*.
+- Nogueira, R., & Cho, K. (2019). Passage re‑ranking with BERT. arXiv:1901.04085.
+- Park, M., Oh, H., Choi, E., & Hwang, W. (2025). LRAGE: Legal Retrieval‑Augmented Generation Evaluation Tool. arXiv:2504.01840.
+- Publications Office of the European Union. (2019–2024). ECLI/ELI/CELEX Specifications.
+- Shinn, N., Cassano, F., Gopinath, A., et al. (2023). Reflexion: an autonomous agent with dynamic memory and self‑reflection. arXiv:2303.11366.
+- Thakur, N., Reimers, N., Daxenberger, J., & Gurevych, I. (2021). BEIR. arXiv:2104.08663.
+- Thorne, J., Vlachos, A., Christodoulopoulos, C., & Mittal, A. (2018). FEVER: a large‑scale dataset for fact extraction and verification. NAACL.
+
+---
 
 ## Environment troubleshooting (OpenMP runtime conflict)
 
