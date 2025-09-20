@@ -1,0 +1,5 @@
+---
+description: Die aufgabe des mas_legislative ist es gesetzesentwürfe hoch qualitativ zu analysieren und autonom lücken und collisionen mit der bestehenden gesetzgebung zu finden um dadurch einen verständlichen wahrheitsgetreuen ausführlichen, gut argumentierten und nachvollziehbaren report zu erstellen. dieses ziel soll bei allen entwicklungsaufgaben berücksichtigt werden
+globs:
+alwaysApply: true
+---

@@ -223,3 +223,22 @@ def apply_guidance(guidance: Dict[str, Any], agent: str = "SYSTEM") -> None:
         pass
 
 
+def totals_all() -> Dict[str, int]:
+    """Aggregate used counters across all agents for CSV/telemetry.
+
+    Returns keys: pdf_search_calls, qdrant_calls, deep_web_calls (used counts).
+    """
+    try:
+        totals: Dict[str, int] = {"pdf_search_calls": 0, "qdrant_calls": 0, "deep_web_calls": 0}
+        for _agent, ctrs in (_counters or {}).items():
+            try:
+                totals["pdf_search_calls"] += int((ctrs or {}).get("pdf_search_calls", 0))
+                totals["qdrant_calls"] += int((ctrs or {}).get("qdrant_calls", 0))
+                totals["deep_web_calls"] += int((ctrs or {}).get("deep_web_calls", 0))
+            except Exception:
+                continue
+        return totals
+    except Exception:
+        return {"pdf_search_calls": 0, "qdrant_calls": 0, "deep_web_calls": 0}
+
+

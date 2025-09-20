@@ -409,24 +409,41 @@ def validate_phase1_gates(findings: List[Finding], options: Optional[Dict[str, b
             pass
         return f
 
-    # Coerce incoming findings to Finding objects when dicts are provided
+    # Coerce incoming findings to Finding objects when dicts are provided (normalized)
+    def _normalize_fdict(fd: Dict[str, Any]) -> Dict[str, Any]:
+        out = dict(fd or {})
+        # Ensure required shape/types
+        out["issue"] = str(out.get("issue", ""))
+        try:
+            out["confidence"] = float(out.get("confidence", 0.0) or 0.0)
+        except Exception:
+            out["confidence"] = 0.0
+        out["severity"] = str(out.get("severity", "info"))
+        if not isinstance(out.get("details"), dict):
+            out["details"] = {}
+        if not isinstance(out.get("citations"), list):
+            out["citations"] = []
+        # Provide stable defaults for report schema fields
+        out.setdefault("type", "collision")
+        out.setdefault("doctrine", [])
+        out.setdefault("remedy", "")
+        out.setdefault("timeframe", "")
+        out.setdefault("hierarchy", "")
+        # Canonical sources as list[dict]
+        if not isinstance(out.get("canonical_sources"), list):
+            out["canonical_sources"] = []
+        return out
+
     coerced: List[Finding] = []
     for f in findings:
         if isinstance(f, Finding):
             coerced.append(f)
         elif isinstance(f, dict):
             try:
-                coerced.append(Finding(**f))
+                coerced.append(Finding(**_normalize_fdict(f)))
             except Exception:
-                # Minimal safe coercion
-                coerced.append(Finding(
-                    issue=str(f.get("issue", "")),
-                    confidence=float(f.get("confidence", 0.0) or 0.0),
-                    severity=str(f.get("severity", "info")),
-                    details=f.get("details", {}) if isinstance(f.get("details", {}), dict) else {}
-                ))
+                coerced.append(Finding(**_normalize_fdict({"issue": str(f.get("issue", "")), "confidence": f.get("confidence", 0.0), "severity": f.get("severity", "info"), "details": f.get("details", {})})))
         else:
-            # Skip unknown types
             continue
 
     for f in coerced:

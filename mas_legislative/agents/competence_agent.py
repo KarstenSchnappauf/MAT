@@ -408,3 +408,155 @@ class CompetenceAgent(BaseAgent):
             return None
 
 
+
+    # --- LCEL helper chains and utilities (minimal, safe implementations) ---
+
+    def _detect_competence_indicators(self, x: Dict[str, Any]) -> Dict[str, bool]:
+        chunk = (x.get("chunk", "") or "").lower()
+        ctx = (x.get("context", "") or "").lower()
+        combined = f"{chunk} {ctx}"
+        return {
+            "mentions_art30": ("art. 30" in combined),
+            "mentions_art70_74": any(tok in combined for tok in ["art. 70", "art. 71", "art. 72", "art. 73", "art. 74"]),
+            "mentions_art23": ("art. 23" in combined),
+            "mentions_kompetenz": any(tok in combined for tok in ["kompetenz", "zuständigkeit", "bedarfsgesetzgebung"]),
+        }
+
+    def _detect_federal_state_markers(self, chunk: str) -> Dict[str, bool]:
+        q = (chunk or "").lower()
+        return {
+            "requires_federal_state_analysis": any(tok in q for tok in ["länder", "bund", "zuständigkeit", "kompetenz", "art. 70", "art. 72", "konkurrenz"]) or ("art. 30" in q)
+        }
+
+    def _detect_eu_competence_markers(self, context: str) -> Dict[str, bool]:
+        q = (context or "").lower()
+        return {
+            "requires_eu_competence_analysis": any(tok in q for tok in ["eu", "aeuv", "tfeu", "richtlinie", "verordnung", "umsetzung", "harmonisierung"])
+        }
+
+    def _detect_necessity_clause_markers(self, chunk: str) -> Dict[str, bool]:
+        q = (chunk or "").lower()
+        return {
+            "requires_necessity_analysis": ("art. 72" in q) or ("erforderlichkeit" in q) or ("bedarfsgesetzgebung" in q)
+        }
+
+    def _create_federal_state_competence_chain(self):
+        fed_prompt = ChatPromptTemplate.from_messages([
+            ("system", (getattr(self, "system_prompt", "") or "") + "\n\nSPEZIALISIERUNG: BUND/LÄNDER-KOMPETENZ\nPrüfe Art. 30, 70–74 GG (konkurrierende Gesetzgebung, Erforderlichkeit Art. 72)."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nAnalysiere die Kompetenzordnung (Bund/Länder) mit präzisen Pinpoints. Gib nur JSON.")
+        ])
+        return (
+            fed_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_competence_json(x.content))
+        )
+
+    def _create_eu_competence_chain(self):
+        eu_prompt = ChatPromptTemplate.from_messages([
+            ("system", (getattr(self, "system_prompt", "") or "") + "\n\nSPEZIALISIERUNG: EU-KOMPETENZ\nPrüfe Art. 23 GG und AEUV/TFEU (geteilte/ausgeschlossene Zuständigkeiten)."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nEU_CONTEXT:\n{context}\n\nAnalysiere EU-Kompetenzen (Umsetzung/Harmonisierung) mit Pinpoints. Nur JSON.")
+        ])
+        return (
+            eu_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_competence_json(x.content))
+        )
+
+    def _create_necessity_clause_chain(self):
+        nec_prompt = ChatPromptTemplate.from_messages([
+            ("system", (getattr(self, "system_prompt", "") or "") + "\n\nSPEZIALISIERUNG: ERFORDERLICHKEITSKLAUSEL (ART. 72 GG)\nPrüfe Bedarfsgesetzgebung und Sachnähe."),
+            ("user", "DRAFT_CHUNK:\n{chunk}\n\nCONTEXT:\n{context}\n\nAnalysiere Art. 72 GG (Erforderlichkeit) mit Pinpoints. Nur JSON.")
+        ])
+        return (
+            nec_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_competence_json(x.content))
+        )
+
+    def _create_standard_competence_chain(self):
+        return (
+            self.primary_prompt
+            | self.llm
+            | RunnableLambda(lambda x: self._parse_competence_json(x.content))
+        )
+
+    def _create_competence_research_chain(self):
+        return RunnableLambda(lambda _: {"competence_research": []})
+
+    def _create_competence_precedent_chain(self):
+        return RunnableLambda(lambda _: {"precedents": []})
+
+    def _create_competence_citation_enhancement_chain(self):
+        return RunnableLambda(lambda _: {"citation_enhancement": []})
+
+    def _create_competence_canonical_chain(self):
+        return RunnableLambda(lambda _: {"canonical_sources": []})
+
+    def _parse_competence_json(self, raw: str) -> Dict[str, Any]:
+        try:
+            t = self._clean_json(raw)
+            return json.loads(t)
+        except Exception:
+            try:
+                return json.loads(raw)
+            except Exception:
+                return {"issue": "Kompetenz - Parsing fehlgeschlagen", "confidence": 0.4, "citations": []}
+
+    def _build_competence_consensus(self, parallel_results: Dict[str, Any]) -> Any:
+        try:
+            primary = parallel_results.get("competence_analysis")
+            from mas_legislative.agents.base import Finding as _F
+            if isinstance(primary, _F):
+                return primary
+            if isinstance(primary, str):
+                return self._parse_competence_response(primary, "consensus")
+            if isinstance(primary, dict) and primary:
+                return self._parse_competence_response(json.dumps(primary, ensure_ascii=False), "consensus")
+        except Exception:
+            pass
+        return Finding(issue="Kompetenzanalyse (Consensus Fallback)", confidence=0.5, severity="info", details={})
+
+    def _enforce_competence_order(self, finding: Any) -> Any:
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA
+            if isinstance(finding, Finding):
+                finding = _BA.ensure_top_level_citations(self, finding)
+        except Exception:
+            pass
+        return finding
+
+    def _finalize_competence_finding(self, finding: Any) -> Finding:
+        if isinstance(finding, Finding):
+            return finding
+        try:
+            if isinstance(finding, dict):
+                return self._parse_competence_response(json.dumps(finding, ensure_ascii=False), "finalize")
+            if isinstance(finding, str):
+                return self._parse_competence_response(finding, "finalize")
+        except Exception:
+            pass
+        return Finding(issue="Kompetenzanalyse abgeschlossen (Final Fallback)", confidence=0.5, severity="info", details={})
+
+    def _parse_competence_response(self, raw: str, stage: str) -> Finding:
+        try:
+            data = json.loads(self._clean_json(raw))
+        except Exception:
+            data = {"issue": f"Kompetenzanalyse ({stage})", "confidence": 0.5, "citations": []}
+        f = Finding(
+            issue=data.get("issue", f"Kompetenzanalyse ({stage})"),
+            confidence=data.get("confidence", 0.5),
+            norm_refs=data.get("norm_refs", []),
+            severity=data.get("severity", "info"),
+            details=data if isinstance(data, dict) else {"stage": stage},
+            citations=data.get("citations", []),
+            remedy=data.get("remedy", "amend"),
+            hierarchy=data.get("hierarchy", "gg_supremacy"),
+            doctrine=["kompetenzordnung"],
+            type="collision" if data.get("citations") else "note",
+        )
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA
+            f = _BA.ensure_top_level_citations(self, f)
+        except Exception:
+            pass
+        return f

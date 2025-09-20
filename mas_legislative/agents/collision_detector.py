@@ -206,7 +206,7 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
 
         # Standard mode prompts
         self.prompt_standard = ChatPromptTemplate.from_messages([
-            ("system", self.system_prompt_standard),
+            ("system", "{standard_prompt}"),
             ("user", (
                 "DRAFT_CHUNK:\n{chunk}\n\n"
                 "RETRIEVED_CONTEXT:\n{context}\n\n" 
@@ -893,17 +893,30 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
             retrieved = []
             effective_context = context or ""
 
-        # 1. Initial collision detection
+        # 1. Initial analysis
         chain = self.prompt_standard | self.llm | (lambda x: x.content)
+        # Render dynamic placeholders for system prompt
+        sp_ctx = {
+            "scratchpad_context": {
+                "collections": (scratchpad.shared_context or {}).get("collections", []),
+                "custom_prompt": getattr(scratchpad, "custom_prompt", ""),
+                "jurisdiction_set": (scratchpad.shared_context or {}).get("jurisdiction_set", []),
+            }
+        }
+        rendered = self._render_placeholders(self.system_prompt_standard, sp_ctx)
+        # Ensure all variables expected by ChatPromptTemplate are present exactly once
+        # Expected: 'issue', 'chunk', 'context', 'collision_context', 'custom_prompt'
+        # Some templating stacks include a stray " 'issue'" key when merging. Guard by populating both.
+        issue_text = (scratchpad.shared_context.get("planning_reasoning") if isinstance(scratchpad.shared_context, dict) else "")
         raw = chain.invoke({
+            "standard_prompt": rendered,
+            "issue": issue_text,
             "chunk": chunk,
-            "context": effective_context,
-            "custom_prompt": scratchpad.custom_prompt
+            "context": context,
+            "collision_context": effective_context,
+            "custom_prompt": getattr(scratchpad, "custom_prompt", ""),
+            " 'issue'": issue_text
         })
-        try:
-            logger.log_agent_ai_message("COLLISION_DETECTOR", raw, kind="assistant", meta={"stage": "initial_analysis"})
-        except Exception:
-            pass
 
         # 2. Parse initial response
         parsed_data = self._parse_collision_json(raw)

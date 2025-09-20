@@ -470,6 +470,22 @@ class MemoryStore:
         self.semantic = SemanticMemory(self.client, self.helper, resolved_semantic)
         self.episodic = EpisodicMemory(self.client, self.helper, resolved_episodic)
         self.procedural = ProceduralMemory()
+        # Infrastructure health check (Qdrant)
+        try:
+            info = self.client.get_collections()  # type: ignore[attr-defined]
+            try:
+                from mas_legislative.utils.logger import logger as _lg
+                _lg.log_agent_progress("MEMORY", "QDRANT_HEALTH", {
+                    "collections": len(getattr(info, "collections", []) or [])
+                })
+            except Exception:
+                pass
+        except Exception as e:
+            try:
+                from mas_legislative.utils.logger import logger as _lg
+                _lg.log_error("MEMORY", e, {"action": "qdrant_health_check"})
+            except Exception:
+                pass
 
     # Convenience APIs tailored to our system
     def suggest_hints(self, text: str, *, limit: int = 8) -> Dict[str, Any]:
@@ -512,13 +528,36 @@ class MemoryStore:
                 qtype = (p.get("key") or "general").lower()
                 val = p.get("value") or p.get("weights") or {}
                 hints["retrieval_priors"][qtype] = val
+            # Lightweight telemetry for memory hit
+            try:
+                from mas_legislative.utils.logger import logger as _lg
+                hit = any([
+                    bool(hints.get("canonical_sources")),
+                    bool(hints.get("known_collisions")),
+                    bool(hints.get("glossary_terms")),
+                    bool(hints.get("retrieval_priors")),
+                ])
+                _lg.log_agent_progress("MEMORY", "suggest_hints", {
+                    "hit": bool(hit),
+                    "tokens": len(hints.get("glossary_terms", []) or []),
+                    "canon": len(hints.get("canonical_sources", []) or []),
+                    "collisions": len(hints.get("known_collisions", []) or []),
+                    "priors": 1 if hints.get("retrieval_priors") else 0,
+                })
+            except Exception:
+                pass
         except Exception as e:
             logger.log_error("MEMORY", e, {"action": "suggest_hints"})
         return hints
 
     def save_episode_from_record(self, record: Dict[str, Any], rfi_metrics: Dict[str, Any]) -> None:
         try:
-            self.episodic.upsert(record=record, rfi_metrics=rfi_metrics)
+            pid = self.episodic.upsert(record=record, rfi_metrics=rfi_metrics)
+            try:
+                from mas_legislative.utils.logger import logger as _lg
+                _lg.log_agent_progress("MEMORY", "episode_write", {"ok": bool(pid)})
+            except Exception:
+                pass
         except Exception as e:
             logger.log_error("MEMORY", e, {"action": "save_episode"})
 
@@ -553,6 +592,14 @@ class MemoryStore:
             defs = finding.get("definitions") or {}
             for term in list(defs.keys())[:6]:
                 self.semantic.upsert(mtype="term_glossary_entry", key=str(term), value=finding.get("issue", ""), agent=agent)
+            try:
+                from mas_legislative.utils.logger import logger as _lg
+                _lg.log_agent_progress("MEMORY", "semantic_write", {
+                    "citations": len(finding.get("citations") or []),
+                    "defs": len((finding.get("definitions") or {}).keys()),
+                })
+            except Exception:
+                pass
         except Exception as e:
             logger.log_error("MEMORY", e, {"action": "save_semantic_from_finding"})
 

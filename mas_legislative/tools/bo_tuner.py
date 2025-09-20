@@ -73,6 +73,16 @@ def tune_agent(agent_key: str, run_fn, trials: int = None) -> Dict[str, Any]:
     # Phase 1: random search
     for _ in range(max(1, trials // 2)):
         params = {k: random.choice(space[k]) for k in keys}
+        # Apply knobs to env so retrieval/profile honors during run
+        try:
+            if "retrieval_top_k" in params:
+                os.environ["TOP_K"] = str(params["retrieval_top_k"])  # Qdrant top_k fallback
+            if "reranker_topn" in params:
+                os.environ["RERANKER_TOPN"] = str(params["reranker_topn"])  # deeper rerank pool
+            if "hyde_alpha" in params:
+                os.environ["HYDE_BLEND_ALPHA"] = str(params["hyde_alpha"])  # HyDE blend weight
+        except Exception:
+            pass
         score, metrics = _evaluate_trial(agent_key, params, run_fn)
         if score > best["score"]:
             best = {"score": score, "params": params, "metrics": metrics}
@@ -82,6 +92,15 @@ def tune_agent(agent_key: str, run_fn, trials: int = None) -> Dict[str, Any]:
         for v in vals:
             params = dict(best["params"]) if best["params"] else {kk: random.choice(space[kk]) for kk in keys}
             params[k] = v
+            try:
+                if "retrieval_top_k" in params:
+                    os.environ["TOP_K"] = str(params["retrieval_top_k"])  # Qdrant top_k fallback
+                if "reranker_topn" in params:
+                    os.environ["RERANKER_TOPN"] = str(params["reranker_topn"])  # deeper rerank pool
+                if "hyde_alpha" in params:
+                    os.environ["HYDE_BLEND_ALPHA"] = str(params["hyde_alpha"])  # HyDE blend weight
+            except Exception:
+                pass
             score, metrics = _evaluate_trial(agent_key, params, run_fn)
             if score > best["score"]:
                 best = {"score": score, "params": params, "metrics": metrics}

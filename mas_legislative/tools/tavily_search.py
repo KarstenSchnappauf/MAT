@@ -868,6 +868,15 @@ class TavilyLegalSearch:
                     continue
             except Exception:
                 pass
+            # Drop Eur-Lex tool/search pages; keep only ELI/CELEX/doc pages
+            if "eur-lex.europa.eu" in url_lower:
+                if any(tok in url_lower for tok in ["advanced-search", "search", "help", "home" ]):
+                    continue
+                if not any(tok in url_lower for tok in ["celex:", "/eli/", "/legal-content/"]):
+                    continue
+            # Exclude dictionary/lexikon/blog pages like juraforum Lexikon
+            if any(bad in url_lower for bad in ["lexikon", "blog", "wiki"]):
+                continue
             
             # Only include results with some legal relevance
             if processed_result["relevance_score"] > 0.3:

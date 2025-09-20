@@ -3,11 +3,10 @@ from __future__ import annotations
 import os
 import json
 import hashlib
-from typing import Dict, List, Tuple, Optional
+from typing import Dict, List, Tuple, Optional, Any
 
 import numpy as np
 import torch
-from transformers import AutoTokenizer, AutoModelForMaskedLM
 
 from mas_legislative.utils.logger import AgentLogger
 
@@ -22,8 +21,9 @@ _SPLADE_TOP_TOKENS = int(os.getenv("SPLADE_TOP_TOKENS", "64"))
 _SPLADE_CACHE_DIR = os.getenv("SPLADE_CACHE_DIR", os.path.join(os.path.dirname(__file__), "..", "reports", "telemetry", "splade_cache"))
 
 
-_tokenizer: Optional[AutoTokenizer] = None
-_model: Optional[AutoModelForMaskedLM] = None
+_tokenizer: Optional[Any] = None
+_model: Optional[Any] = None
+_SPLADE_UNAVAILABLE: bool = False
 
 
 def _ensure_cache_dir() -> None:
@@ -33,13 +33,28 @@ def _ensure_cache_dir() -> None:
         pass
 
 
-def _load_model() -> Tuple[AutoTokenizer, AutoModelForMaskedLM]:
+def _load_model() -> Tuple[Any, Any]:
     global _tokenizer, _model
+    if _SPLADE_UNAVAILABLE:
+        raise RuntimeError("SPLADE unavailable due to previous import failure")
     if _tokenizer is None or _model is None:
-        logger.log_agent_progress("RETRIEVAL", "splade_model_loading", f"model={_SPLADE_MODEL_NAME} device={_SPLADE_DEVICE}")
-        _tokenizer = AutoTokenizer.from_pretrained(_SPLADE_MODEL_NAME)
-        _model = AutoModelForMaskedLM.from_pretrained(_SPLADE_MODEL_NAME)
-        _model.eval().to(_SPLADE_DEVICE)
+        try:
+            logger.log_agent_progress("RETRIEVAL", "splade_model_loading", f"model={_SPLADE_MODEL_NAME} device={_SPLADE_DEVICE}")
+            # Lazy import to avoid global import failures bubbling up repeatedly
+            from transformers import AutoTokenizer, AutoModelForMaskedLM  # type: ignore
+            _tokenizer = AutoTokenizer.from_pretrained(_SPLADE_MODEL_NAME)
+            _model = AutoModelForMaskedLM.from_pretrained(_SPLADE_MODEL_NAME)
+            _model.eval().to(_SPLADE_DEVICE)
+        except Exception as e:
+            try:
+                logger.log_error("RETRIEVAL", e, {"action": "splade_transformers_import_failed"})
+            except Exception:
+                pass
+            # Mark unavailable for the remainder of the process
+            _tokenizer = None
+            _model = None
+            globals()["_SPLADE_UNAVAILABLE"] = True
+            raise
     return _tokenizer, _model  # type: ignore[return-value]
 
 
@@ -176,6 +191,14 @@ def score_topn(query: str, results: List[Dict[str, any]], *, top_tokens: int = N
             logger.log_error("RETRIEVAL", e, {"action": "splade_doc_score_failed", "doc_id": doc_id})
             s = 0.0
         scores[doc_id] = float(max(0.0, s))
+    try:
+        nonzero = int(sum(1 for v in scores.values() if float(v or 0.0) > 0.0))
+        logger.log_agent_output("RETRIEVAL", "splade_score_topn_done", {
+            "count_scored": int(len(scores)),
+            "nonzero_count": nonzero,
+        })
+    except Exception:
+        pass
     return scores
 
 

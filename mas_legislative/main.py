@@ -59,7 +59,7 @@ def main():
     parser.add_argument("--prompt", type=str, default="", help="Custom analysis instructions for the AI system")
     parser.add_argument("--pdf", action="store_true", help="Also export a nicely formatted PDF next to the Markdown report")
     parser.add_argument("--audit", choices=["none", "light", "full"], default=os.getenv("MAS_AUDIT_LOG_LEVEL", "light"), help="Audit log level for JSONL run logs (overrides MAS_AUDIT_LOG_LEVEL)")
-    parser.add_argument("--mode", choices=["standard", "detailed", "intelligent"], default=os.getenv("MAS_RETRIEVAL_MODE", "standard"), help="Retrieval/Research mode: standard (faster), detailed (max quality), intelligent (judge-driven micro-loops)")
+    parser.add_argument("--mode", choices=["standard", "detailed", "intelligent"], default=os.getenv("MAS_RETRIEVAL_MODE", "intelligent"), help="Retrieval/Research mode: standard (faster), detailed (max quality), intelligent (judge-driven micro-loops)")
     parser.add_argument("--agents", choices=["auto", "all"], default=os.getenv("MAS_AGENTS", "auto"), help="Agent scheduling: auto (planner decides) or all (force full sequence)")
     # Evaluation flags
     parser.add_argument("--eval", action="store_true", help="Run evaluation after analysis (RAGAS by default; LCGS if RAGAS=0)")
@@ -105,8 +105,13 @@ def main():
         if args.agents:
             os.environ["MAS_AGENTS"] = args.agents
         # RFI-max defaults (mode-agnostic where requested)
-        # Default to detailed if not explicitly set via CLI/env
-        os.environ.setdefault("MAS_RETRIEVAL_MODE", "detailed")
+        # Default to intelligent if not explicitly set via CLI/env
+        os.environ.setdefault("MAS_RETRIEVAL_MODE", "intelligent")
+        # Persist effective runtime mode for reporter (not overridden by later internal switches)
+        try:
+            os.environ["RUNTIME_RETRIEVAL_MODE"] = os.environ.get("MAS_RETRIEVAL_MODE", "standard").strip().lower()
+        except Exception:
+            pass
         os.environ.setdefault("ENABLE_RERANKER", "1")
         os.environ.setdefault("ENABLE_HYDE", "1")
         os.environ.setdefault("HYDE_TRIGGER_BARE_ANCHOR_ONLY", "0")
@@ -215,9 +220,23 @@ def main():
             report_md = ""
             if findings:
                 try:
-                    payload = json.dumps([
-                        f if isinstance(f, dict) else (f.dict() if hasattr(f, "dict") else {}) for f in findings
-                    ], ensure_ascii=False)
+                    # Sanitize complex objects (pydantic, datetime) to JSON-serializable dicts
+                    import datetime as _dt
+                    def _sanitize(obj):
+                        if isinstance(obj, dict):
+                            return {k: _sanitize(v) for k, v in obj.items()}
+                        if hasattr(obj, "dict"):
+                            try:
+                                return _sanitize(obj.dict())  # type: ignore[attr-defined]
+                            except Exception:
+                                pass
+                        if isinstance(obj, (list, tuple)):
+                            return [_sanitize(x) for x in obj]
+                        if isinstance(obj, (_dt.datetime, _dt.date)):
+                            return obj.isoformat()
+                        return obj
+                    clean = [_sanitize(f if isinstance(f, dict) else (f.dict() if hasattr(f, "dict") else {})) for f in findings]
+                    payload = json.dumps(clean, ensure_ascii=False)
                     explainer = ExplainerAgent()
                     # Prefer deterministic structured renderer
                     try:
@@ -372,12 +391,23 @@ def main():
             component_analysis = rfi_optimizer.analyze_rfi_gaps(final_state)
             
             rfi_csv = "/Users/karsten/MAT/reports/eval_results_RFI.csv"
+            # Derive runtime minutes for CSV
+            try:
+                from mas_legislative.utils.logger import logger as _lg
+                import time as _t
+                runtime_min = (_t.time() - _lg.start_time) / 60.0
+            except Exception:
+                runtime_min = 0.0
+
             meta = {
                 "timestamp": datetime.now().isoformat(timespec="seconds"),
                 "pdf_path": args.pdf_path or "",
                 "report_path": args.output,
                 "rfi_status": rfi_status,
-                "optimization_applied": True
+                "optimization_applied": True,
+                # propagate memory/efficiency telemetry if available
+                "memory_metrics": final_state.get("memory_metrics", {}),
+                "runtime_min": runtime_min,
             }
             append_rfi_csv(rfi_csv, meta, metrics)
             

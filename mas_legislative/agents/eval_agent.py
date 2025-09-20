@@ -272,44 +272,30 @@ class EvalAgent(BaseAgent):
         if not has_official:
             reasons.append("no_official_canonical")
 
-        # Explanation presence (require detailed, traceable reasoning)
+        # Explanation presence (require ≥3 Sätze; robust Abkürzungs‑Handling)
         det = f.get("details") if isinstance(f, dict) else {}
-        def _len_ok(s: str) -> bool:
-            try:
-                return len((s or "").strip()) >= 80
-            except Exception:
-                return False
-        explanation_present = False
-        try:
-            explanation_present = bool(
-                (isinstance(f.get("explanation"), str) and _len_ok(f.get("explanation", ""))) or
-                (isinstance(det, dict) and (
-                    (isinstance(det.get("explanation"), str) and _len_ok(det.get("explanation", ""))) or
-                    (isinstance(det.get("constitutional_analysis"), str) and _len_ok(det.get("constitutional_analysis", ""))) or
-                    (isinstance(det.get("eu_law_analysis"), str) and _len_ok(det.get("eu_law_analysis", ""))) or
-                    (isinstance(det.get("detailed_analysis"), str) and _len_ok(det.get("detailed_analysis", "")))
-                ))
-            )
-        except Exception:
-            explanation_present = False
-        # Enforce ≥3 sentences (very light heuristic)
         def _sentences(s: str) -> int:
             try:
-                import re
-                parts = re.split(r"[\.!?]\s+", (s or "").strip())
-                return len([p for p in parts if p])
+                import re as _re
+                t = (s or "").strip()
+                # Protect common legal abbreviations from sentence splitting
+                t = _re.sub(r"\b(Art|Abs|S|vgl|z\.?B)\.", lambda m: m.group(0).replace('.', '§§'), t)
+                t = _re.sub(r"\bRn\.?\s*\d+", lambda m: m.group(0).replace('.', '§§'), t)
+                parts = _re.split(r"(?<=[\.!?])\s+", t)
+                return len([p for p in parts if p.strip()])
             except Exception:
                 return 0
-        sent_ok = False
-        if explanation_present:
-            fields = [
-                f.get("explanation", "") if isinstance(f, dict) else "",
-                (det.get("explanation") if isinstance(det, dict) else "") if isinstance(det, dict) else "",
-                (det.get("constitutional_analysis") if isinstance(det, dict) else "") if isinstance(det, dict) else "",
-                (det.get("eu_law_analysis") if isinstance(det, dict) else "") if isinstance(det, dict) else "",
-                (det.get("detailed_analysis") if isinstance(det, dict) else "") if isinstance(det, dict) else "",
-            ]
-            sent_ok = any(_sentences(x) >= 3 for x in fields if isinstance(x, str))
+        # Gather candidate fields once
+        fields = [
+            f.get("explanation", "") if isinstance(f, dict) else "",
+            det.get("explanation", "") if isinstance(det, dict) else "",
+            det.get("constitutional_analysis", "") if isinstance(det, dict) else "",
+            det.get("eu_law_analysis", "") if isinstance(det, dict) else "",
+            det.get("detailed_analysis", "") if isinstance(det, dict) else "",
+        ]
+        # Presence = any non-empty string; sufficiency = any field has ≥3 sentences
+        explanation_present = any(isinstance(x, str) and (x or "").strip() for x in fields)
+        sent_ok = any(_sentences(x) >= 3 for x in fields if isinstance(x, str))
         checks["has_explanation"] = bool(explanation_present and sent_ok)
         if not explanation_present:
             reasons.append("missing_explanation")

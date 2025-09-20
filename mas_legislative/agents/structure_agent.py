@@ -138,7 +138,7 @@ class AdvancedStructureAgent(BaseAgent):
         
         # Standard prompt
         self.prompt_standard = ChatPromptTemplate.from_messages([
-            ("system", self.system_prompt_standard),
+            ("system", "{standard_prompt}"),
             ("user", (
                 "DRAFT_CHUNK:\n{chunk}\n\n"
                 "RETRIEVED_CONTEXT:\n{context}\n\n"
@@ -312,7 +312,17 @@ class AdvancedStructureAgent(BaseAgent):
         """Standard structure checking mode"""
         
         chain = self.prompt_standard | self.llm | (lambda x: x.content)
+        # Render dynamic placeholders for system prompt
+        sp_ctx = {
+            "scratchpad_context": {
+                "collections": (scratchpad.shared_context or {}).get("collections", []),
+                "custom_prompt": scratchpad.custom_prompt,
+                "jurisdiction_set": (scratchpad.shared_context or {}).get("jurisdiction_set", []),
+            }
+        }
+        rendered = self._render_placeholders(self.system_prompt_standard, sp_ctx)
         raw = chain.invoke({
+            "standard_prompt": rendered,
             "chunk": chunk,
             "context": context,
             "collision_context": collision_context,

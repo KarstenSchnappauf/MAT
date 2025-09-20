@@ -28,6 +28,7 @@ except Exception:
     RERANKER_IN_SUBPROCESS = 1
 from mas_legislative.utils.logger import logger
 from mas_legislative.utils.text_sanitizer import sanitize_pdf_text
+import time as _t
 
 try:
     import faiss
@@ -141,6 +142,8 @@ class PDFVectorStore:
         self._anchor_inventory: List[str] = []
         # Count of synthetic anchor-window documents added to the vector store
         self._anchor_docs_count: int = 0
+        # Simple in-memory query history to avoid repeated identical searches in short time
+        self._recent_queries: list[tuple[str, float]] = []  # (query_norm, timestamp)
         
         if self.available:
             try:
@@ -380,6 +383,24 @@ class PDFVectorStore:
                                     f"Available: {self.available}, VectorStore: {self.vector_store is not None}, Loaded: {self._is_loaded}")
             return []
         
+        # Deduplicate: skip if same normalized query was executed very recently
+        try:
+            import time as _t, re as _re
+            q_norm = _re.sub(r"\s+", " ", (query or "").strip()).lower()
+            now = float(_t.time())
+            # keep only last N entries and those within window
+            WINDOW_S = float(os.getenv("FAISS_PDF_QUERY_COOLDOWN_S", "4.0"))
+            MAX_HIST = 64
+            self._recent_queries = [(q, ts) for (q, ts) in (self._recent_queries or []) if (now - ts) <= WINDOW_S]
+            if len(self._recent_queries) > MAX_HIST:
+                self._recent_queries = self._recent_queries[-MAX_HIST:]
+            if any(q_norm == q for (q, _ts) in self._recent_queries):
+                logger.log_agent_progress("FAISS_PDF", "semantic_search_skipped_duplicate", q_norm[:80])
+                return []
+            self._recent_queries.append((q_norm, now))
+        except Exception:
+            pass
+
         logger.log_agent_start("FAISS_PDF", "semantic_search", {
             "query": query[:100] + "..." if len(query) > 100 else query,
             "top_k": top_k,
@@ -981,6 +1002,133 @@ def search_pdf_hybrid(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
             top_k = int(prof.get("pdf_top_k", 8))
     except Exception:
         top_k = 8 if (not top_k or top_k == 5) else top_k
+
+    # Lightweight LRU cache for qualified anchor queries (per-PDF)
+    # Keyed by (last_pdf_path + normalized query), TTL controlled via env
+    try:
+        import re as _re
+        _LRU_TTL_S = float(os.getenv("FAISS_PDF_LRU_TTL_S", "600"))
+        _LRU_MAX = int(os.getenv("FAISS_PDF_LRU_MAX", "128"))
+        # module-level cache buckets
+        global _FAISS_PDF_LRU_CACHE  # type: ignore[var-annotated]
+        if '_FAISS_PDF_LRU_CACHE' not in globals():
+            _FAISS_PDF_LRU_CACHE = {}
+
+        def _is_qualified_anchor_query(_q: str) -> bool:
+            t = (_q or "")
+            if _re.search(r"ECLI:\S+", t, flags=_re.IGNORECASE):
+                return True
+            if _re.search(r"CELEX:\S+", t, flags=_re.IGNORECASE):
+                return True
+            # § <num> with Abs./Satz or parentheses
+            if _re.search(r"§\s*\d+[a-zA-Z]?(?:[^\n]{0,40}?(?:Abs\.?|Absatz|Satz|\(\d+\)))", t, flags=_re.IGNORECASE):
+                return True
+            # Art. <num> with Abs. or parentheses
+            if _re.search(r"Art\.?\s*\d+[a-zA-Z]?(?:[^\n]{0,40}?(?:Abs\.?|\(\d+\)))", t, flags=_re.IGNORECASE):
+                return True
+            return False
+
+        def _lru_key(_q: str) -> str:
+            try:
+                base = (pdf_vector_store._last_pdf_path or "")
+            except Exception:
+                base = ""
+            qn = _re.sub(r"\s+", " ", (_q or "").strip()).lower()
+            return f"{base}|{qn}"
+
+        def _lru_get(_key: str):
+            ent = _FAISS_PDF_LRU_CACHE.get(_key)
+            if not ent:
+                return None
+            ts, results = ent
+            if (float(_t.time()) - float(ts)) <= _LRU_TTL_S:
+                return results
+            # expired → drop
+            try:
+                del _FAISS_PDF_LRU_CACHE[_key]
+            except Exception:
+                pass
+            return None
+
+        def _lru_put(_key: str, results: List[Dict[str, Any]]):
+            # Evict oldest if above cap
+            try:
+                if len(_FAISS_PDF_LRU_CACHE) >= max(8, _LRU_MAX):
+                    # drop ~10% oldest
+                    kts = sorted(((k, v[0]) for k, v in _FAISS_PDF_LRU_CACHE.items()), key=lambda x: x[1])
+                    drop = max(1, int(0.1 * len(kts)))
+                    for k, _ in kts[:drop]:
+                        _FAISS_PDF_LRU_CACHE.pop(k, None)
+            except Exception:
+                pass
+            _FAISS_PDF_LRU_CACHE[_key] = (float(_t.time()), list(results or []))
+
+        q_key = _lru_key(query)
+        if _is_qualified_anchor_query(query):
+            cached = _lru_get(q_key)
+            if cached:
+                try:
+                    logger.log_agent_progress("FAISS_PDF", "hybrid_cache_hit", f"pairs_n=0 ttl_s={int(_LRU_TTL_S)} len={len(cached)}")
+                except Exception:
+                    pass
+                # Return a sliced copy to respect caller top_k
+                cached_sorted = sorted(list(cached), key=lambda x: float(x.get("normalized_score", 0.0)), reverse=True)
+                return cached_sorted[:max(1, top_k)]
+    except Exception:
+        pass
+
+    # Bare‑Anchor‑Guard: skip heavy search for naked anchors like "§ 1" / "Art. 5"
+    try:
+        import re as _re
+        q = (query or "").strip()
+        is_bare_para = bool(_re.match(r"^§\s*\d+[a-zA-Z]?$", q))
+        is_bare_art = bool(_re.match(r"^(?:Art\.?\s*)\d+[a-zA-Z]?$", q, flags=_re.IGNORECASE))
+        if is_bare_para or is_bare_art:
+            # Build a small, targeted result set from anchor inventory and paragraph/title matches
+            out: list[dict] = []
+            try:
+                token = _re.sub(r"\s+", "", q)
+                inv = get_anchor_inventory()
+                # Prefer exact/startswith anchor matches
+                preferred = {a for a in inv if a.lower().startswith(token.lower())}
+            except Exception:
+                preferred = set()
+                token = _re.sub(r"\s+", "", q)
+            try:
+                docs = pdf_vector_store.documents or []
+                for d in docs:
+                    meta = getattr(d, "metadata", {}) or {}
+                    ch_type = meta.get("chunk_type", "")
+                    if ch_type not in ("anchor_window", "paragraph"):
+                        continue
+                    a = (meta.get("anchor") or "").strip()
+                    title = (meta.get("section_title") or "")
+                    score = 0.0
+                    if a and token and a.lower().startswith(token.lower()):
+                        score += 0.9
+                    if preferred and a in preferred:
+                        score += 0.2
+                    if not a and token and title.lower().startswith(token.lower()):
+                        score += 0.6
+                    if score <= 0.0:
+                        continue
+                    out.append({
+                        "content": d.page_content,
+                        "metadata": meta,
+                        "similarity_score": score,
+                        "normalized_score": min(1.0, score),
+                        "source": "pdf_anchor_guard",
+                        "chunk_id": meta.get("chunk_id", 0),
+                        "section_title": title,
+                        "chunk_type": ch_type,
+                    })
+                out.sort(key=lambda x: x.get("normalized_score", 0.0), reverse=True)
+                return out[:max(1, min(top_k, 8))]
+            except Exception:
+                # Fallback: run a very small FAISS search limited to tiny top_k
+                return search_pdf_faiss(q, top_k=max(1, min(6, top_k)))
+    except Exception:
+        pass
     dense = search_pdf_faiss(query, top_k * 2)
     sparse = search_pdf_sparse(query, top_k * 2)
     # Normalize scores per source and merge by chunk_id preference
@@ -1034,7 +1182,31 @@ def search_pdf_hybrid(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
     except Exception:
         pass
 
-    # Lightweight reranking: try CrossEncoder/BGE reranker, else cosine embedding fallback
+    # Lightweight reranking: use shared retrieval reranker loader (supports gemma2 trust_remote_code)
+    # Early‑Exit before reranker: strong anchor hit → skip reranking
+    try:
+        if out:
+            best = max(out, key=lambda x: float(x.get("normalized_score", 0.0)))
+            best_ns = float(best.get("normalized_score", 0.0))
+            best_type = str(best.get("chunk_type", ""))
+            if best_ns >= 0.92 and best_type in {"anchor_window", "paragraph"}:
+                try:
+                    logger.log_agent_progress("FAISS_PDF", "reranker_early_exit", f"best_ns={best_ns:.3f} type={best_type}")
+                except Exception:
+                    pass
+                out.sort(key=lambda x: x.get("normalized_score", 0.0), reverse=True)
+                # Cache for qualified anchors
+                try:
+                    import re as _re
+                    if _re.search(r"(Art\.?|§|ECLI:|CELEX:)", query, flags=_re.IGNORECASE):
+                        _lru_put(q_key, out)
+                        logger.log_agent_progress("FAISS_PDF", "hybrid_cache_store", f"len={len(out)}")
+                except Exception:
+                    pass
+                return out[:max(1, top_k)]
+    except Exception:
+        pass
+
     try:
         def _embed(txt: str) -> List[float]:
             try:
@@ -1044,59 +1216,64 @@ def search_pdf_hybrid(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
                 return []
 
         reranked = out
-        try:
-            # Try out-of-process reranking to avoid OpenMP duplication within main process
-            if int(RERANKER_IN_SUBPROCESS) == 1:
-                from mas_legislative.tools.retrieval import _get_reranker as _get_rk
-                rk = _get_rk()
-                if rk and hasattr(rk, "compute_score"):
-                    pairs = [(query, r.get("content", "")[:800]) for r in out[:max(top_k*2, int(PDF_RERANKER_TOPN))]]
-                    scores = rk.compute_score(pairs, normalize=True)
-                    tmp = list(zip(out[:len(scores)], scores))
-                    tmp.sort(key=lambda x: x[1], reverse=True)
-                    reranked = [r for (r, _) in tmp]
-                else:
-                    raise RuntimeError("subprocess reranker unavailable")
-            else:
-                # In-process fallback: BGE FlagReranker → CrossEncoder → cosine
-                from FlagEmbedding import FlagReranker  # type: ignore
-                # Apple Silicon: use_fp16 works via Metal-accelerated torch; falls back to CPU if needed
-                ce = FlagReranker(RERANKER_MODEL, use_fp16=True)
-                pairs = [(query, r.get("content", "")[:800]) for r in out[:max(top_k*2, int(PDF_RERANKER_TOPN))]]
-                scores = ce.compute_score(pairs, normalize=True)
-                tmp = list(zip(out[:len(scores)], scores))
-                tmp.sort(key=lambda x: x[1], reverse=True)
-                reranked = [r for (r, _) in tmp]
-        except Exception:
-            try:
-                from sentence_transformers import CrossEncoder  # type: ignore
-                ce = CrossEncoder(RERANKER_MODEL)
-                pairs = [(query, r.get("content", "")[:800]) for r in out[:max(top_k*2, int(PDF_RERANKER_TOPN))]]
-                scores = ce.predict(pairs)
+        from mas_legislative.tools.retrieval import _get_reranker as _get_rk
+        rk = _get_rk()
+        if rk is not None and (hasattr(rk, "compute_score") or hasattr(rk, "predict")):
+            # Reduce candidate pool for speed without large quality loss
+            pool_size = max(top_k * 2, int(PDF_RERANKER_TOPN))
+            pool_size = min(pool_size, 32)  # cap to 32
+            pairs = [(query, r.get("content", "")[:700]) for r in out[:pool_size]]  # 700 chars to reduce tokenization cost
+            _t0 = _t.time()
+            scores = None
+            if hasattr(rk, "compute_score"):
+                scores = rk.compute_score(pairs, normalize=True)
+            elif hasattr(rk, "predict"):
+                scores = rk.predict(pairs)
+            _dt_ms = int((_t.time() - _t0) * 1000)
+            if scores is not None and len(scores) > 0:
                 tmp = list(zip(out[:len(scores)], [float(s) for s in scores]))
                 tmp.sort(key=lambda x: x[1], reverse=True)
                 reranked = [r for (r, _) in tmp]
+            try:
+                logger.log_agent_output("FAISS_PDF", "reranker_telemetry", {"pairs_n": len(pairs or []), "reranker_ms": _dt_ms})
             except Exception:
-                # Fallback: cosine between query/content embeddings
+                pass
+        else:
+            # Fallback: cosine between query/content embeddings
+            try:
+                import numpy as _np
+                qv = _np.array(_embed(query), dtype=_np.float32)
+                qn = float(_np.linalg.norm(qv) + 1e-8)
+                scored = []
+                _pool = out[:max(top_k*2, int(PDF_RERANKER_TOPN))]
+                _t0 = _t.time()
+                for r in _pool:
+                    cv = _np.array(_embed(r.get("content", "")[:800]), dtype=_np.float32)
+                    cn = float(_np.linalg.norm(cv) + 1e-8)
+                    cos = float(_np.dot(qv, cv) / (qn * cn)) if qn > 0 and cn > 0 else 0.0
+                    scored.append((r, cos))
+                scored.sort(key=lambda x: x[1], reverse=True)
+                reranked = [r for (r, _) in scored]
                 try:
-                    import numpy as _np
-                    qv = _np.array(_embed(query), dtype=_np.float32)
-                    qn = float(_np.linalg.norm(qv) + 1e-8)
-                    scored = []
-                    for r in out[:max(top_k*2, int(PDF_RERANKER_TOPN))]:
-                        cv = _np.array(_embed(r.get("content", "")[:800]), dtype=_np.float32)
-                        cn = float(_np.linalg.norm(cv) + 1e-8)
-                        cos = float(_np.dot(qv, cv) / (qn * cn)) if qn > 0 and cn > 0 else 0.0
-                        scored.append((r, cos))
-                    scored.sort(key=lambda x: x[1], reverse=True)
-                    reranked = [r for (r, _) in scored]
+                    _dt_ms = int((_t.time() - _t0) * 1000)
+                    logger.log_agent_output("FAISS_PDF", "reranker_telemetry", {"pairs_n": len(_pool), "reranker_ms": _dt_ms})
                 except Exception:
-                    reranked = out
+                    pass
+            except Exception:
+                reranked = out
         out = reranked
     except Exception:
         pass
 
     out.sort(key=lambda x: x.get("normalized_score", 0.0), reverse=True)
+    # Store in LRU cache for qualified anchors
+    try:
+        import re as _re
+        if _re.search(r"(Art\.?|§|ECLI:|CELEX:)", query, flags=_re.IGNORECASE):
+            _lru_put(q_key, out)
+            logger.log_agent_progress("FAISS_PDF", "hybrid_cache_store", f"len={len(out)}")
+    except Exception:
+        pass
     return out[:max(1, top_k)]
 
 

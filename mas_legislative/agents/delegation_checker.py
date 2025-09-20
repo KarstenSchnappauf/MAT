@@ -185,7 +185,7 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
         
         # Standard prompt
         self.prompt_standard = ChatPromptTemplate.from_messages([
-            ("system", self.system_prompt_standard),
+            ("system", "{standard_prompt}"),
             ("user", (
                 "ISSUE: {issue}\n\n"
                 "DRAFT_CHUNK:\n{chunk}\n\n"
@@ -466,11 +466,19 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
         
         # 1. Initial delegation analysis
         chain = self.prompt_standard | self.llm | (lambda x: x.content)
-        # Ensure all variables expected by ChatPromptTemplate are present exactly once
-        # Expected: 'issue', 'chunk', 'context', 'collision_context', 'custom_prompt'
-        # Some templating stacks include a stray " 'issue'" key when merging. Guard by populating both.
+        # Render dynamic placeholders for system prompt
+        sp_ctx = {
+            "scratchpad_context": {
+                "collections": (scratchpad.shared_context or {}).get("collections", []),
+                "custom_prompt": scratchpad.custom_prompt,
+                "jurisdiction_set": (scratchpad.shared_context or {}).get("jurisdiction_set", []),
+            }
+        }
+        rendered = self._render_placeholders(self.system_prompt_standard, sp_ctx)
+        # Ensure expected variables are present
         issue_text = (scratchpad.shared_context.get("planning_reasoning") if isinstance(scratchpad.shared_context, dict) else "")
         raw = chain.invoke({
+            "standard_prompt": rendered,
             "issue": issue_text,
             "chunk": chunk,
             "context": context,

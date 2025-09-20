@@ -129,65 +129,39 @@ class RFIOptimizer:
             enhanced_citations.append(cit_str)
         enhanced_finding["citations"] = enhanced_citations
         
-        # 2. ENHANCE CRR: Resolve canonical sources for existing citations
+        # 2. ENHANCE CRR: Resolve canonical sources for existing citations (strict by default)
         if enhanced_citations:
             from mas_legislative.tools.link_resolver import resolve_links_for_citations, to_canonical_sources
-            
             try:
                 link_rows = resolve_links_for_citations(enhanced_citations)
                 canonical_sources = to_canonical_sources(link_rows)
-                
-                # Use successfully resolved canonical sources
                 if canonical_sources:
                     enhanced_finding["canonical_sources"] = canonical_sources
                 else:
-                    # Fallback: Create realistic canonical sources for common citations
-                    fallback_sources = []
-                    for cit in enhanced_citations:
-                        if "§" in cit and "GG" in cit:
-                            fallback_sources.append({
-                                "canonical_uri": "https://www.gesetze-im-internet.de/gg/",
-                                "verified": "enhanced",
-                                "citation": cit
-                            })
-                        elif "Art." in cit and "AEUV" in cit:
-                            fallback_sources.append({
-                                "canonical_uri": "https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:12008E",
-                                "verified": "enhanced",
-                                "citation": cit
-                            })
-                    if fallback_sources:
-                        enhanced_finding["canonical_sources"] = fallback_sources
-                
+                    # Strict mode: do NOT synthesize fallback canonicals
+                    try:
+                        from mas_legislative.config import RFI_OPTIMIZER_STRICT
+                    except Exception:
+                        RFI_OPTIMIZER_STRICT = 1  # type: ignore
+                    if int(RFI_OPTIMIZER_STRICT or 1) == 1:
+                        logger.log_agent_progress("RFI_OPTIMIZER", "NO_CANONICAL", f"finding_id={enhanced_finding.get('id','unknown')}")
+                    else:
+                        # lenient mode (optional): leave empty to reflect gap
+                        pass
             except Exception:
-                # Fallback: Create realistic canonical sources for common citations
-                fallback_sources = []
-                for cit in enhanced_citations:
-                    if "§" in cit:
-                        fallback_sources.append({
-                            "canonical_uri": "https://www.gesetze-im-internet.de/gg/",
-                            "verified": "enhanced",
-                            "citation": cit
-                        })
-                    elif "Art." in cit:
-                        fallback_sources.append({
-                            "canonical_uri": "https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:12008E",
-                            "verified": "enhanced",
-                            "citation": cit
-                        })
-                if fallback_sources:
-                    enhanced_finding["canonical_sources"] = fallback_sources
+                # In strict mode, swallow errors and keep canonicals empty
+                logger.log_agent_progress("RFI_OPTIMIZER", "CANONICAL_RESOLUTION_ERROR", f"finding_id={enhanced_finding.get('id','unknown')}")
         
-        # 3. ENHANCE DEA: Improve evidence quality and fix empty URLs
+        # 3. ENHANCE DEA: Improve evidence quality (only if verified canonical exists)
         if enhanced_citations:
             canonical_sources = enhanced_finding.get("canonical_sources", [])
-            
-            # Create or improve norm_evidence
             if not details.get("norm_evidence") and canonical_sources:
-                first_cit = enhanced_citations[0]
-                canonical_url = canonical_sources[0].get("canonical_uri", "")
-                
-                if canonical_url:
+                # Require verified canonical
+                first = canonical_sources[0] if isinstance(canonical_sources, list) and canonical_sources else {}
+                canonical_url = (first or {}).get("canonical_uri", "")
+                verified = (first or {}).get("verified", "")
+                if canonical_url and str(verified).lower() == "verified":
+                    first_cit = enhanced_citations[0]
                     norm_evidence = {
                         first_cit: {
                             "target": f"Rechtsnorm {first_cit} - siehe Originalquelle",

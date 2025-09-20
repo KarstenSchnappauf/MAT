@@ -434,6 +434,30 @@ class ExplainerAgent(BaseAgent):
         def _q(s: str) -> str:
             return f"\"*{s}*\""
 
+        # Helper: sanitize raw quotes from web/PDF to avoid tables/boilerplate
+        def _sanitize_quote(text: str) -> str:
+            import re as _re
+            t = (text or "").strip()
+            if not t:
+                return t
+            # Strip Markdown tables and placeholder tokens
+            lines_local = []
+            for ln in t.splitlines():
+                l = ln.strip()
+                if not l:
+                    continue
+                if l.startswith("|") and l.endswith("|"):
+                    continue
+                if "Zitiervorschläge" in l or "__paste__" in l or "__paste" in l:
+                    continue
+                lines_local.append(l)
+            t = " ".join(lines_local)
+            # Collapse whitespace
+            t = _re.sub(r"\s+", " ", t)
+            # Cap to 3 sentences
+            parts = _re.split(r"(?<=[.!?])\s+", t)
+            return " ".join(parts[:3]).strip()
+
         # Helper: extract first quotes and urls
         def _quotes_and_urls(det: Dict[str, Any]) -> List[tuple[str, str]]:
             out: List[tuple[str, str]] = []
@@ -494,20 +518,28 @@ class ExplainerAgent(BaseAgent):
 
         # Human‑readable, layman‑friendly reasoning synthesizer
         def _human_reasoning_for_finding(f: Dict[str, Any]) -> str:
+            """Generate a short, comprehensible Begründung using the agent LLM.
+
+            Policy:
+            - Always try to produce 2–4 full German sentences that explain the
+              conflict in plain language.
+            - Use ONLY the given finding context (issue, doctrine, citations,
+              evidence snippets). Do not invent facts or cite unknown norms.
+            - If the LLM is unavailable or an error occurs, fall back to a
+              deterministic heuristic using provided text/snippets.
+            """
             try:
                 det = f.get('details') or {}
-                # Prefer authored analyses from the finding itself
-                text = (
+
+                # 1) Build deterministic context that we can hand to the LLM
+                authored_text = (
                     det.get('detailed_analysis')
                     or det.get('constitutional_analysis')
                     or det.get('eu_law_analysis')
                     or f.get('explanation')
                     or ''
                 )
-                if text and text.strip():
-                    return _min3(text)
 
-                # Otherwise surface short evidence snippets directly from findings
                 snippet = ""
                 conf = det.get('conflicting_passages') or []
                 if isinstance(conf, list) and conf:
@@ -527,15 +559,65 @@ class ExplainerAgent(BaseAgent):
                     es = det.get('evidence_snippet') or {}
                     if isinstance(es, dict):
                         snippet = str(es.get('target') or '').strip()
+
+                citations = [str(c) for c in (f.get('citations') or [])][:3]
+                doctrine = ', '.join([str(d) for d in (f.get('doctrine') or [])])
+                hierarchy = str(
+                    f.get('hierarchy')
+                    or f.get('collision_type')
+                    or det.get('collision_type')
+                    or ''
+                )
+
+                # 2) Prefer an LLM-written, audience-friendly justification
+                try:
+                    if hasattr(self, 'llm') and self.llm is not None:
+                        from langchain.schema import SystemMessage, HumanMessage
+                        sys_msg = SystemMessage(content=(
+                            "Schreibe eine kurze, verständliche Begründung (2–4 Sätze) auf Deutsch. "
+                            "Erkläre präzise, warum ein Konflikt/Abweichung vorliegt und worin er liegt. "
+                            "Nutze nur die gegebenen Informationen. Nenne maßgebliche Normen in Klammern, "
+                            "z. B. (RL (EU) … Art. …; § …). Keine neuen Tatsachen, keine Disclaimer, keine Listen."
+                        ))
+                        user_payload = {
+                            "issue": (f.get('issue') or '').strip(),
+                            "doctrine": doctrine,
+                            "hierarchy": hierarchy,
+                            "citations": citations,
+                            "authored_text": (authored_text or '').strip(),
+                            "evidence_snippet": snippet,
+                        }
+                        usr_msg = HumanMessage(content=(
+                            "Kontext (JSON):\n" + json.dumps(user_payload, ensure_ascii=False)
+                        ))
+                        resp = self.llm.invoke([sys_msg, usr_msg])
+                        llm_text = (getattr(resp, 'content', '') or '').strip()
+                        if llm_text:
+                            return _min3(llm_text, (f.get('issue') or ''))
+                except Exception:
+                    # Fall through to heuristic fallback below
+                    pass
+
+                # 3) Heuristic fallback when LLM is unavailable
+                if authored_text and authored_text.strip():
+                    return _min3(authored_text)
                 if snippet:
-                    return snippet[:240]
-
-                # Last resort: show first citation string only (still purely from findings)
-                cits = [str(c) for c in (f.get('citations') or [])]
-                if cits:
-                    return cits[0]
-
-                return ""
+                    return _snippet_text(snippet)
+                if citations:
+                    # Construct a minimal, human‑readable justification from available fields
+                    issue_text = (f.get('issue') or '').strip()
+                    parts: List[str] = []
+                    if issue_text:
+                        parts.append(f"Der Befund beschreibt: {issue_text}.")
+                    else:
+                        parts.append("Es wurde eine potenzielle Abweichung zwischen den herangezogenen Normen festgestellt.")
+                    parts.append("Maßgebliche Normen: " + ", ".join(citations) + ".")
+                    if doctrine:
+                        parts.append("Rechtsprinzip: " + doctrine + ".")
+                    elif hierarchy:
+                        parts.append("Einordnung: " + hierarchy + ".")
+                    return " ".join(parts)
+                return "Eine nachvollziehbare Begründung konnte aus den vorhandenen Daten nicht sicher extrahiert werden."
             except Exception:
                 return _min3((f.get('explanation') or ''), '')
 
@@ -621,20 +703,67 @@ class ExplainerAgent(BaseAgent):
         def _sev(f):
             m = {"critical":4, "high":3, "medium":2, "low":1, "info":0, "error":3}
             return m.get(str(f.get('severity','')).lower(), 1)
-        # Deduplicate by (normalized issue + first citation) before slicing
+        # Safe title‑case helper used across rendering
+        def _title(text: str) -> str:
+            try:
+                s = (text or "").strip()
+                if not s:
+                    return ""
+                # Title‑case but keep legal tokens intact
+                import re as _re
+                # Split on non‑alphanum to avoid mangling Art./§/ECLI tokens
+                parts = _re.split(r"(\W+)", s)
+                out = []
+                for p in parts:
+                    if _re.match(r"^(Art\.|§|ECLI:|CELEX:|VO\s*\(EU\)|RL\s*\(EU\))", p, flags=_re.IGNORECASE):
+                        out.append(p)
+                    else:
+                        out.append(p.title())
+                return "".join(out)
+            except Exception:
+                return text
+        # Deduplicate and cluster near-duplicates by (issue fingerprint + first norm + doctrine)
         def _dedupe(lst: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-            seen: set[str] = set()
-            out: List[Dict[str, Any]] = []
+            import re as _re, hashlib as _hl
+            def _sig(it: Dict[str, Any]) -> str:
+                issue = (str(it.get('issue') or '').strip().lower())
+                issue = _title(_re.sub(r"\s+", " ", issue))
+                first_cit = ''
+                if isinstance(it.get('citations'), list) and it.get('citations'):
+                    first_cit = str((it.get('citations') or [''])[0]).lower()
+                doctrine = ''
+                docs = it.get('doctrine') or []
+                if isinstance(docs, list) and docs:
+                    doctrine = ','.join([str(x).lower() for x in docs])
+                key = issue + '|' + first_cit + '|' + doctrine
+                return _hl.sha1(key.encode('utf-8')).hexdigest()[:12]
+            seen: dict[str, Dict[str, Any]] = {}
+            counts: dict[str, int] = {}
             for it in lst:
                 try:
-                    issue_norm = (str(it.get('issue') or '').strip().lower())[:200]
-                    first_cit = ''
-                    if it.get('citations'):
-                        first_cit = str((it.get('citations') or [''])[0]).lower()
-                    k = issue_norm + '|' + first_cit
-                    if k in seen:
-                        continue
-                    seen.add(k)
+                    k = _sig(it)
+                    if k not in seen:
+                        seen[k] = it
+                        counts[k] = 1
+                    else:
+                        counts[k] = counts.get(k, 1) + 1
+                        # keep highest confidence version
+                        try:
+                            if float(it.get('confidence', 0.0) or 0.0) > float(seen[k].get('confidence', 0.0) or 0.0):
+                                seen[k] = it
+                        except Exception:
+                            pass
+                except Exception:
+                    # fallback: keep item
+                    seen[_hl.sha1(str(id(it)).encode()).hexdigest()[:12]] = it
+            # annotate cluster_count for rendering (optional)
+            out: List[Dict[str, Any]] = []
+            for k, it in seen.items():
+                try:
+                    det = it.get('details') or {}
+                    if isinstance(det, dict):
+                        det['cluster_count'] = int(counts.get(k, 1))
+                        it['details'] = det
                 except Exception:
                     pass
                 out.append(it)
@@ -690,7 +819,13 @@ class ExplainerAgent(BaseAgent):
             lines.append(f"# {os.path.basename(title) if title else 'Bericht gemäß Benutzerauftrag'}")
         lines.append("## Meta")
         lines.append(f"- Zeitpunkt: {now}")
-        mode = 'detailed' if os.getenv('MAS_RETRIEVAL_MODE','standard')=='detailed' else 'standard'
+        # Prefer runtime state-provided mode over environment; fallback to env if absent
+        try:
+            runtime_mode = os.getenv('RUNTIME_RETRIEVAL_MODE', '').strip().lower()
+        except Exception:
+            runtime_mode = ''
+        env_mode = os.getenv('MAS_RETRIEVAL_MODE','standard').strip().lower()
+        mode = runtime_mode or env_mode
         lines.append(f"- Modus: {mode}")
         ver = os.getenv("MAS_VERSION", "v0.1")
         lines.append(f"- Version: {ver}")
@@ -952,7 +1087,7 @@ class ExplainerAgent(BaseAgent):
                     lines_nc.append(f"### 2.{i} {de_tok} vs. {eu_tok}")
                     reasoning = _human_reasoning_for_finding(f)
                     if reasoning:
-                        rk = reasoning.strip().lower()[:220]
+                        rk = _title(reasoning.strip().lower())
                         if rk in seen_reason_keys:
                             # Skip duplicate reasoning entries to avoid repetitive 2.x items
                             lines_nc.pop()  # remove the just-added heading
@@ -964,7 +1099,9 @@ class ExplainerAgent(BaseAgent):
                     qurls = _quotes_and_urls(det)
                     for q, u in qurls[:2]:
                         if q:
-                            lines_nc.append("- Original: " + (_q(q) + (f" ({u})" if u else "")))
+                            oq = _sanitize_quote(q)
+                            if oq:
+                                lines_nc.append("- Original: " + (_q(oq) + (f" ({u})" if u else "")))
                 return lines_nc
 
             def _render_de_bundes_spannungen(findings: List[Dict[str, Any]]) -> List[str]:
@@ -1068,7 +1205,7 @@ class ExplainerAgent(BaseAgent):
                                     reasoning = (reasoning or '') + add
                         except Exception:
                             pass
-                        block.append(f"#### {title.split()[0]}‑{idx} {(f.get('issue') or '')[:140]}")
+                        block.append(f"#### {title.split()[0]}‑{idx} {_title(f.get('issue') or '')}")
                         try:
                             _c = f.get('confidence', 0.0)
                             _c = 0.0 if _c is None else float(_c)
@@ -1080,7 +1217,9 @@ class ExplainerAgent(BaseAgent):
                         if quotes:
                             for q, u in quotes[:2]:
                                 if q:
-                                    block.append("- Original: " + (_q(q) + (f" ({u})" if u else "")))
+                                    oq = _sanitize_quote(q)
+                                    if oq:
+                                        block.append("- Original: " + (_q(oq) + (f" ({u})" if u else "")))
                         if f.get('doctrine'):
                             block.append(f"- Rechtsprinzip/Doctrines: {', '.join([str(d) for d in f.get('doctrine')])}")
                         # Per Anforderung: kein Remedy im Konflikt-Abschnitt ausgeben
@@ -1125,7 +1264,9 @@ class ExplainerAgent(BaseAgent):
                     if qurl:
                         q, u = qurl[0]
                         if q:
-                            block.append("- Original: " + (_q(q) + (f" ({u})" if u else "")))
+                            oq = _sanitize_quote(q)
+                            if oq:
+                                block.append("- Original: " + (_q(oq) + (f" ({u})" if u else "")))
                 return block
 
             def _render_rights_and_eu() -> List[str]:
@@ -1187,7 +1328,7 @@ class ExplainerAgent(BaseAgent):
                             url = str(it.get('url') or '').strip()
                             summ = str(it.get('summary') or '').strip()
                             if summ:
-                                out.append(f"- {title} ({url}) — {summ[:240]}")
+                                out.append(f"- {title} ({url}) — {_snippet_text(summ)}")
                             else:
                                 out.append(f"- {title} ({url})")
                     else:
@@ -1366,7 +1507,7 @@ class ExplainerAgent(BaseAgent):
                 det = f.get('details') or {}
                 quotes = _quotes_and_urls(det)
                 reasoning = _human_reasoning_for_finding(f)
-                lines.append(f"#### {title.split()[0]}‑{idx} {(f.get('issue') or '')[:140]}")
+                lines.append(f"#### {title.split()[0]}‑{idx} {_title(f.get('issue') or '')}")
                 try:
                     _cf = f.get('confidence', 0.0)
                     _cf = 0.0 if _cf is None else float(_cf)
@@ -1378,7 +1519,9 @@ class ExplainerAgent(BaseAgent):
                 if quotes:
                     for q, u in quotes[:2]:
                         if q:
-                            lines.append("- Original: " + (_q(q) + (f" ({u})" if u else "")))
+                            oq = _sanitize_quote(q)
+                            if oq:
+                                lines.append("- Original: " + (_q(oq) + (f" ({u})" if u else "")))
                 if f.get('doctrine'):
                     lines.append(f"- Rechtsprinzip/Doctrines: {', '.join([str(d) for d in f.get('doctrine')])}")
                 if f.get('remedy'):
@@ -1423,7 +1566,9 @@ class ExplainerAgent(BaseAgent):
                 if qurl:
                     q, u = qurl[0]
                     if q:
-                        lines.append("- Original: " + (_q(q) + (f" ({u})" if u else "")))
+                        oq = _sanitize_quote(q)
+                        if oq:
+                            lines.append("- Original: " + (_q(oq) + (f" ({u})" if u else "")))
         else:
             lines.append("- Keine expliziten Lückenbefunde identifiziert. Falls erwartet, prüfen Sie die Retrieval-Konfiguration und die Klassifikation der Findings.")
 
@@ -1863,9 +2008,13 @@ class ExplainerAgent(BaseAgent):
                 if quote:
                     q = f"\"*{quote}*\""
                     if url:
-                        lines.append(f"- Original: {q} ({url})")
+                        oq = _sanitize_quote(q)
+                        if oq:
+                            lines.append(f"- Original: {oq} ({url})")
                     else:
-                        lines.append(f"- Original: {q}")
+                        oq = _sanitize_quote(q)
+                        if oq:
+                            lines.append(f"- Original: {oq}")
                 return "\n".join(lines)
 
             def _emit_block(title: str, start_row: int, end_row: int) -> List[str]:
@@ -2219,7 +2368,7 @@ class ExplainerAgent(BaseAgent):
                 trace_id = det.get('trace_id', '')
                 ov = trail[0].get('overlap_score', 0.0)
                 lbl = _label(float(ov))
-                issue = (f.get('issue','') or '')[:160]
+                issue = _title(f.get('issue','') or '')
                 lines.append(f"- [{trace_id}] {issue} — sprachliche Nähe zur Quelle: {ov:.2f} ({lbl})")
                 count += 1
                 if count >= 10:
@@ -2600,7 +2749,7 @@ class ExplainerAgent(BaseAgent):
             # Deduplicate compact explanations to avoid repeated filler blocks
             def _sig(text: str) -> str:
                 t = re.sub(r"\s+", " ", (text or "").strip().lower())
-                return t[:220]
+                return _title(t)
             def _take_text(f):
                 if not isinstance(f, dict):
                     return ""
@@ -2668,7 +2817,7 @@ class ExplainerAgent(BaseAgent):
                     continue
                 fac = cm.get("factors") or {}
                 rows.append((
-                    (f.get("issue", "") or "")[:48],
+                    _title(f.get("issue", "") or ""),
                     f.get("confidence", 0.0),
                     round(float(fac.get("source_quality", 0.0)), 2),
                     round(float(fac.get("reasoning_consistency", 0.0)), 2),
@@ -2685,7 +2834,7 @@ class ExplainerAgent(BaseAgent):
             for f in data[:12]:
                 cm = f.get("confidence_metrics") or {}
                 fac = cm.get("factors") or {}
-                title = (f.get("issue", "") or "")[:48]
+                title = _title(f.get("issue", "") or "")
                 conf = float(f.get("confidence", 0.0))
                 src = float(fac.get("source_quality", 0.0) or 0.0)
                 rea = float(fac.get("reasoning_consistency", 0.0) or 0.0)
@@ -2719,7 +2868,7 @@ class ExplainerAgent(BaseAgent):
                         continue
                     lines.append(f"- {label.upper()}: ")
                     for x in arr[:3]:
-                        title = (x.get("issue", "") or "")[:140]
+                        title = _title(x.get("issue", "") or "")
                         conf = x.get("confidence", 0.0)
                         cites = ", ".join((x.get("citations") or [])[:2])
                         lines.append(f"  - {title} (conf {conf:.2f}) — {cites}")
@@ -3110,5 +3259,7 @@ class ExplainerAgent(BaseAgent):
             if t.endswith("```"):
                 t = t[:-3].strip()
             return t
+
+        # (clipping utilities are defined within render_structured_report; nothing to do here)
         except Exception:
             return text

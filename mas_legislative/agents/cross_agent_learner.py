@@ -8,6 +8,7 @@ collective performance and reduce redundancy.
 
 import json
 import logging
+import os
 from typing import Dict, List, Any, Optional, Tuple
 from datetime import datetime, timedelta
 from collections import defaultdict, Counter
@@ -92,6 +93,19 @@ class CrossAgentLearner(BaseAgent):
         
         # Load existing learning data if available
         self._load_learning_data()
+        # Option B: Restore persisted learning snapshot from procedural memory
+        try:
+            mem = self._memory()
+            persisted = mem.procedural.get("cal/learning_memory", {}) or {}
+            if isinstance(persisted, dict) and persisted:
+                self._merge_learning_memory(persisted)
+                logger.log_agent_progress(self.agent_name, "learning_memory_restored", {
+                    "successful_strategies": len((self.learning_memory.get("successful_strategies") or {}).keys()),
+                    "failure_patterns": len((self.learning_memory.get("failure_patterns") or {}).keys()),
+                    "agents": len((self.learning_memory.get("agent_performance") or {}).keys())
+                })
+        except Exception:
+            pass
     
     def analyze_agent_performance(self, agent_name: str, findings: List[Finding], 
                                 context: Dict[str, Any]) -> Dict[str, Any]:
@@ -137,6 +151,26 @@ class CrossAgentLearner(BaseAgent):
         # Persist to long-term semantic + episodic memory
         try:
             self._persist_learning_to_memory(agent_name, findings, analysis_result)
+        except Exception:
+            pass
+        # Persist snapshot to procedural memory for reuse by future CAL instances
+        try:
+            mem = self._memory()
+            mem.procedural.set("cal/learning_memory", self.learning_memory)
+            logger.log_agent_progress(self.agent_name, "learning_memory_snapshot", {
+                "successful_strategies": len((self.learning_memory.get("successful_strategies") or {}).keys()),
+                "failure_patterns": len((self.learning_memory.get("failure_patterns") or {}).keys()),
+                "agents": len((self.learning_memory.get("agent_performance") or {}).keys())
+            })
+        except Exception:
+            pass
+        # Decrement bootstrap runs after each analysis
+        try:
+            mem = self._memory()
+            runs_left = int(mem.procedural.get("cal/bootstrap_runs_left", 0) or 0)
+            if runs_left > 0:
+                mem.procedural.set("cal/bootstrap_runs_left", max(0, runs_left - 1))
+                logger.log_agent_progress(self.agent_name, "bootstrap_progress", {"runs_left": max(0, runs_left - 1)})
         except Exception:
             pass
         
@@ -217,10 +251,25 @@ class CrossAgentLearner(BaseAgent):
                 return getattr(f, key, default)
             except Exception:
                 return default
+        # Dynamic success threshold (bootstrapping)
+        try:
+            default_tau = 0.7
+            boot_tau = float(os.getenv("CAL_BOOTSTRAP_CONF", "0.6"))
+            boot_runs = int(os.getenv("CAL_BOOTSTRAP_RUNS", "0"))
+            mem = self._memory()
+            runs_left = mem.procedural.get("cal/bootstrap_runs_left", None)
+            if runs_left is None:
+                runs_left = boot_runs
+                mem.procedural.set("cal/bootstrap_runs_left", runs_left)
+            runs_left = int(runs_left or 0)
+            tau = boot_tau if runs_left > 0 else default_tau
+        except Exception:
+            tau = 0.7
+
         for finding in findings:
             conf = _get(finding, 'confidence', 0.0) or 0.0
             cits = _get(finding, 'citations', []) or []
-            if (isinstance(conf, (int, float)) and conf > 0.7 and isinstance(cits, list) and len(cits) > 0):
+            if (isinstance(conf, (int, float)) and conf > tau and isinstance(cits, list) and len(cits) > 0):
                 
                 pattern = {
                     "type": "high_confidence_with_citations",

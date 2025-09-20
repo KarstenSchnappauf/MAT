@@ -280,6 +280,15 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
             verified = row.get("verified", "")
             
             quality = 0.0
+            try:
+                from mas_legislative.config import CRR_STRICT
+            except Exception:
+                CRR_STRICT = 1  # type: ignore
+            # Strict policy: only fully verified canonicals contribute
+            if int(CRR_STRICT or 1) == 1:
+                if str(verified).lower() != "verified":
+                    crr_scores.append(0.0)
+                    continue
             if domain in OFFICIAL_DOMAINS:
                 # Base score for official domain
                 if domain in ["www.gesetze-im-internet.de", "gesetze-im-internet.de"]:
@@ -297,11 +306,12 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
                 if len(uri.split('/')) > 4:  # More specific than base domain
                     quality = min(1.0, quality + 0.05)
                 
-                # Penalty for unverified sources
-                if verified in ["fallback", "forced"]:
-                    quality *= 0.8
-                elif verified == "enhanced":
-                    quality *= 0.9
+                # In non-strict mode, penalize enhanced/fallback; in strict we already filtered above
+                if int(CRR_STRICT or 1) != 1:
+                    if verified in ["fallback", "forced"]:
+                        quality *= 0.8
+                    elif verified == "enhanced":
+                        quality *= 0.9
                 # verified == "verified" gets no penalty
             else:
                 # Non-official domain gets low score
@@ -646,6 +656,16 @@ def append_rfi_csv(csv_path: str, meta: Dict[str, Any], metrics: Dict[str, float
         "HY",
         "RR",
         "RFI",
+        # Memory & efficiency telemetry
+        "mem_hit",
+        "mem_tokens",
+        "mem_domains",
+        "mem_prompts",
+        "mem_writes_ep",
+        "mem_writes_sem",
+        "deep_web_calls",
+        "qdrant_calls",
+        "runtime_min",
         # Config fields
         "mode_active",
         "enable_pdf_faiss",
@@ -656,6 +676,42 @@ def append_rfi_csv(csv_path: str, meta: Dict[str, Any], metrics: Dict[str, float
         "config_hash",
         "config_json",
     ]
+
+    # Best-effort memory/efficiency snapshot from logger/supervisor
+    mem_hit = 0
+    mem_tokens = 0
+    mem_domains = 0
+    mem_prompts = 0
+    mem_writes_ep = 0
+    mem_writes_sem = 0
+    deep_web_calls = 0
+    qdrant_calls = 0
+    runtime_min = 0.0
+    try:
+        # Aggregate supervisor counters
+        from mas_legislative.utils import supervisor as _sup  # type: ignore
+        tot = _sup.totals_all()
+        deep_web_calls = int(tot.get("deep_web_calls", 0))
+        qdrant_calls = int(tot.get("qdrant_calls", 0))
+    except Exception:
+        pass
+    try:
+        # Pull latest memory telemetry from logger (lightweight):
+        # We don't have a global store; infer from meta if provided
+        mem = meta.get("memory_metrics", {}) if isinstance(meta, dict) else {}
+        mem_hit = int(bool(mem.get("hit"))) if mem else mem_hit
+        mem_tokens = int(mem.get("tokens", 0) or 0)
+        mem_domains = int(mem.get("canon", 0) or 0)
+        mem_prompts = int(mem.get("priors", 0) or 0)
+        mem_writes_ep = int(mem.get("writes_ep", 0) or 0)
+        mem_writes_sem = int(mem.get("writes_sem", 0) or 0)
+    except Exception:
+        pass
+    try:
+        # Runtime from meta if passed by caller
+        runtime_min = float(meta.get("runtime_min", 0.0) or 0.0)
+    except Exception:
+        runtime_min = 0.0
 
     new_row = {
         "timestamp": meta.get("timestamp", ""),
@@ -670,6 +726,16 @@ def append_rfi_csv(csv_path: str, meta: Dict[str, Any], metrics: Dict[str, float
         "HY": metrics.get("HY", 0.0),
         "RR": metrics.get("RR", 0.0),
         "RFI": metrics.get("RFI", 0.0),
+        # memory/efficiency snapshot
+        "mem_hit": mem_hit,
+        "mem_tokens": mem_tokens,
+        "mem_domains": mem_domains,
+        "mem_prompts": mem_prompts,
+        "mem_writes_ep": mem_writes_ep,
+        "mem_writes_sem": mem_writes_sem,
+        "deep_web_calls": deep_web_calls,
+        "qdrant_calls": qdrant_calls,
+        "runtime_min": runtime_min,
         "mode_active": mode_active,
         "enable_pdf_faiss": enable_pdf_faiss,
         "pdf_reranker_topn": pdf_reranker_topn,

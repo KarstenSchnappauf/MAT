@@ -220,38 +220,62 @@ def _pdf_law_hint_from_env() -> str:
     return ""
 
 def _should_use_hyde(query: str) -> bool:
+    """Decide whether to apply HyDE with agent- and law-hint aware gating.
+
+    More conservative than before: require a valid law hint for anchors and
+    optionally restrict by agent allowlist.
+    """
     # Global force switch
     try:
         if str(os.getenv("HYDE_FORCE", "0")) == "1":
             return True
     except Exception:
         pass
+
     if not ENABLE_HYDE:
         return False
+
     q = (query or "").strip()
-    
-    # ENHANCED HyDE activation for RFI improvement
-    # 1. Original bare anchor logic
-    if HYDE_TRIGGER_BARE_ANCHOR_ONLY and _looks_like_bare_anchor(q):
-        return True
-    
-    # 2. FORCE HyDE for legal queries to improve HY score
-    # Activate for ANY query containing legal markers
+
+    # Agent allowlist (optional)
+    try:
+        agent_tag = _current_agent_tag() or ""
+        allowlist = [a.strip() for a in (os.getenv("HYDE_AGENT_ALLOWLIST", "").upper()).split(",") if a.strip()]
+        if allowlist and (agent_tag.upper() not in allowlist):
+            return False
+    except Exception:
+        pass
+
+    # Law-hint requirement for anchors
+    try:
+        import re as _re
+        law_hint = _infer_law_hint_from_context(q, None)
+        require_hint = int(os.getenv("HYDE_REQUIRE_VALID_HINT", "1")) == 1
+        is_par = bool(_re.search(r"\b§\s*\d+", q))
+        is_art = bool(_re.search(r"\bart\.", q, flags=_re.IGNORECASE))
+        is_de_abbr = bool(_re.fullmatch(r"[A-ZÄÖÜ]{2,6}", law_hint or "")) and law_hint not in {"EU", "VO", "RL"}
+        is_eu_ok = law_hint in {"AEUV", "TFEU"}
+
+        if require_hint and (is_par or is_art) and not law_hint:
+            return False
+        if is_par and int(os.getenv("HYDE_PARAGRAPH_REQUIRE_DE_HINT", "1")) == 1 and not is_de_abbr:
+            return False
+        if is_art and int(os.getenv("HYDE_ARTICLE_REQUIRE_HINT", "1")) == 1 and not (is_eu_ok or is_de_abbr):
+            return False
+    except Exception:
+        pass
+
+    # Legal markers → eligible, otherwise conservative
     legal_markers = ["§", "Art.", "Artikel", "Abs.", "Satz", "Rn.", "Randnummer"]
-    if any(marker in q for marker in legal_markers):
+    has_marker = any(marker in q for marker in legal_markers)
+    if has_marker:
         return True
-    
-    # 3. Activate for queries without clear law hints
-    has_law_hint = any(hint in q for hint in ["KSG", "BSIG", "GG", "AEUV", "TFEU", "ECLI:", "CELEX:"])
-    if not has_law_hint and len(q) > 10:
-        return True
-    
-    # 4. Allow for general queries (expanded from original conservative approach)
+
+    # Optional general allowance (kept conservative)
     if HYDE_ALLOW_GENERAL and len(q) <= 48 and not any(tok in q.lower() for tok in ["ecli:", "celex:"]):
         return True
-    
-    # 5. Default: activate HyDE broadly to maximize HY yield
-    return len(q) > 3
+
+    return False
 
 def _generate_hyde_passage(query: str, law_hint: str = "") -> str:
     """Generate a short hypothetical passage for HyDE. Never used as evidence; embedding only.
@@ -262,7 +286,8 @@ def _generate_hyde_passage(query: str, law_hint: str = "") -> str:
     try:
         sys_prompt = (
             "Erzeuge einen sehr kurzen, neutralen Gesetzesabschnitt (1–2 Sätze), der die Anfrage semantisch präzisiert. "
-            "Kein Zitat, keine URL, keine Quelle. Verwende, wenn möglich, neutrale Formulierungen und ggf. typische Begriffe des Gesetzes."
+            "Kein Zitat, keine URL, keine Quelle. Verwende nur Begriffe, die zu dem angegebenen Gesetzeskontext passen. "
+            "Erfinde keine neuen Gesetze oder Rechtsmaterien."
         )
         user_prompt = query
         if law_hint:
@@ -506,9 +531,23 @@ def _expand_query_intelligently(query: str, query_type: str,
         m = _re.search(r"(Art\.?\s*\d+[a-zA-Z]*|§\s*\d+[a-zA-Z]*)(?:\s*Abs\.?\s*\d+)?(?:\s*(?:Satz|S\.)\s*\d+)?", query, flags=_re.IGNORECASE)
         if m:
             anchor = m.group(0).strip()
-            # If we have a law hint, issue exactly ONE qualified query
+            # If we have a law hint, issue exactly ONE qualified query (only DE law abbr for §; never generic EU tokens)
             if law_hint:
-                expanded_queries.append(f"{anchor} {law_hint}")
+                import re as _re
+                # Treat as DE law abbr when 2–6 uppercase letters and not in generic EU markers
+                is_de_abbr = bool(_re.fullmatch(r"[A-ZÄÖÜ]{2,6}", law_hint)) and law_hint not in {"EU", "AEUV", "TFEU", "VO", "RL"}
+                # For § anchors require a DE abbreviation; for Art. allow AEUV/TFEU but not plain 'EU'
+                if anchor.startswith("§"):
+                    if is_de_abbr:
+                        expanded_queries.append(f"{anchor} {law_hint}")
+                    else:
+                        expanded_queries.append(query)
+                else:
+                    # Art. case: allow AEUV/TFEU; ignore bare 'EU'
+                    if law_hint in {"AEUV", "TFEU"} or is_de_abbr:
+                        expanded_queries.append(f"{anchor} {law_hint}")
+                    else:
+                        expanded_queries.append(query)
             else:
                 # fallback: keep original only
                 expanded_queries.append(query)
@@ -638,13 +677,158 @@ def _expand_query_intelligently(query: str, query_type: str,
 
 def _get_reranker():
     global _reranker
+    # Avoid repeated heavy import attempts in one process
     if _reranker is not None:
         return _reranker
     if not ENABLE_RERANKER:
         logger.log_agent_progress("RETRIEVAL", "Reranker disabled by config; falling back to score-sorted results")
         return None
+    # Fast path: if we previously marked as unavailable, skip attempts
     try:
-        # Prefer FlagEmbedding BGE reranker
+        if bool(globals().get("_RERANKER_UNAVAILABLE", False)):
+            return None
+    except Exception:
+        pass
+    try:
+        # Prefer FlagEmbedding loaders; handle Gemma2 lightweight reranker explicitly
+        if any(tok in (RERANKER_MODEL or "").lower() for tok in ["gemma2", "v2.5"]):
+            try:
+                # Compatibility shim: some FlagEmbedding Gemma2 integrations expect symbols that
+                # are absent in certain transformers versions. Define placeholders if missing.
+                try:
+                    from transformers.models.gemma2 import modeling_gemma2 as _mg  # type: ignore
+                    if not hasattr(_mg, "GEMMA2_START_DOCSTRING"):
+                        _mg.GEMMA2_START_DOCSTRING = ""  # type: ignore[attr-defined]
+                    if not hasattr(_mg, "GEMMA2_INPUTS_DOCSTRING"):
+                        _mg.GEMMA2_INPUTS_DOCSTRING = ""  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+                from FlagEmbedding import LightWeightFlagLLMReranker  # type: ignore
+
+                def _parse_int_list(val: str | None, default: list[int]) -> list[int]:
+                    if not val:
+                        return default
+                    try:
+                        out = [int(v.strip()) for v in val.split(",") if v.strip()]
+                        return out or default
+                    except Exception:
+                        return default
+
+                compress_layers = _parse_int_list(os.getenv("GEMMA_RERANKER_COMPRESS_LAYERS"), [24, 40])
+                cutoff_layers = _parse_int_list(os.getenv("GEMMA_RERANKER_CUTOFF_LAYERS"), [28])
+                compress_ratio = int(os.getenv("GEMMA_RERANKER_COMPRESS_RATIO", "2") or 2)
+                # Slightly larger default batch for speed; safe on MPS/CPU
+                batch_size = max(1, int(os.getenv("GEMMA_RERANKER_BATCH_SIZE", "4") or 4))
+                max_length = int(os.getenv("GEMMA_RERANKER_MAX_LENGTH", "1024") or 1024)
+
+                device = "cpu"
+                use_fp16 = False
+                try:
+                    import torch  # type: ignore
+                    if hasattr(torch, "cuda") and torch.cuda.is_available():
+                        device = "cuda"
+                        use_fp16 = True
+                    elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+                        device = "mps"
+                        use_fp16 = False
+                except Exception:
+                    device = "cpu"
+                    use_fp16 = False
+
+                # FlagEmbedding expects devices like ["cuda:0"] (GPU) or ["mps"] (Apple); use ["cpu"] otherwise
+                if device == "cuda":
+                    _devices = ["cuda:0"]
+                elif device == "mps":
+                    _devices = ["mps"]
+                else:
+                    _devices = ["cpu"]
+
+                # Instantiate with safe defaults; some upstream versions assume non-None values
+                backend = LightWeightFlagLLMReranker(
+                    RERANKER_MODEL,
+                    devices=_devices,
+                    trust_remote_code=True,
+                    use_fp16=use_fp16,
+                    batch_size=batch_size,
+                    max_length=max_length,
+                    cutoff_layers=cutoff_layers,
+                    compress_layers=compress_layers,
+                    compress_ratio=compress_ratio,
+                )
+
+                class _GemmaLightweightWrapper:
+                    def __init__(self, inner):
+                        self.inner = inner
+
+                    def __getattr__(self, item):
+                        return getattr(self.inner, item)
+
+                    def compute_score(self, pairs, normalize: bool = True):
+                        # Coerce input to expected [[query, doc], ...] format
+                        try:
+                            _pairs: list[list[str]] = []
+                            for qp in (pairs or []):
+                                if isinstance(qp, (list, tuple)) and len(qp) == 2:
+                                    _pairs.append([str(qp[0] or ""), str(qp[1] or "")])
+                                else:
+                                    # Best-effort: skip malformed entries
+                                    continue
+                        except Exception:
+                            _pairs = [[str(pairs[0] or ""), str(pairs[1] or "")]] if isinstance(pairs, (list, tuple)) and len(pairs) == 2 else []
+                        # Apply Gemma2 lightweight compression settings at call time
+                        try:
+                            # micro-optimization: shorter passages reduce tokenization and speed up
+                            _pairs2 = [[q, p[:700]] for q, p in _pairs]
+                            scores = self.inner.compute_score(
+                                _pairs2,
+                                cutoff_layers=cutoff_layers,
+                                compress_ratio=compress_ratio,
+                                compress_layers=compress_layers,
+                            )
+                        except TypeError:
+                            # Older versions may not support named params → try positional (pairs first)
+                            scores = self.inner.compute_score(_pairs2)
+                        except TypeError as e:
+                            # Fallback shim: re-tokenize to ensure position embeddings are produced upstream
+                            try:
+                                from transformers import AutoTokenizer  # type: ignore
+                                tok = AutoTokenizer.from_pretrained(RERANKER_MODEL, trust_remote_code=True)
+                                _pairs2 = [[tok.decode(tok(_q, _p, truncation=True, max_length=max_length)["input_ids"]) for _q, _p in _pairs][0]] if _pairs else []
+                                scores = self.inner.compute_score(_pairs)
+                            except Exception:
+                                raise e
+
+                        # Ensure list return type
+                        try:
+                            if isinstance(scores, (int, float)):
+                                scores = [float(scores)]
+                            elif not isinstance(scores, (list, tuple)):
+                                scores = [float(scores)]
+                            else:
+                                scores = [float(s) for s in scores]
+                        except Exception:
+                            scores = scores if isinstance(scores, list) else [scores]
+                        # Optional normalization to [0,1] for consistency with other rerankers
+                        if not normalize:
+                            return scores
+                        try:
+                            lo, hi = (min(scores), max(scores)) if scores else (0.0, 0.0)
+                            rng = (hi - lo) or 1.0
+                            return [float((s - lo) / rng) for s in scores]
+                        except Exception:
+                            return scores
+
+                _reranker = _GemmaLightweightWrapper(backend)
+                logger.log_agent_progress(
+                    "RETRIEVAL",
+                    f"Loaded Gemma2 lightweight reranker: {RERANKER_MODEL} (device={device}, batch={batch_size}, cutoff_layers={cutoff_layers}, compress_layers={compress_layers}, compress_ratio={compress_ratio})",
+                )
+                return _reranker
+            except Exception as gemma_exc:
+                try:
+                    logger.log_error("RETRIEVAL", gemma_exc, {"action": "load_reranker_gemma_lightweight_failed", "model": RERANKER_MODEL})
+                except Exception:
+                    pass
         from FlagEmbedding import FlagReranker  # type: ignore
         # Bind TopN to active profile if available
         try:
@@ -654,20 +838,146 @@ def _get_reranker():
             globals()["RERANKER_TOPN"] = topn
         except Exception:
             pass
-        _reranker = FlagReranker(RERANKER_MODEL, use_fp16=True)
+        # Device-aware fp16: enable only on CUDA; keep FP32 on MPS/CPU for stability
+        use_fp16 = False
+        try:
+            import torch  # type: ignore
+            if hasattr(torch, "cuda") and torch.cuda.is_available():
+                use_fp16 = True
+        except Exception:
+            use_fp16 = False
+        # Try loading via FlagReranker first (best-supported path for BGE reranker families)
+        _reranker = FlagReranker(RERANKER_MODEL, use_fp16=use_fp16)
         logger.log_agent_progress("RETRIEVAL", f"Loaded BGE reranker: {RERANKER_MODEL}")
         return _reranker
     except Exception as e:
+        # Record first-stage failure (FlagReranker)
+        try:
+            logger.log_error("RETRIEVAL", e, {"action": "load_reranker_flagembedding_failed", "model": RERANKER_MODEL})
+        except Exception:
+            pass
+        # Fallback 1: sentence-transformers CrossEncoder with trust_remote_code where supported (also primary for gemma2)
         try:
             from sentence_transformers import CrossEncoder  # type: ignore
-            _reranker = CrossEncoder(RERANKER_MODEL)
-            logger.log_agent_progress("RETRIEVAL", f"Loaded CrossEncoder reranker: {RERANKER_MODEL}")
+            # Detect best available device (cuda → mps → cpu)
+            device = "cpu"
+            try:
+                import torch  # type: ignore
+                if hasattr(torch, "cuda") and torch.cuda.is_available():
+                    device = "cuda"
+                elif hasattr(torch, "backends") and hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+                    device = "mps"
+            except Exception:
+                device = "cpu"
+            # First, attempt to load the configured model directly (some ST versions support automodel_args)
+            ce_init_kwargs = {"device": device}
+            try:
+                # sentence-transformers>=5.0 renamed automodel_args -> model_kwargs
+                import sentence_transformers as _st  # type: ignore
+                from packaging import version as _version  # type: ignore
+
+                if _version.parse(getattr(_st, "__version__", "0")) >= _version.parse("5.0.0"):
+                    ce_init_kwargs["model_kwargs"] = {"trust_remote_code": True}
+                else:
+                    ce_init_kwargs["automodel_args"] = {"trust_remote_code": True}
+            except Exception:
+                ce_init_kwargs["automodel_args"] = {"trust_remote_code": True}
+            try:
+                _reranker = CrossEncoder(
+                    RERANKER_MODEL,
+                    **ce_init_kwargs,
+                )
+            except TypeError:
+                # Older sentence-transformers: try passing trust_remote_code directly
+                _reranker = CrossEncoder(
+                    RERANKER_MODEL,
+                    device=device,
+                    trust_remote_code=True,  # type: ignore[arg-type]
+                )
+            except ValueError as ve:
+                # Some custom configs (e.g., CostWiseGemmaConfig) are not supported by AutoModelForSequenceClassification
+                if any(tok in (RERANKER_MODEL or "").lower() for tok in ["gemma2", "v2.5"]):
+                    raise ve
+                try:
+                    fallback_models = [
+                        os.getenv("RERANKER_FALLBACK_MODEL", "BAAI/bge-reranker-large"),
+                        "cross-encoder/ms-marco-MiniLM-L-6-v2",
+                    ]
+                    last_err = ve
+                    for alt in fallback_models:
+                        try:
+                            _reranker = CrossEncoder(alt, device=device)
+                            logger.log_agent_progress("RETRIEVAL", f"Loaded CrossEncoder fallback reranker: {alt} (device={device})")
+                            globals()["RERANKER_MODEL"] = alt  # reflect effective model
+                            break
+                        except Exception as alt_e:
+                            last_err = alt_e
+                            _reranker = None
+                    if _reranker is None:
+                        raise last_err
+                except Exception as chain_e:
+                    raise chain_e
+            logger.log_agent_progress("RETRIEVAL", f"Loaded CrossEncoder reranker: {RERANKER_MODEL} (device={device}, trust_remote_code=True)")
             return _reranker
         except Exception as e2:
-            logger.log_error("RETRIEVAL", e2, {"action": "load_reranker_failed", "model": RERANKER_MODEL})
-            logger.log_agent_progress("RETRIEVAL", "No reranker available; using original scores only (HMQ may degrade)")
-            _reranker = None
-            return None
+            # Fallback 2: direct Transformers loader with trust_remote_code + lightweight wrapper
+            # Skip this path for Gemma2-lightweight configs which require custom heads not covered by AutoModelForSequenceClassification
+            try:
+                if any(tok in (RERANKER_MODEL or "").lower() for tok in ["gemma2", "v2.5"]):
+                    raise RuntimeError("Skip AutoModel fallback for Gemma2-based reranker; unsupported head")
+                from transformers import AutoTokenizer, AutoModelForSequenceClassification  # type: ignore
+                import torch  # type: ignore
+                # Device detection
+                device = "cpu"
+                if hasattr(torch, "cuda") and torch.cuda.is_available():
+                    device = "cuda"
+                elif hasattr(torch, "backends") and hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+                    device = "mps"
+
+                tok = AutoTokenizer.from_pretrained(RERANKER_MODEL, trust_remote_code=True)
+                mdl = AutoModelForSequenceClassification.from_pretrained(RERANKER_MODEL, trust_remote_code=True)
+                mdl.to(device)
+                mdl.eval()
+
+                class _PairReranker:
+                    def __init__(self, tokenizer, model, device):
+                        self.tok = tokenizer
+                        self.mdl = model
+                        self.dev = device
+
+                    def compute_score(self, pairs, normalize: bool = True):
+                        scores = []
+                        with torch.no_grad():
+                            for q, p in pairs:
+                                inputs = self.tok(q, p, return_tensors="pt", truncation=True, max_length=512).to(self.dev)
+                                out = self.mdl(**inputs)
+                                logits = out.logits
+                                if logits.shape[-1] == 1:
+                                    s = torch.sigmoid(logits).item()
+                                else:
+                                    s = torch.softmax(logits, dim=-1)[0, -1].item()
+                                scores.append(float(s))
+                        if not normalize:
+                            return scores
+                        # Min-max normalize for stability
+                        if not scores:
+                            return scores
+                        lo, hi = min(scores), max(scores)
+                        rng = (hi - lo) or 1.0
+                        return [(s - lo) / rng for s in scores]
+
+                _reranker = _PairReranker(tok, mdl, device)
+                logger.log_agent_progress("RETRIEVAL", f"Loaded HF AutoModel reranker: {RERANKER_MODEL} (device={device}, trust_remote_code=True)")
+                return _reranker
+            except Exception as e3:
+                logger.log_error("RETRIEVAL", e3, {"action": "load_reranker_failed", "model": RERANKER_MODEL})
+                logger.log_agent_progress("RETRIEVAL", "No reranker available; using original scores only (HMQ may degrade)")
+                _reranker = None
+                try:
+                    globals()["_RERANKER_UNAVAILABLE"] = True
+                except Exception:
+                    pass
+                return None
 
 def _apply_reranker(query: str, results: List[Dict], top_k: int = 20) -> List[Dict]:
     """
@@ -807,6 +1117,16 @@ def _apply_reranker(query: str, results: List[Dict], top_k: int = 20) -> List[Di
         except Exception:
             pass
         sorted_res = sorted_res[:top_k]
+        # Telemetry: report memory priors presence as guidance_applied
+        try:
+            from mas_legislative.tools.memory_store import get_memory as _getmem
+            pri = (_getmem().suggest_hints(query) or {}).get("retrieval_priors") or {}
+            from mas_legislative.utils.telemetry import telemetry as _tel
+            _tel.log_retrieval_diagnostics(duplicate_embeddings_count=0, reason_for_skip="", guidance_applied={
+                "priors": bool(pri),
+            }, sources={"results": len(sorted_res)})
+        except Exception:
+            pass
         try:
             from mas_legislative.tools.retrieval import embed_text as _emb
             import numpy as _np
@@ -848,6 +1168,30 @@ def _apply_colbert_late_interaction(query: str, results: List[Dict], top_k: int)
         return [r for r, _ in scored[:top_k]]
     except Exception:
         return results[:top_k]
+
+
+def _post_normalize_rerank(query: str, results: List[Dict]) -> List[Dict]:
+    """Optional pass to reapply reranker after normalization/fusion.
+
+    Uses RERANKER_TOPN from active profile; gated by POST_NORMALIZE_RERANK.
+    """
+    try:
+        from mas_legislative.config import POST_NORMALIZE_RERANK, get_retrieval_profile
+        if int(POST_NORMALIZE_RERANK or 0) != 1:
+            return results
+        prof = get_retrieval_profile()
+        topn = int(prof.get("reranker_topn", globals().get("RERANKER_TOPN", 50)))
+        # Keep candidate pool reasonably large (min 80, max 200)
+        topn = max(80, min(200, topn))
+        reranked = _apply_reranker(query, results, top_k=topn)
+        # Resort by weighted_score if present to keep stability
+        try:
+            reranked = sorted(reranked, key=lambda x: x.get('weighted_score', x.get('score', 0.0)), reverse=True)
+        except Exception:
+            pass
+        return reranked
+    except Exception:
+        return results
 
 def _current_agent_tag() -> str:
     try:
@@ -923,7 +1267,8 @@ def _ensure_law_qualified(query: str) -> str:
 
 def sparse_vector(text:str) -> Dict[str, float]:
     """Generate sparse vector with improved token diversity for hybrid search"""
-    # Guard: minimally law-qualify bare anchors to avoid empty lexical arm
+    # Guard: minimally law-qualify bare anchors to avoid empty lexical arm.
+    # Additionally, if enforcement is enabled and no valid hint is present, keep as-is (blocking will happen earlier).
     text = _ensure_law_qualified(text)
     import re as _re
 
@@ -1337,8 +1682,27 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
         except Exception as _e:
             pass
 
-    # Sort by weighted score
+    # Sort by weighted score with optional anchor-window boosts from FAISS anchor inventory
     all_results.sort(key=lambda x: x['weighted_score'], reverse=True)
+    try:
+        from mas_legislative.config import ANCHOR_RESULT_META_BOOST, ANCHOR_RESULT_CONTENT_BOOST
+        import os as _os, re as _re
+        active = _os.getenv("ACTIVE_PDF_ANCHORS", "")
+        anchors = [_re.sub(r"\s+", " ", a).strip() for a in _re.split(r",|\|", active) if a.strip()]
+        if anchors:
+            def _has_anchor(text: str) -> bool:
+                t = (text or "").lower()
+                return any(a.lower() in t for a in anchors)
+            for r in all_results:
+                meta = r.get('metadata', {}) or {}
+                content = r.get('content', '') or ''
+                if _has_anchor(meta.get('anchor', '') or meta.get('section_title', '')):
+                    r['weighted_score'] = float(r.get('weighted_score', 0.0)) + float(ANCHOR_RESULT_META_BOOST)
+                elif _has_anchor(content[:600]):
+                    r['weighted_score'] = float(r.get('weighted_score', 0.0)) + float(ANCHOR_RESULT_CONTENT_BOOST)
+            all_results.sort(key=lambda x: x['weighted_score'], reverse=True)
+    except Exception:
+        pass
     try:
         rerank_passes = int(prof.get("rerank_passes", 1))
     except Exception:
@@ -1352,6 +1716,9 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
 
     # Sidecar SPLADE & ColBERT reranking with fusion (no Qdrant index changes)
     try:
+        # Avoid repeated heavy import attempts across the run
+        if bool(globals().get("_SIDECARS_UNAVAILABLE", False)):
+            raise RuntimeError("sidecars_marked_unavailable")
         from mas_legislative.config import ENABLE_SPLADE, ENABLE_COLBERT
         from mas_legislative.tools.splade_sidecar import score_topn as _splade_score
         from mas_legislative.tools.colbert_sidecar import score_topn as _colbert_score
@@ -1360,6 +1727,16 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
         # Limit expensive scoring to Top-M
         M = max(50, min(200, reranker_topn))
         candidates = all_results[:M]
+        # Telemetry: sidecar invocation context
+        try:
+            logger.log_agent_output("RETRIEVAL", "sidecar_start", {
+                "candidates": len(candidates),
+                "enable_splade": bool(int(ENABLE_SPLADE) == 1),
+                "enable_colbert": bool(int(ENABLE_COLBERT) == 1),
+                "reranker_topn": int(reranker_topn),
+            })
+        except Exception:
+            pass
 
         bm25_like = {str(r.get('doc_id', r.get('id', ''))): float(r.get('normalized_score', r.get('weighted_score', 0.0))) for r in candidates}
         maps = []
@@ -1367,17 +1744,63 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
         # Base lexical-ish signal
         maps.append(bm25_like)
         weights.append(1.0)
+        # Preserve pre-fusion ranks for effect analysis
+        try:
+            before_order = {str(r.get('doc_id', r.get('id', ''))): i for i, r in enumerate(candidates)}
+            top1_before = (candidates[0].get('doc_id', candidates[0].get('id', '')) if candidates else None)
+        except Exception:
+            before_order = {}
+            top1_before = None
         # SPLADE
         if int(ENABLE_SPLADE) == 1:
             sp = _splade_score(clean_q, candidates)
             maps.append(_norm(sp))
             weights.append(1.2)
+            # Telemetry: SPLADE scoring stats
+            try:
+                nonzero = int(sum(1 for v in (sp or {}).values() if float(v or 0.0) > 0.0))
+                top5 = []
+                try:
+                    top5 = sorted((sp or {}).items(), key=lambda kv: kv[1], reverse=True)[:5]
+                except Exception:
+                    top5 = []
+                logger.log_agent_output("RETRIEVAL", "splade_scores", {
+                    "count_scored": int(len(sp or {})),
+                    "nonzero_count": nonzero,
+                    "top5": top5,
+                })
+            except Exception:
+                pass
         # ColBERT
         if int(ENABLE_COLBERT) == 1:
             cb = _colbert_score(clean_q, candidates)
             maps.append(_norm(cb))
             weights.append(1.4)
+            # Telemetry: ColBERT scoring stats
+            try:
+                nonzero = int(sum(1 for v in (cb or {}).values() if float(v or 0.0) > 0.0))
+                top5 = []
+                try:
+                    top5 = sorted((cb or {}).items(), key=lambda kv: kv[1], reverse=True)[:5]
+                except Exception:
+                    top5 = []
+                logger.log_agent_output("RETRIEVAL", "colbert_scores", {
+                    "count_scored": int(len(cb or {})),
+                    "nonzero_count": nonzero,
+                    "top5": top5,
+                })
+            except Exception:
+                pass
         if len(maps) >= 1:
+            # Telemetry: fusion weights
+            try:
+                logger.log_agent_output("RETRIEVAL", "fusion_weights", {
+                    "base": 1.0,
+                    "splade": (1.2 if int(ENABLE_SPLADE) == 1 else None),
+                    "colbert": (1.4 if int(ENABLE_COLBERT) == 1 else None),
+                })
+            except Exception:
+                pass
             fused = _ws(maps, weights)
             # Write fused score back (keep dense/weighted as tie-breakers)
             for r in candidates:
@@ -1385,9 +1808,41 @@ def dual_collection_search(query: str, collections: List[str] = None, top_k: int
                 r['weighted_score'] = float(0.7 * fused.get(did, 0.0) + 0.3 * float(r.get('weighted_score', 0.0)))
             # Resort after fusion
             all_results = sorted(all_results, key=lambda x: x['weighted_score'], reverse=True)
+            # Telemetry: fusion effect on ranking
+            try:
+                after_slice = all_results[:M]
+                after_order = {str(r.get('doc_id', r.get('id', ''))): i for i, r in enumerate(after_slice)}
+                moved = []
+                for did, br in (before_order or {}).items():
+                    ar = after_order.get(did)
+                    if ar is None:
+                        continue
+                    delta = int(br) - int(ar)
+                    if delta > 0:
+                        moved.append({"doc_id": did, "from_rank": int(br), "to_rank": int(ar), "delta": int(delta)})
+                moved.sort(key=lambda x: x["delta"], reverse=True)
+                top1_after = (after_slice[0].get('doc_id', after_slice[0].get('id', '')) if after_slice else None)
+                logger.log_agent_output("RETRIEVAL", "fusion_effect", {
+                    "moved_up": moved[:10],
+                    "top1_before": top1_before,
+                    "top1_after": top1_after,
+                    "top1_changed": bool(top1_before and top1_after and str(top1_before) != str(top1_after)),
+                    "considered": int(len(after_slice)),
+                })
+            except Exception:
+                pass
     except Exception as _e:
         # Graceful degradation: keep existing ranking
         logger.log_error("RETRIEVAL", _e, {"action": "sidecar_fusion_failed"})
+        try:
+            globals()["_SIDECARS_UNAVAILABLE"] = True
+        except Exception:
+            pass
+    # Optional post-normalize rerank to consolidate Top-N after fusion
+    try:
+        all_results = _post_normalize_rerank(clean_q, all_results)
+    except Exception:
+        pass
     final_results = all_results[:top_k]
 
     # Log comprehensive results
@@ -2106,6 +2561,29 @@ def smart_collection_search(query: str, collections: List[str], top_k: int = TOP
         Dict with results and confidence metrics
     """
     clean_q = sanitize_query(query)
+    # Early gate: if enforcement is on and query is a bare §/Art without a valid hint, block to prevent cross-law drift
+    try:
+        import re as _re
+        enforce = bool(int(os.getenv("ENFORCE_LAW_QUALIFIED_QUERIES", str(ENFORCE_LAW_QUALIFIED_QUERIES))))
+        looks_anchor = bool(_re.match(r"^(?:\s*(?:Art\.?|§)\s*\d+)", clean_q, flags=_re.IGNORECASE))
+        has_hint = bool(_re.search(r"\b([A-ZÄÖÜ]{2,6}|AEUV|TFEU|CELEX:|ECLI:)\b", clean_q))
+        # treat 'EU'/'VO'/'RL' as non-hints for DE § anchors; AEUV/TFEU are hints for Art.
+        generic = bool(_re.search(r"\b(EU|VO|RL)\b", clean_q))
+        if enforce and looks_anchor:
+            # If § anchor: require a DE abbr (2–6 caps) not in {EU, VO, RL}
+            if clean_q.strip().startswith("§"):
+                m = _re.search(r"\b([A-ZÄÖÜ]{2,6})\b", clean_q)
+                valid_de = bool(m and (m.group(1) not in {"EU", "VO", "RL", "AEUV", "TFEU"}))
+                if not valid_de:
+                    logger.log_agent_progress("RETRIEVAL", "skip_unqualified_anchor", {"query": clean_q})
+                    return {"results": [], "confidence_metrics": {"overall_confidence": 0.0, "collection_coverage": 0.0, "result_count": 0, "avg_score": 0.0}, "attempts": [], "used_web": False, "web_results": [], "query_used": clean_q, "reason_for_skip": "unqualified_paragraph_anchor"}
+            else:
+                # Art. anchor: require AEUV/TFEU or a DE abbr
+                if not (bool(_re.search(r"\b(AEUV|TFEU)\b", clean_q)) or bool(_re.search(r"\b([A-ZÄÖÜ]{2,6})\b", clean_q))):
+                    logger.log_agent_progress("RETRIEVAL", "skip_unqualified_anchor", {"query": clean_q})
+                    return {"results": [], "confidence_metrics": {"overall_confidence": 0.0, "collection_coverage": 0.0, "result_count": 0, "avg_score": 0.0}, "attempts": [], "used_web": False, "web_results": [], "query_used": clean_q, "reason_for_skip": "unqualified_article_anchor"}
+    except Exception:
+        pass
     logger.log_agent_start("RETRIEVAL", "smart_collection_search", {
         "query": clean_q[:200],
         "collections": collections,
@@ -2685,7 +3163,19 @@ def robust_smart_collection_search(
     except Exception:
         base_weights = {c: 1.0 / float(len(collections) or 1) for c in collections}
 
-    for i, q in enumerate(expanded[:max(1, max_retries)]):
+    # Retry only when strategy changes structurally (collections/top_k/reranker). Otherwise cap to 1.
+    structural_retry_possible = False
+    try:
+        structural_retry_possible = bool(
+            (len(set(collections or [])) > 1) or
+            (reranker_topn != int(get_retrieval_profile().get("reranker_topn", reranker_topn))) or
+            (cur_top_k != top_k)
+        )
+    except Exception:
+        structural_retry_possible = False
+    effective_retry_cap = max(1, max_retries if structural_retry_possible else 1)
+
+    for i, q in enumerate(expanded[:max(1, effective_retry_cap)]):
         try:
             # Adjust weights heuristically + strategy weights
             weights = dict(base_weights)
@@ -2794,7 +3284,11 @@ def robust_smart_collection_search(
         web_tau = float(_os.getenv("WEB_FALLBACK_MIN_CONF", "0.35"))
     except Exception:
         web_tau = 0.35
-    force_web = enable_deep_web or (best.get("confidence_metrics", {}).get("overall_confidence", 0.0) < web_tau) or bool(best.get("needs_additional_search"))
+    force_web = (
+        enable_deep_web and (
+            (best.get("confidence_metrics", {}).get("overall_confidence", 0.0) < web_tau) or bool(best.get("needs_additional_search"))
+        )
+    )
     # If Qdrant budget is exhausted already, avoid escalating to web unless explicitly allowed by supervisor
     if force_web:
         try:

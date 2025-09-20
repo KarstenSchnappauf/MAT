@@ -13,9 +13,45 @@ from typing import Dict, Any, List, Tuple
 INTENTS = ("anchor", "doctrine", "scope", "citation_repair", "vertical_conflict", "horizontal_conflict")
 
 EUROVOC_SYNONYMS = {
-    "kompetenz": ["zuständigkeit", "competence"],
-    "umwelt": ["environment", "schutz der umwelt"],
-    "klimaschutz": ["climate", "climate protection"],
+    # Kompetenz/Kompetenzordnung
+    "kompetenz": ["zuständigkeit", "competence", "kompetenzverteilung", "zuständigkeitsordnung", "kompetenzkatalog", "kompetenzabgrenzung"],
+    # Umwelt/Klima
+    "umwelt": ["environment", "schutz der umwelt", "umweltrecht", "naturschutz", "umweltschutz", "umweltpolitik"],
+    "klimaschutz": ["climate", "climate protection", "klimapolitik", "treibhausgasreduktion", "klimaanpassung", "klimaneutralität"],
+    "klima": ["emissionshandel", "ets", "treibhausgasemissionen", "co2-bepreisung", "anpassung an den klimawandel", "klimaziele"],
+    "umwelthaftung": ["environmental liability", "verschmutzer zahlt", "haftung für umweltschäden", "schutzgebiete", "umweltaufsicht", "umweltverträglichkeit"],
+    "kreislaufwirtschaft": ["circular economy", "abfallwirtschaft", "recycling", "wiederverwendung", "vermeidung von abfällen", "ressourceneffizienz"],
+    "chemikalien": ["chemicals", "reach", "gefährliche stoffe", "sicherheitsdatenblatt", "biozide", "stoffbeschränkungen"],
+    # Datenschutz/Digitales
+    "datenschutz": ["privacy", "schutz personenbezogener daten", "gdpr", "dsgvo", "data protection", "datensicherheit"],
+    "datenwirtschaft": ["data economy", "data governance", "data sharing", "dga", "datenzugang", "datenaltruismus"],
+    "datengovernance": ["data governance", "datenzugang", "datenräume", "datenverwaltung", "datenteilung", "datenintermediäre"],
+    "digitaldienste": ["digital services", "dsa", "plattformaufsicht", "online-plattformen", "inhaltsmoderation", "sicherheitsanforderungen"],
+    "digitale märkte": ["digital markets", "dma", "gatekeeper", "plattformregulierung", "plattformmacht", "marktverhalten"],
+    "plattform": ["online-plattform", "intermediär", "hosting-dienst", "diensteanbieter", "gatekeeper", "marktplatz"],
+    # Cybersicherheit/NIS2/KRITIS
+    "cybersicherheit": ["it-sicherheit", "cybersecurity", "netz- und informationssicherheit", "nis2", "computersicherheit", "resilienz"],
+    "kritische infrastrukturen": ["kritis", "essential services", "critical infrastructure", "netzbetreiber", "systemrelevante dienste", "dienste von öffentlichem interesse"],
+    # Binnenmarkt/Verbraucher
+    "binnenmarkt": ["internal market", "freier warenverkehr", "dienstleistungsfreiheit", "niederlassungsfreiheit", "freizügigkeit", "wettbewerbsfähigkeit"],
+    "verbraucherschutz": ["consumer protection", "verbraucherrechte", "verbraucherpolitik", "verbraucherinformationsrecht", "unlautere geschäftspraktiken", "produktsicherheit"],
+    # Wettbewerb/Beihilfen/Öffentliche Aufträge
+    "wettbewerb": ["antitrust", "kartellrecht", "marktbeherrschung", "fusionskontrolle", "beihilfenkontrolle", "wettbewerbspolitik"],
+    "staatliche beihilfen": ["state aid", "beihilfe", "subvention", "beihilfenrecht", "förderung", "de-minimis"],
+    "öffentliche auftragsvergabe": ["vergabe", "public procurement", "ausschreibung", "vergaberecht", "öffentliche beschaffung", "vergabeordnung"],
+    # Sektoren: Energie/Telekom/Verkehr/Gesundheit/Lebensmittel/Finanzen
+    "energie": ["energy", "elektrizitätsmarkt", "gasmarkt", "energieeffizienz", "erneuerbare energien", "energiebinnenmarkt"],
+    "telekommunikation": ["elektronische kommunikation", "telecom", "telekommunikationsdienste", "netzneutralität", "roaming", "telekommunikationsmarkt"],
+    "verkehr": ["transport", "luftverkehr", "schienenverkehr", "seeverkehr", "straßenverkehr", "verkehrspolitik"],
+    "gesundheit": ["public health", "gesundheitsschutz", "gesundheitspolitik", "medizinprodukte", "pharmazeutika", "arzneimittelrecht"],
+    "lebensmittel": ["food law", "lebensmittelsicherheit", "kennzeichnung", "rückverfolgbarkeit", "hygienerecht", "verbraucherinformation"],
+    "finanzmarkt": ["financial markets", "bankaufsicht", "versicherung", "mifid", "psd2", "zahlungsdienste"],
+    "geldwäsche": ["anti money laundering", "aml", "terrorismusfinanzierung", "kyc", "sorgfaltspflichten", "geldwäscheprävention"],
+    # Grundrechte/Verfassung
+    "grundrechte": ["fundamental rights", "charta der grundrechte", "grundfreiheiten", "menschenrechte", "rechtsstaatlichkeit", "verhältnismäßigkeit"],
+    # KI/High-tech
+    "kuenstliche intelligenz": ["künstliche intelligenz", "ai", "ai act", "automatisierte entscheidungssysteme", "algorithmische systeme", "risikoklassifizierung"],
+    "ki": ["künstliche intelligenz", "ai", "vertrauenswürdige ki", "konformitätsbewertung", "risikomanagement", "grundsatzanforderungen"],
 }
 
 DOCTRINE_SEEDS = [

@@ -322,6 +322,14 @@ def to_canonical_sources(link_rows: List[Dict[str, str]]) -> List[Dict[str, str]
         version_date = ""
         verified = row.get("verified", "approx")
 
+        # Strengthen verification: prefer verified rows and mark others accordingly
+        try:
+            if primary and not _head_ok(primary):
+                # If primary fails HEAD, downgrade verification state unless secondary is valid
+                verified = "fallback"
+        except Exception:
+            pass
+
         if domain == "eur-lex.europa.eu":
             publisher = "EUR-Lex"
             # Try to detect CELEX code

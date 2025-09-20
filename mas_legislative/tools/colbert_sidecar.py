@@ -83,6 +83,14 @@ def score_topn(query: str, results: List[Dict[str, any]]) -> Dict[str, float]:
             logger.log_error("RETRIEVAL", e, {"action": "colbert_score_failed", "doc_id": doc_id})
             s = 0.0
         scores[doc_id] = float(max(0.0, s))
+    try:
+        nonzero = int(sum(1 for v in scores.values() if float(v or 0.0) > 0.0))
+        logger.log_agent_output("RETRIEVAL", "colbert_score_topn_done", {
+            "count_scored": int(len(scores)),
+            "nonzero_count": nonzero,
+        })
+    except Exception:
+        pass
     return scores
 
 

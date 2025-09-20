@@ -386,8 +386,20 @@ class BaseAgent(ABC):
             model = getattr(self, 'model_name', None) or 'gpt-5'
             eff = (effort_override or getattr(self, 'reasoning_effort', 'low') or 'low').lower()
             self.reasoning_effort = eff
-            temp = 1 if str(model).lower().startswith(("o", "gpt-5")) else float(AGENT_TEMPERATURE)
-            return ChatOpenAI(model=model, temperature=temp, openai_api_key=OPENAI_API_KEY)
+            # Enforce neutral temperature and set reasoning effort: GPT-5 → high, sonst medium
+            temp = 0.0
+            llm = ChatOpenAI(model=model, temperature=temp, openai_api_key=OPENAI_API_KEY)
+            try:
+                if hasattr(llm, 'model_kwargs') and isinstance(llm.model_kwargs, dict):
+                    eff_val = 'high' if str(model).lower().startswith('gpt-5') else 'medium'
+                    base = llm.model_kwargs.get('reasoning')
+                    if not isinstance(base, dict):
+                        base = {}
+                    base.update({'effort': eff_val})
+                    llm.model_kwargs['reasoning'] = base
+            except Exception:
+                pass
+            return llm
         except Exception:
             return None
 
@@ -820,7 +832,19 @@ class BaseAgent(ABC):
                     data["canonical_sources"] = base
             except Exception:
                 pass
-            return Finding(**data)
+            f = Finding(**data)
+            # Pattern eligibility tighten: ensure citations/hierarchy/remedy present when possible
+            f = self.ensure_top_level_citations(f)
+            if not f.hierarchy:
+                try:
+                    cits_l = " ".join([str(c) for c in (f.citations or [])]).lower()
+                    if any(t in cits_l for t in ["celex:", "eur-lex", "richtlinie (eu)", "verordnung (eu)"]):
+                        f.hierarchy = "eu_primacy"
+                except Exception:
+                    pass
+            if not f.remedy:
+                f.remedy = f.remedy or "clarify"
+            return f
         except Exception:
             return enhanced_data
     
@@ -859,15 +883,67 @@ class BaseAgent(ABC):
     # Prompt Template Methods for LCEL Conditional Routing
     # ====================================================================
     
+    def _render_placeholders(self, text: str, x: Dict[str, Any]) -> str:
+        """Render whitelisted placeholder variables inside system prompts.
+
+        Notes:
+        - Prompts loaded via prompt_loader escape braces ("{" -> "{{").
+          Therefore we replace both single and double-escaped placeholder forms,
+          e.g., "{{as_of_date}}" and "{{{{as_of_date}}}}".
+        - Only safe, known placeholders are substituted.
+        """
+        try:
+            scratchpad_ctx: Dict[str, Any] = x.get("scratchpad_context", {}) if isinstance(x, dict) else {}
+            # Derive values with safe fallbacks
+            try:
+                import os as _os
+                as_of = _os.getenv("AS_OF_DATE") or datetime.now().date().isoformat()
+            except Exception:
+                as_of = datetime.now().date().isoformat()
+            cols = scratchpad_ctx.get("collections") or []
+            if isinstance(cols, (list, tuple)):
+                cols_val = ", ".join([str(c) for c in cols])
+            else:
+                cols_val = str(cols)
+            custom = scratchpad_ctx.get("custom_prompt", "")
+            # Jurisdictions: attempt to read from shared_context if provided; fallback default
+            juris = scratchpad_ctx.get("jurisdiction_set") or ["DE:bund", "EU:union"]
+            if isinstance(juris, (list, tuple)):
+                juris_val = ", ".join([str(j) for j in juris])
+            else:
+                juris_val = str(juris)
+
+            replacements = {
+                "as_of_date": as_of,
+                "collections": cols_val,
+                "custom_prompt": custom,
+                "jurisdiction_set": juris_val,
+            }
+
+            out = text or ""
+            for key, val in replacements.items():
+                # Replace both {{key}} and {{{{key}}}}
+                simple = f"{{{{{key}}}}}"
+                escaped = f"{{{{{{{key}}}}}}}"
+                if simple in out:
+                    out = out.replace(simple, str(val))
+                if escaped in out:
+                    out = out.replace(escaped, str(val))
+            return out
+        except Exception:
+            return text
+
     def _get_enhanced_prompt_template(self, x: Dict[str, Any]) -> str:
         """Get enhanced prompt for complex analysis."""
         base_prompt = getattr(self, 'system_prompt', '') or getattr(self, 'system_prompt_standard', '')
+        base_prompt = self._render_placeholders(base_prompt, x)
         enhancement = "\n\nENHANCED ANALYSIS MODE: Führe eine besonders gründliche Analyse durch. Nutze alle verfügbaren Quellen und validiere Evidenz mehrfach."
         return base_prompt + enhancement
     
     def _get_collision_aware_prompt_template(self, x: Dict[str, Any]) -> str:
         """Get collision-aware prompt when prior collisions exist."""
         base_prompt = getattr(self, 'system_prompt', '') or getattr(self, 'system_prompt_standard', '')
+        base_prompt = self._render_placeholders(base_prompt, x)
         scratchpad_ctx = x.get("scratchpad_context", {})
         prior_collisions = scratchpad_ctx.get("prior_collisions", [])
         
@@ -881,12 +957,14 @@ class BaseAgent(ABC):
     def _get_deep_research_prompt_template(self, x: Dict[str, Any]) -> str:
         """Get deep research prompt for low confidence contexts."""
         base_prompt = getattr(self, 'system_prompt', '') or getattr(self, 'system_prompt_standard', '')
+        base_prompt = self._render_placeholders(base_prompt, x)
         enhancement = "\n\nDEEP RESEARCH MODE: Verwende erweiterte Recherche, mehrere Quellen und detaillierte Evidenz-Validierung."
         return base_prompt + enhancement
     
     def _get_custom_enhanced_prompt_template(self, x: Dict[str, Any]) -> str:
         """Get custom-enhanced prompt when custom instructions are provided."""
         base_prompt = getattr(self, 'system_prompt', '') or getattr(self, 'system_prompt_standard', '')
+        base_prompt = self._render_placeholders(base_prompt, x)
         scratchpad_ctx = x.get("scratchpad_context", {})
         custom_prompt = scratchpad_ctx.get("custom_prompt", "")
         
@@ -898,7 +976,8 @@ class BaseAgent(ABC):
     
     def _get_standard_prompt_template(self, x: Dict[str, Any]) -> str:
         """Get standard prompt for normal processing."""
-        return getattr(self, 'system_prompt', '') or getattr(self, 'system_prompt_standard', '') or "Analysiere den gegebenen Text systematisch."
+        base_prompt = getattr(self, 'system_prompt', '') or getattr(self, 'system_prompt_standard', '') or "Analysiere den gegebenen Text systematisch."
+        return self._render_placeholders(base_prompt, x)
     
     # ====================================================================
     # Chain Creation Methods for LCEL Conditional Processing
@@ -1137,6 +1216,10 @@ class BaseAgent(ABC):
                     union_list.append(k)
             if isinstance(finding.details, dict):
                 finding.details["enhanced_citations"] = union_list
+            # Pattern eligibility: if still no citations but we have a minimal synthesized pinpoint, ensure confidence nudged
+            if not existing_top:
+                # Keep confidence as-is; CAL handles failure_modes when citations missing
+                pass
         except Exception:
             pass
         return finding

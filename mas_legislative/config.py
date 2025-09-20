@@ -57,6 +57,9 @@ ENABLE_REFLECTION = int(os.getenv("ENABLE_REFLECTION", "1"))
 ENABLE_CAL_LLM = int(os.getenv("ENABLE_CAL_LLM", "1"))
 CAL_LLM_MODEL = os.getenv("CAL_LLM_MODEL", AGENT_MODEL)
 CAL_LLM_TEMPERATURE = float(os.getenv("CAL_LLM_TEMPERATURE", "0.0"))
+# CAL bootstrapping (optional): allow lower success threshold for first N analyses
+CAL_BOOTSTRAP_CONF = float(os.getenv("CAL_BOOTSTRAP_CONF", "0.6"))
+CAL_BOOTSTRAP_RUNS = int(os.getenv("CAL_BOOTSTRAP_RUNS", "0"))
 
 # Enhanced reasoning and reflection settings
 ENHANCED_REFLECTION = int(os.getenv("ENHANCED_REFLECTION", "1"))  # Enable multi-iteration reflection
@@ -81,6 +84,9 @@ STRICT_DUAL_EVIDENCE = int(os.getenv("STRICT_DUAL_EVIDENCE", "1"))
 REQUIRE_CANONICAL = int(os.getenv("REQUIRE_CANONICAL", "1"))
 # Keep strict to avoid mirror-only citations surfacing in reports
 CANONICAL_STRICT = int(os.getenv("CANONICAL_STRICT", "1"))
+# Strictness flags for CRR metric and RFI optimizer behavior
+CRR_STRICT = int(os.getenv("CRR_STRICT", "1"))
+RFI_OPTIMIZER_STRICT = int(os.getenv("RFI_OPTIMIZER_STRICT", "1"))
 # Require ECLI/Randnummer for case-law by default
 REQUIRE_ECLI_RN = int(os.getenv("REQUIRE_ECLI_RN", "1"))
 
@@ -115,27 +121,36 @@ ENABLE_RERANKER = int(os.getenv("ENABLE_RERANKER", "1"))
 # Run heavy rerankers (FlagEmbedding/CrossEncoder) in an isolated subprocess to avoid
 # multiple OpenMP runtimes within the main analysis process (macOS/libomp safety)
 RERANKER_IN_SUBPROCESS = int(os.getenv("RERANKER_IN_SUBPROCESS", "1"))
-# Default to Gemma2 lightweight reranker for Apple Silicon friendliness
-RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-v2.5-gemma2-lightweight")
+# Default to high-precision BGE reranker (large)
+RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-large")
 # Slightly larger TopN for improved HMQ on modern chips
 RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "32"))
 
 # PDF-specific reranker pool (falls back to global TopN)
-PDF_RERANKER_TOPN = int(os.getenv("PDF_RERANKER_TOPN", str(RERANKER_TOPN)))
+# Default tuned for precision (8–16 recommended); start at 12
+PDF_RERANKER_TOPN = int(os.getenv("PDF_RERANKER_TOPN", "32"))
 
 # Optional advanced retrieval arms (hybrid enhancements)
-ENABLE_SPLADE = int(os.getenv("ENABLE_SPLADE", "0"))  # lexical expansion (SPLADE-like)
-SPLADE_EXPANSION_STRENGTH = float(os.getenv("SPLADE_EXPANSION_STRENGTH", "0.3"))
-ENABLE_COLBERT = int(os.getenv("ENABLE_COLBERT", "0"))  # late-interaction rerank (ColBERT-like)
+ENABLE_SPLADE = int(os.getenv("ENABLE_SPLADE", "1"))  # lexical expansion (SPLADE-like)
+SPLADE_EXPANSION_STRENGTH = float(os.getenv("SPLADE_EXPANSION_STRENGTH", "0.5"))
+ENABLE_COLBERT = int(os.getenv("ENABLE_COLBERT", "1"))  # late-interaction rerank (ColBERT-like)
 COLBERT_TOPN = int(os.getenv("COLBERT_TOPN", "100"))
 
 # FAISS PDF indexing master switch (1=enabled, 0=disabled)
 ENABLE_PDF_FAISS_INDEXING = int(os.getenv("ENABLE_PDF_FAISS_INDEXING", "1"))
 
 # Anchor-aware boosting knobs for PDF hybrid search
-PDF_ANCHOR_EXACT_BOOST = float(os.getenv("PDF_ANCHOR_EXACT_BOOST", "0.25"))
+PDF_ANCHOR_EXACT_BOOST = float(os.getenv("PDF_ANCHOR_EXACT_BOOST", "0.15"))
 PDF_ANCHOR_WINDOW_BOOST = float(os.getenv("PDF_ANCHOR_WINDOW_BOOST", "0.12"))
 PDF_ANCHOR_TITLE_BOOST = float(os.getenv("PDF_ANCHOR_TITLE_BOOST", "0.06"))
+
+# Post-normalize re-ranking (apply reranker again after fusion/normalization)
+# Default disabled to avoid washing out strong primary signals
+POST_NORMALIZE_RERANK = int(os.getenv("POST_NORMALIZE_RERANK", "0"))
+
+# Qdrant result anchor boost (when ACTIVE_PDF_ANCHORS provided via env)
+ANCHOR_RESULT_META_BOOST = float(os.getenv("ANCHOR_RESULT_META_BOOST", "0.12"))
+ANCHOR_RESULT_CONTENT_BOOST = float(os.getenv("ANCHOR_RESULT_CONTENT_BOOST", "0.08"))
 
 # Performance knobs for PDF FAISS preprocessing
 PDF_CHUNK_BATCH_CHARS = int(os.getenv("PDF_CHUNK_BATCH_CHARS", str(200000 * 4)))  # ~800k chars default
@@ -152,13 +167,19 @@ LAYOUTLM_SENTENCE_WINDOW = int(os.getenv("LAYOUTLM_SENTENCE_WINDOW", "1"))  # be
 # ------------------------------
 ENABLE_QUERY_PLANNER = int(os.getenv("ENABLE_QUERY_PLANNER", "1"))
 QUERY_LOW_SCORE_TAU = float(os.getenv("QUERY_LOW_SCORE_TAU", "0.25"))  # reformulate if top normalized < tau
-ENABLE_RECITAL_ANNEX_HOPS = int(os.getenv("ENABLE_RECITAL_ANNEX_HOPS", "0"))
+ENABLE_RECITAL_ANNEX_HOPS = int(os.getenv("ENABLE_RECITAL_ANNEX_HOPS", "1"))
 ENABLE_EUROVOC_EXPANSION = int(os.getenv("ENABLE_EUROVOC_EXPANSION", "0"))
 EUROVOC_MAX_TERMS = int(os.getenv("EUROVOC_MAX_TERMS", "6"))
-ENABLE_ONTOLOGY_HEURISTICS = int(os.getenv("ENABLE_ONTOLOGY_HEURISTICS", "0"))  # LKIF/LegalRuleML-like rules
+ENABLE_ONTOLOGY_HEURISTICS = int(os.getenv("ENABLE_ONTOLOGY_HEURISTICS", "1"))  # LKIF/LegalRuleML-like rules
 ENABLE_DOCTRINE_SEEDS = int(os.getenv("ENABLE_DOCTRINE_SEEDS", "1"))
 ENABLE_INTENT_MONITORING = int(os.getenv("ENABLE_INTENT_MONITORING", "1"))
 INTENT_REFORMULATION_MAX = int(os.getenv("INTENT_REFORMULATION_MAX", "1"))
+
+# Escalation strategy knobs
+ESCALATE_RERANK_TOPN = int(os.getenv("ESCALATE_RERANK_TOPN", "100"))
+ESCALATE_ENABLE_COLBERT = int(os.getenv("ESCALATE_ENABLE_COLBERT", "1"))
+ESCALATE_ENABLE_SPLADE = int(os.getenv("ESCALATE_ENABLE_SPLADE", "1"))
+ESCALATE_ENABLE_WEB_NEAR_PASS = int(os.getenv("ESCALATE_ENABLE_WEB_NEAR_PASS", "1"))
 
 # HyDE (Hypothetical Document Embeddings) — ENHANCED for maximum RFI
 # - ENABLE_HYDE: master toggle (FORCED ON for RFI)
@@ -214,7 +235,8 @@ RETRIEVAL_PROFILES = {
         "enable_dense_cosine_rescore": True,
         "rerank_passes": 3,
         "max_retries": 4,
-        "enable_deep_web": True,
+        # Deep web only as fallback via judge/escalation gates
+        "enable_deep_web": False,
         "pdf_top_k": 14,
     },
 }
@@ -268,7 +290,7 @@ BUDGET_AUTO_APPROVE = int(os.getenv("BUDGET_AUTO_APPROVE", "0"))
 # }
 SUPERVISOR_AGENT_OVERRIDES: dict[str, dict] = {
     # Tighten LanguageReviewer in intelligent mode to avoid costly deep-web loops
-    "ADVANCEDLANGUAGEREVIEWER": {"deep_web_calls": 1, "stall_limit": 2, "qdrant_calls": 8},
+    "ADVANCEDLANGUAGEREVIEWER": {"deep_web_calls": 1, "stall_limit": 2, "qdrant_calls": 8, "pdf_search_calls": int(os.getenv("ALR_PDF_SEARCH_CALLS", "8"))},
     # Keep structure/competence mostly offline; allow limited Qdrant only
     "ADVANCEDSTRUCTUREAGENT": {"deep_web_calls": 0, "qdrant_calls": 8, "pdf_search_calls": 6, "stall_limit": 2},
     "COMPETENCEAGENT": {"deep_web_calls": 0, "qdrant_calls": 10, "pdf_search_calls": 6, "stall_limit": 2},
@@ -364,6 +386,9 @@ CHUNK_OVERLAP = 100
 PDF_MIN_NORM_SCORE = float(os.getenv("PDF_MIN_NORM_SCORE", "0.45"))
 MAX_CONTEXT_CHUNKS = int(os.getenv("MAX_CONTEXT_CHUNKS", "10"))
 CONSENSUS_CONFIDENCE_BOOST = float(os.getenv("CONSENSUS_CONFIDENCE_BOOST", "0.1"))
+
+# Explainer dedup/cluster settings
+DEDUPE_CLUSTER_FUZZY_TAU = float(os.getenv("DEDUPE_CLUSTER_FUZZY_TAU", "0.92"))
 
 # Chain-of-Verification (COV)
 # - COV_MAX_RETRIES: extra verification-guided retries when judge flags missing evidence/canonicals
@@ -541,6 +566,21 @@ def _env_list(key: str) -> list[str]:
         return []
     return [p.strip() for p in v.split(",") if p.strip()]
 
+def _match_policy_key(key: str, policy: dict[str, list[str]]) -> str | None:
+    """Best-effort normalization to map agent keys without underscores to policy keys.
+
+    Example: "ADVANCEDHARMONIZATIONAGENT" → "ADVANCED_HARMONIZATION_AGENT".
+    Compares by stripping underscores on both sides.
+    """
+    try:
+        normalized = (key or "").replace("_", "").upper()
+        for pk in policy.keys():
+            if normalized == pk.replace("_", "").upper():
+                return pk
+    except Exception:
+        pass
+    return None
+
 def get_agent_collections(agent_key: str) -> list[str]:
     """Return allowed collections for the given agent, honoring env overrides.
 
@@ -556,7 +596,13 @@ def get_agent_collections(agent_key: str) -> list[str]:
             if c in (QDRANT_COLLECTION, "eu_law"):
                 valid.append(c)
         return valid or [QDRANT_COLLECTION]
-    return list(AGENT_COLLECTIONS_POLICY.get(key, [QDRANT_COLLECTION]))
+    # Direct policy hit or normalized fallback
+    if key in AGENT_COLLECTIONS_POLICY:
+        return list(AGENT_COLLECTIONS_POLICY.get(key, [QDRANT_COLLECTION]))
+    alt = _match_policy_key(key, AGENT_COLLECTIONS_POLICY)
+    if alt:
+        return list(AGENT_COLLECTIONS_POLICY.get(alt, [QDRANT_COLLECTION]))
+    return [QDRANT_COLLECTION]
 
 def get_agent_collection_weights(agent_key: str) -> dict[str, float]:
     """Default weights: equal distribution across allowed collections.
