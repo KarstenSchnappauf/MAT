@@ -63,39 +63,39 @@ PROMPT='welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (E
 ```bash
 # 01 Baseline intelligent (starke PDF+Reranker, HyDE an) - done
 MAS_RETRIEVAL_MODE=intelligent ENABLE_RERANKER=1 RERANKER_TOPN=30 PDF_RERANKER_TOPN=32 ENABLE_PDF_FAISS_INDEXING=1 ENABLE_REFERENCE_EXPANSION=1 ENABLE_HYDE=1 HYDE_BLEND_ALPHA=0.7 PDF_ANCHOR_EXACT_BOOST=0.25 PDF_ANCHOR_WINDOW_BOOST=0.12 PDF_ANCHOR_TITLE_BOOST=0.06 STRICT_DUAL_EVIDENCE=1 REQUIRE_CANONICAL=1 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run01.md"
-# 02 Baseline detailed
+# 02 Baseline detailed - done
 MAS_RETRIEVAL_MODE=detailed ENABLE_RERANKER=1 RERANKER_TOPN=80 PDF_RERANKER_TOPN=64 ENABLE_PDF_FAISS_INDEXING=1 ENABLE_REFERENCE_EXPANSION=1 ENABLE_HYDE=1 HYDE_BLEND_ALPHA=0.7 PDF_ANCHOR_EXACT_BOOST=0.25 PDF_ANCHOR_WINDOW_BOOST=0.12 PDF_ANCHOR_TITLE_BOOST=0.06 STRICT_DUAL_EVIDENCE=1 REQUIRE_CANONICAL=1 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode detailed -o "/Users/karsten/MAT/reports/eval_runs/run02.md"
-# 03 HyDE aus (Ablation)
+# 03 HyDE aus (Ablation) - done
 ENABLE_HYDE=0 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run03.md"
-# 04 HyDE alpha 0.4
+# 04 HyDE alpha 0.4 - done
 ENABLE_HYDE=1 HYDE_BLEND_ALPHA=0.4 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run04.md"
-# 05 HyDE alpha 0.9
+# 05 HyDE alpha 0.9 -done
 ENABLE_HYDE=1 HYDE_BLEND_ALPHA=0.9 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run05.md"
-# 06 Reranker aus (Ablation)
+# 06 Reranker aus (Ablation) -done
 ENABLE_RERANKER=0 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run06.md"
-# 07 Reranker TopN niedrig
+# 07 Reranker TopN niedrig - done
 ENABLE_RERANKER=1 RERANKER_TOPN=16 PDF_RERANKER_TOPN=16 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run07.md"
-# 08 Reranker TopN hoch
+# 08 Reranker TopN hoch -done
 ENABLE_RERANKER=1 RERANKER_TOPN=60 PDF_RERANKER_TOPN=64 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run08.md"
-# 09 PDF-FAISS aus (Ablation)
+# 09 PDF-FAISS aus (Ablation) - done
 ENABLE_PDF_FAISS_INDEXING=0 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run09.md"
-# 10 Niedrigere Schwelle, kleinere Kontexte
+# 10 Niedrigere Schwelle, kleinere Kontexte - done
 PDF_MIN_NORM_SCORE=0.35 MAX_CONTEXT_CHUNKS=6 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run10.md"
-# 11 Höhere Anker-Booster
+# 11 Höhere Anker-Booster - done
 PDF_ANCHOR_EXACT_BOOST=0.30 PDF_ANCHOR_WINDOW_BOOST=0.15 PDF_ANCHOR_TITLE_BOOST=0.08 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run11.md"
-# 12 Niedrigere Anker-Booster
+# 12 Niedrigere Anker-Booster - done
 PDF_ANCHOR_EXACT_BOOST=0.10 PDF_ANCHOR_WINDOW_BOOST=0.06 PDF_ANCHOR_TITLE_BOOST=0.03 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run12.md"
-# 13 SPLADE an
+# 13 SPLADE an -done
 ENABLE_SPLADE=1 SPLADE_EXPANSION_STRENGTH=0.5 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run13.md"
-# 14 ColBERT an
+# 14 ColBERT an - done
 ENABLE_COLBERT=1 COLBERT_TOPN=100 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run14.md"
-# 15 SPLADE + ColBERT
+# 15 SPLADE + ColBERT - done
 ENABLE_SPLADE=1 ENABLE_COLBERT=1 SPLADE_EXPANSION_STRENGTH=0.5 COLBERT_TOPN=100 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run15.md"
-# 16 Dual-Evidence weich (Ablation)
+# 16 Dual-Evidence weich (Ablation) - done
 STRICT_DUAL_EVIDENCE=0 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run16.md"
-# 17 Canonical weich (Ablation)
+# 17 Canonical weich (Ablation) -done
 REQUIRE_CANONICAL=0 CRR_STRICT=0 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run17.md"
-# 18 Web-Policy liberaler (TAS testen)
+# 18 Web-Policy liberaler (TAS testen) - done
 TAVILY_WHITELIST_ONLY_ON_LOW_TAS=0 TAVILY_EXCLUDE_GG_WHEN_NOT_CONSTITUTION=0 ESCALATE_ENABLE_WEB_NEAR_PASS=1 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run18.md"
 # 19 Referenz-Expansion aus (Ablation)
 ENABLE_REFERENCE_EXPANSION=0 python mas_legislative/main.py "/Users/karsten/MAT/Test_laws/nis2-regierungsentwurf_2025.pdf" --prompt "welche abweichungen hat der nis2 regierungsentwurf 2025 zu Richtlinie (EU) 2022/2555 des Europäischen Parlaments und des Rates vom 14. Dezember 2022" --mode intelligent -o "/Users/karsten/MAT/reports/eval_runs/run19.md"

@@ -372,6 +372,24 @@ class AgentLogger:
         self._print_with_indent(f"{Colors.CYAN}📊 Total Findings:{Colors.RESET} {Colors.GREEN}{total_findings}{Colors.RESET}", 1)
         self._print_with_indent(f"{Colors.CYAN}📝 Report Saved:{Colors.RESET} {report_path}", 1)
         self._print_with_indent(f"{Colors.CYAN}⏱️  Gesamtdauer:{Colors.RESET} {Colors.GREEN}{total_minutes:.2f} min{Colors.RESET}", 1)
+        # LLM token totals (if available)
+        try:
+            from mas_legislative.utils.audit import get_llm_token_totals
+            t = get_llm_token_totals()
+            self._print_with_indent(f"{Colors.CYAN}🧮 LLM input:{Colors.RESET} {Colors.YELLOW}{t.get('input_tokens',0)}{Colors.RESET}", 1)
+            self._print_with_indent(f"{Colors.CYAN}🧮 LLM output:{Colors.RESET} {Colors.YELLOW}{t.get('output_tokens',0)}{Colors.RESET}", 1)
+            try:
+                from mas_legislative.utils.runlog import append_audit_event
+                append_audit_event({
+                    "type": "llm_token_totals",
+                    "input_tokens": int(t.get('input_tokens', 0)),
+                    "output_tokens": int(t.get('output_tokens', 0)),
+                    "calls": int(t.get('calls', 0)),
+                })
+            except Exception:
+                pass
+        except Exception:
+            pass
         # Emit a compact one-liner for machine-parsing
         self._print_with_indent(f"DURATION_MINUTES={total_minutes:.3f}", 1)
         self._print_with_indent(f"{Colors.CYAN}🏁 Completed at:{Colors.RESET} {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", 1)

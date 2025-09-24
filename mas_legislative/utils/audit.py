@@ -12,6 +12,116 @@ except Exception:
 
 from mas_legislative.utils.runlog import append_audit_event, get_default_audit_path
 
+# --- Global LLM token accounting (per run) ---
+_LLM_TOTAL_INPUT_TOKENS: int = 0
+_LLM_TOTAL_OUTPUT_TOKENS: int = 0
+_LLM_CALLS: int = 0
+_SEEN_RESP_SIGS: set = set()
+
+try:
+    import tiktoken  # type: ignore
+except Exception:  # pragma: no cover
+    tiktoken = None  # type: ignore
+
+
+def _count_tokens_text(text: str) -> int:
+    try:
+        if tiktoken is None:
+            # Fallback approximation by whitespace tokens
+            return len((text or "").split())
+        enc = tiktoken.get_encoding("cl100k_base")
+        return len(enc.encode(text or ""))
+    except Exception:
+        return len((text or "").split())
+
+
+def _resp_sig(response: Any) -> str:
+    try:
+        rid = getattr(response, "id", None) or getattr(response, "uid", None)
+        if not rid:
+            meta = getattr(response, "response_metadata", {}) or {}
+            rid = meta.get("id") or meta.get("token_usage_request_id")
+        if not rid:
+            rid = str(hash(str(getattr(response, "content", "")) + str(getattr(response, "llm_output", {}))))
+        return str(rid)
+    except Exception:
+        return str(hash(str(response)))
+
+
+def record_llm_token_usage(prompt: str, response: Any) -> None:
+    """Record token usage from a ChatOpenAI response; safe no-op on failure.
+
+    This complements LangChain callbacks to also capture direct helper calls.
+    """
+    global _LLM_TOTAL_INPUT_TOKENS, _LLM_TOTAL_OUTPUT_TOKENS, _LLM_CALLS
+    try:
+        sig = _resp_sig(response)
+        if sig in _SEEN_RESP_SIGS:
+            return
+        _SEEN_RESP_SIGS.add(sig)
+
+        usage = {}
+        try:
+            usage = (getattr(response, "llm_output", {}) or {}).get("token_usage", {}) or {}
+        except Exception:
+            usage = {}
+
+        in_tok = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        out_tok = int(usage.get("completion_tokens") or usage.get("output_tokens") or usage.get("generation_tokens") or 0)
+
+        # Conservative fallback via encoding when provider didn't return usage
+        if in_tok == 0 and isinstance(prompt, str):
+            in_tok = _count_tokens_text(prompt)
+        if out_tok == 0:
+            out_text = (getattr(response, "content", None) or "")
+            out_tok = _count_tokens_text(str(out_text)) if out_text else 0
+
+        _LLM_TOTAL_INPUT_TOKENS += int(in_tok)
+        _LLM_TOTAL_OUTPUT_TOKENS += int(out_tok)
+        _LLM_CALLS += 1
+
+        # Persist a compact audit line for this call's usage
+        try:
+            append_audit_event({
+                "type": "llm_token_usage",
+                "input_tokens": int(in_tok),
+                "output_tokens": int(out_tok),
+                "calls": _LLM_CALLS,
+            })
+        except Exception:
+            pass
+    except Exception:
+        # Never raise from accounting
+        pass
+
+
+def record_llm_token_usage_from_usage(token_usage: dict) -> None:
+    """Record token usage from a raw token_usage dict (callbacks path)."""
+    global _LLM_TOTAL_INPUT_TOKENS, _LLM_TOTAL_OUTPUT_TOKENS, _LLM_CALLS
+    try:
+        in_tok = int((token_usage or {}).get("prompt_tokens") or (token_usage or {}).get("input_tokens") or 0)
+        out_tok = int((token_usage or {}).get("completion_tokens") or (token_usage or {}).get("output_tokens") or (token_usage or {}).get("generation_tokens") or 0)
+        _LLM_TOTAL_INPUT_TOKENS += int(in_tok)
+        _LLM_TOTAL_OUTPUT_TOKENS += int(out_tok)
+        _LLM_CALLS += 1
+        append_audit_event({
+            "type": "llm_token_usage",
+            "input_tokens": int(in_tok),
+            "output_tokens": int(out_tok),
+            "calls": _LLM_CALLS,
+        })
+    except Exception:
+        pass
+
+
+def get_llm_token_totals() -> Dict[str, int]:
+    """Return cumulative LLM token totals for the current run."""
+    return {
+        "input_tokens": int(_LLM_TOTAL_INPUT_TOKENS),
+        "output_tokens": int(_LLM_TOTAL_OUTPUT_TOKENS),
+        "calls": int(_LLM_CALLS),
+    }
+
 
 class LangChainAuditCallbackHandler(BaseCallbackHandler):
     """Callback handler to capture detailed LangChain/LCEL events into the JSONL audit.
@@ -22,6 +132,8 @@ class LangChainAuditCallbackHandler(BaseCallbackHandler):
 
     def __init__(self, session_id: Optional[str] = None) -> None:
         self.session_id = session_id or datetime.now().strftime("%Y%m%d-%H%M%S")
+        # Track input token counts for starts to estimate when providers don't report usage
+        self._pending_input_tokens: list[int] = []
 
     def _write(self, event: Dict[str, Any]) -> None:
         try:
@@ -47,6 +159,12 @@ class LangChainAuditCallbackHandler(BaseCallbackHandler):
                 "name": name,
                 "prompts": [p[:400] for p in (prompts or [])],
             })
+            # Pre-count input tokens to use as fallback if end has no token_usage
+            try:
+                in_tokens = sum(_count_tokens_text(p or "") for p in (prompts or []))
+                self._pending_input_tokens.append(int(in_tokens))
+            except Exception:
+                self._pending_input_tokens.append(0)
         except Exception:
             pass
 
@@ -59,6 +177,30 @@ class LangChainAuditCallbackHandler(BaseCallbackHandler):
             "type": "llm_end",
             "token_usage": token_usage,
         })
+        # Aggregate per-run totals
+        try:
+            if token_usage:
+                record_llm_token_usage_from_usage(token_usage)
+            else:
+                # Fallback: use pending input count and estimate output tokens from response content
+                in_tok = int(self._pending_input_tokens.pop(0) if self._pending_input_tokens else 0)
+                out_text = ""
+                try:
+                    out_text = getattr(response, "content", None) or ""
+                    if not out_text:
+                        gens = getattr(response, "generations", [])
+                        if gens and isinstance(gens, list):
+                            # gens: List[List[Generation]]; take first text
+                            try:
+                                out_text = str(getattr(gens[0][0], "text", ""))
+                            except Exception:
+                                out_text = ""
+                except Exception:
+                    out_text = ""
+                out_tok = _count_tokens_text(out_text or "")
+                record_llm_token_usage_from_usage({"prompt_tokens": in_tok, "completion_tokens": out_tok})
+        except Exception:
+            pass
 
     def on_llm_error(self, error: Exception, **kwargs: Any) -> None:  # type: ignore[override]
         self._write({

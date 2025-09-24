@@ -160,7 +160,28 @@ class AdvancedStructureAgent(BaseAgent):
                 structure_indicators=lambda x: self._detect_structure_indicators(x),
                 reference_chain_markers=lambda x: self._detect_reference_chains(x["chunk"]),
                 eu_structure_markers=lambda x: self._detect_eu_structure_markers(x["context"]),
-                definition_markers=lambda x: self._detect_definition_markers(x["chunk"])
+                definition_markers=lambda x: self._detect_definition_markers(x["chunk"]),
+                # Ensure all variables required by prompt_standard are present in LCEL state
+                standard_prompt=lambda x: self._render_placeholders(
+                    self.system_prompt_standard,
+                    {
+                        "scratchpad_context": {
+                            "collections": (
+                                getattr(x.get("scratchpad"), "shared_context", {}) or {}
+                            ).get("collections", []),
+                            "custom_prompt": getattr(x.get("scratchpad"), "custom_prompt", ""),
+                            "jurisdiction_set": (
+                                getattr(x.get("scratchpad"), "shared_context", {}) or {}
+                            ).get("jurisdiction_set", []),
+                        }
+                    },
+                ),
+                collision_context=lambda x: (
+                    self._create_collision_context(x["scratchpad"]) if x.get("scratchpad") is not None else "Keine vorherigen Kollisionsbefunde verfügbar."
+                ),
+                metadata_context=lambda x: self._create_metadata_context(
+                    x.get("chunk", ""), x.get("context", "")
+                ),
             )
             # Phase 2: Conditional Structure Analysis
             | RunnableBranch(
@@ -336,7 +357,7 @@ class AdvancedStructureAgent(BaseAgent):
         
         return self._parse_structure_response(raw, "standard")
     
-    def _parse_structure_response(self, raw_response: str, mode: str) -> Finding:
+    def _parse_structure_response(self, raw_response: str, mode: str, chunk: Optional[str] = None, context: Optional[str] = None) -> Finding:
         """Parse structure analysis response"""
         
         try:
@@ -397,7 +418,7 @@ class AdvancedStructureAgent(BaseAgent):
                     chosen = []
                     for tok in cits:
                         tok_rows = [r for r in rows if r.get("token") == tok]
-                        best = choose_best_canonical(tok_rows, anchor=tok, context=context) if tok_rows else None
+                        best = choose_best_canonical(tok_rows, anchor=tok, context=(context or "")) if tok_rows else None
                         if best:
                             chosen.append(best)
                     if chosen:
@@ -425,7 +446,7 @@ class AdvancedStructureAgent(BaseAgent):
                 pass
             try:
                 from mas_legislative.agents.base import BaseAgent as _BA
-                f = _BA.ensure_explanation(self, f, chunk, context, min_sentences=3)
+                f = _BA.ensure_explanation(self, f, (chunk or ""), (context or ""), min_sentences=3)
             except Exception:
                 pass
             return f

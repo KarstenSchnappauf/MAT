@@ -1094,6 +1094,20 @@ class BaseAgent(ABC):
             scratchpad.agent_insights[self.agent_name] = insights
             if collision_data:
                 scratchpad.collision_findings.append(collision_data)
+                # Telemetry: emit collision_event (agent-side, pre-validation)
+                try:
+                    from mas_legislative.utils.telemetry import telemetry as _tel
+                    _tel.log_collision({
+                        "agent": getattr(self, "agent_name", self.__class__.__name__),
+                        "collision_type": getattr(collision_data, "collision_type", ""),
+                        "severity": getattr(collision_data, "collision_severity", ""),
+                        "confidence": getattr(collision_data, "confidence", 0.0),
+                        "principles": list(getattr(collision_data, "applicable_principles", []) or []),
+                        "affected_norms": len(getattr(collision_data, "affected_norms", []) or []),
+                        "validated": False,
+                    })
+                except Exception:
+                    pass
             scratchpad.updated_at = datetime.now()
     
     def extract_detailed_norm_references(self, retrieved_docs: List[Dict[str, Any]], 

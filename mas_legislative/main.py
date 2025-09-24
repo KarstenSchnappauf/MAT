@@ -353,7 +353,7 @@ def main():
         except Exception as comp_err:
             logger.log_error("SYSTEM", comp_err, {"action": "generate_compliance_report"})
 
-        # Log successful completion
+        # Log successful completion (includes LLM token totals in CLI)
         total_findings = len(final_state.get("findings", []))
         logger.log_workflow_complete(total_findings, args.output)
 
@@ -370,6 +370,13 @@ def main():
                     with open(args.output, "a", encoding="utf-8") as f:
                         f.write("\n\n---\n## Technische Laufzeit\n")
                         f.write(f"Gesamtdauer der Analyse: {duration_min:.2f} min\n")
+                        try:
+                            from mas_legislative.utils.audit import get_llm_token_totals
+                            tkn = get_llm_token_totals()
+                            f.write(f"LLM input: {int(tkn.get('input_tokens',0))}\n")
+                            f.write(f"LLM output: {int(tkn.get('output_tokens',0))}\n")
+                        except Exception:
+                            pass
                 except Exception:
                     pass
         except Exception:

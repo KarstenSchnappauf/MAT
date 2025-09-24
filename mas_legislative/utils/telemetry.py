@@ -105,6 +105,46 @@ class TelemetryManager:
         payload = {"kind": kind, **(decision or {})}
         self.log("llm_micro", payload)
 
+    # --- Collision-specific telemetry helpers ---
+    def log_collision(self, meta: Dict[str, Any]) -> None:
+        """Persist a single collision event.
+
+        Expected fields (best-effort; optional):
+        - agent: str
+        - collision_type: str
+        - severity: str
+        - confidence: float
+        - principles: List[str]
+        - affected_norms: int
+        - validated: bool  (False when logged from agent scratchpad; True after report validation)
+        - trace_id: str    (optional clustering key)
+        """
+        self.log("collision_event", dict(meta or {}))
+
+    def log_collision_summary(
+        self,
+        *,
+        collision_count: int,
+        hint_count: int,
+        severity_counts: Dict[str, int] | None = None,
+        type_counts: Dict[str, int] | None = None,
+        extra: Dict[str, Any] | None = None,
+    ) -> None:
+        """Persist an aggregate view for the current run.
+
+        This should be emitted once per run (typically in the report/validation phase).
+        """
+        payload: Dict[str, Any] = {
+            "run_id": self.run_id,
+            "collision_count": int(collision_count or 0),
+            "hint_count": int(hint_count or 0),
+            "severity_counts": dict(severity_counts or {}),
+            "type_counts": dict(type_counts or {}),
+        }
+        if isinstance(extra, dict) and extra:
+            payload.update(extra)
+        self.log("collision_summary", payload)
+
 
 # Singleton-style accessor
 telemetry = TelemetryManager()

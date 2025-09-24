@@ -198,7 +198,7 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
                 " prüfe gegen die Kernvorgaben (Fristen, Sanktionsrahmen, Pflichtschulungen, Kategorien).\n\n"
                 "BEISPIEL (VIEWSHOT – nur Orientierung, nicht reproduzieren):\n"
                 "// Kontext: § 4 KSG …; TEHG § 7 …\n"
-                "// Erwartetes JSON (Kurzform): { 'issue': 'Delegationsmangel: Zitiergebot unvollständig', 'citations': ['§ 4 Abs. 1 KSG'] }\n"
+                "// Erwartetes JSON (Kurzform): {{ 'issue': 'Delegationsmangel: Zitiergebot unvollständig', 'citations': ['§ 4 Abs. 1 KSG'] }}\n"
             ))
         ])
         
@@ -213,7 +213,27 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
                 delegation_indicators=lambda x: self._detect_delegation_indicators(x),
                 art80_compliance_markers=lambda x: self._detect_art80_markers(x["chunk"]),
                 eu_delegation_markers=lambda x: self._detect_eu_delegation_markers(x["context"]),
-                citation_requirements=lambda x: self._assess_citation_requirements(x)
+                citation_requirements=lambda x: self._assess_citation_requirements(x),
+                # Ensure all variables required by prompt_standard are present in LCEL state
+                standard_prompt=lambda x: self._render_placeholders(
+                    self.system_prompt_standard,
+                    {
+                        "scratchpad_context": {
+                            "collections": (
+                                getattr(x.get("scratchpad"), "shared_context", {}) or {}
+                            ).get("collections", []),
+                            "custom_prompt": getattr(x.get("scratchpad"), "custom_prompt", ""),
+                            "jurisdiction_set": (
+                                getattr(x.get("scratchpad"), "shared_context", {}) or {}
+                            ).get("jurisdiction_set", []),
+                        }
+                    },
+                ),
+                collision_context=lambda x: (
+                    self._create_collision_context(x["scratchpad"]) if x.get("scratchpad") is not None else "Keine vorherigen Kollisionsbefunde verfügbar."
+                ),
+                # Guard: provide custom_prompt from scratchpad when not passed explicitly
+                custom_prompt=lambda x: (x.get("custom_prompt") or (getattr(x.get("scratchpad"), "custom_prompt", "") if x.get("scratchpad") else ""))
             )
             # Phase 2: Conditional Delegation Analysis
             | RunnableBranch(
@@ -465,8 +485,7 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
         """🆕 O3-Enhanced delegation checking mode"""
         
         # 1. Initial delegation analysis
-        chain = self.prompt_standard | self.llm | (lambda x: x.content)
-        # Render dynamic placeholders for system prompt
+        # Prepare variables expected by ChatPromptTemplate to avoid missing-variable errors
         sp_ctx = {
             "scratchpad_context": {
                 "collections": (scratchpad.shared_context or {}).get("collections", []),
@@ -475,16 +494,16 @@ Erstelle eine detaillierte verfassungsrechtliche Begründung für die Delegation
             }
         }
         rendered = self._render_placeholders(self.system_prompt_standard, sp_ctx)
-        # Ensure expected variables are present
         issue_text = (scratchpad.shared_context.get("planning_reasoning") if isinstance(scratchpad.shared_context, dict) else "")
+        # Build chain and invoke with all required variables
+        chain = self.prompt_standard | self.llm | (lambda x: x.content)
         raw = chain.invoke({
             "standard_prompt": rendered,
             "issue": issue_text,
             "chunk": chunk,
             "context": context,
-            "collision_context": collision_context,
-            "custom_prompt": scratchpad.custom_prompt,
-            " 'issue'": issue_text
+            "collision_context": collision_context or "",
+            "custom_prompt": scratchpad.custom_prompt or "",
         })
         try:
             logger.log_agent_ai_message("DELEGATION_CHECKER", raw, kind="assistant", meta={"stage": "initial_analysis"})

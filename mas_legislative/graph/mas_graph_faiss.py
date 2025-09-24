@@ -839,7 +839,22 @@ def build_faiss_graph():
                 agent_key.upper(),
                 "enhanced_collision_analysis",
                 {
-                    "agent_step": f"{state.get('agent_index', 0) + 1}/{len(state.get('sequence', []))}",
+                    "agent_step": (lambda _state: (
+                        # compute effective total length (respect MAS_AGENTS=all) and clamp current step
+                        (lambda _current, _total: f"{_current}/{_total}")(
+                            min(int((_state.get("agent_index", 0) or 0)) + 1, (lambda _seq: len(_seq))((lambda: (
+                                (lambda _seq0: (
+                                    (lambda _seq1: _seq1 if isinstance(_seq1, list) else [])(_seq0)
+                                ))(_state.get("sequence"))
+                            ))() if (lambda: __import__("os").getenv("MAS_AGENTS", "auto").lower() != "all")() else (lambda: CANONICAL_AGENT_KEYS[:])())),
+                            max((lambda _seq: len(_seq))((lambda: (
+                                (lambda _seq0: (
+                                    (lambda _seq1: _seq1 if isinstance(_seq1, list) else [])(_seq0)
+                                ))(_state.get("sequence"))
+                            ))() if (lambda: __import__("os").getenv("MAS_AGENTS", "auto").lower() != "all")() else (lambda: CANONICAL_AGENT_KEYS[:])()),
+                                int((_state.get("agent_index", 0) or 0)) + 1, 1)
+                        )
+                    ))(state),
                     "scratchpad_collisions": len(getattr(scratchpad, "collision_findings", [])) if scratchpad else 0,
                     "scratchpad_insights": len(getattr(scratchpad, "agent_insights", {})) if scratchpad else 0,
                     "research_mode": getattr(scratchpad, "research_mode", "unknown"),
@@ -4180,7 +4195,27 @@ def build_faiss_graph():
                 det = {}
             # Normalize citations list and anchors
             cits = [str(x) for x in (d.get("citations") or []) if isinstance(x, (str, int))]
-            cits = [str(x) for x in cits]
+            # Harvest additional context tokens for better canonicalization
+            extra_tokens = []
+            try:
+                det_cits = (det.get("enhanced_citations") or []) if isinstance(det, dict) else []
+                if isinstance(det_cits, list):
+                    extra_tokens.extend([str(x) for x in det_cits if isinstance(x, (str, int, str))])
+            except Exception:
+                pass
+            # Include CELEX or law hints from issue/context when present
+            try:
+                issue_blob = " ".join([str(d.get("issue", "")), " ".join(cits)])
+                import re as _re
+                if _re.search(r"CELEX: ?[0-9A-Z]+", issue_blob, flags=_re.IGNORECASE):
+                    extra_tokens.append(_re.search(r"CELEX: ?[0-9A-Z]+", issue_blob, flags=_re.IGNORECASE).group(0))  # type: ignore
+                # Add common law hints if present in issue text to disambiguate §/Art.
+                for hint in ["BSIG", "TKG", "GG", "AEUV", "TFEU", "Richtlinie (EU) 2022/2555"]:
+                    if hint.lower() in issue_blob.lower():
+                        extra_tokens.append(hint)
+            except Exception:
+                pass
+            cits = [str(x) for x in (cits + extra_tokens)]
             cits = normalize_citations_list(cits)
             cits = [normalize_anchor(c) for c in cits]
             # Drop bare "Abs. X" without a base anchor
@@ -4349,7 +4384,7 @@ def build_faiss_graph():
                 vf.append(d)
             validated_findings = vf
             findings_json = json.dumps(vf, ensure_ascii=False, indent=2)
-            # Telemetry: filtering counts (pre vs post checklist; dedup later)
+        # Telemetry: filtering counts (pre vs post checklist; dedup later)
             try:
                 from mas_legislative.utils.telemetry import telemetry as _tel
                 _tel.log_report_filtering(pre_count, len(vf), len(vf))
@@ -4462,6 +4497,39 @@ def build_faiss_graph():
                     "early_exit": bool(state.get("early_exit", False)),
                     "validated_count": len(validated_findings or []),
                 })
+        except Exception:
+            pass
+
+        # Telemetry: emit collision_summary from validated findings
+        try:
+            from mas_legislative.utils.telemetry import telemetry as _tel
+            coll = []
+            hints = 0
+            sev = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+            typ = {"vertical": 0, "horizontal": 0, "cross_system": 0, "temporal": 0, "structural": 0, "terminological": 0}
+            for f in (validated_findings or []):
+                if not isinstance(f, dict):
+                    continue
+                # Accept a broad set of keys for collision typing
+                t = str(f.get("type") or f.get("collision_type") or "").lower()
+                if t in {"collision", "conflict"}:
+                    coll.append(f)
+                    s = str(f.get("collision_severity") or f.get("severity") or "").lower()
+                    if s in sev:
+                        sev[s] += 1
+                    ct = str(f.get("collision_type") or "").lower()
+                    if ct in typ:
+                        typ[ct] += 1
+                else:
+                    # treat degraded/notes as hints
+                    hints += 1
+            _tel.log_collision_summary(
+                collision_count=len(coll),
+                hint_count=hints,
+                severity_counts=sev,
+                type_counts=typ,
+                extra={"stage": "validated_findings"},
+            )
         except Exception:
             pass
         try:

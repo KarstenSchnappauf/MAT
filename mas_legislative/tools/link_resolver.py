@@ -45,6 +45,20 @@ def _aeuv_article_link(article_num: str) -> Tuple[str, str]:
     return celex, eli
 
 
+def _gg_article_link(article_num: str) -> Tuple[str, str]:
+    # GG on gesetze-im-internet under gg/; articles as art_<num>.html
+    primary = f"https://www.gesetze-im-internet.de/gg/art_{article_num}.html"
+    secondary = "https://www.gesetze-im-internet.de/gg/"
+    return primary, secondary
+
+
+def _tkg_paragraph_link(par_num: str) -> Tuple[str, str]:
+    # TKG consolidated as tkg_2021 with __<num>.html
+    primary = f"https://www.gesetze-im-internet.de/tkg_2021/__{par_num}.html"
+    secondary = "https://www.gesetze-im-internet.de/tkg_2021/"
+    return primary, secondary
+
+
 def _bsig_paragraph_link(par_num: str) -> Tuple[str, str]:
     # Current BSIG on gesetze-im-internet is bsig_2009 with __<num>.html pattern
     primary = f"https://www.gesetze-im-internet.de/bsig_2009/__{par_num}.html"
@@ -81,10 +95,18 @@ def _ksg_paragraph_link(par_num: str) -> Tuple[str, str]:
 
 
 def _head_ok(url: str, timeout: float = 3.0) -> bool:
+    # Simple in-process cache to avoid flaky repeated HEAD checks
     try:
         import requests
+        if not hasattr(_head_ok, "_cache"):
+            _head_ok._cache = {}
+        cache = _head_ok._cache  # type: ignore[attr-defined]
+        if url in cache:
+            return bool(cache[url])
         r = requests.head(url, timeout=timeout, allow_redirects=True)
-        return 200 <= r.status_code < 400
+        ok = 200 <= r.status_code < 400
+        cache[url] = ok
+        return ok
     except Exception:
         return False
 
@@ -139,6 +161,13 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
             results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
             continue
 
+        # 2b) GG articles (e.g., Art. 12 GG)
+        m = re.match(r"^Art\.?\s*(\d+)\s*GG\b", t, flags=re.IGNORECASE)
+        if m:
+            primary, secondary = _gg_article_link(m.group(1))
+            results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+            continue
+
         # 3) NIS-2 articles and bare CELEX token
         m = re.match(r"^Art\.?\s*(\d+)(?:\s*Abs\.?\s*\d+)?", t, flags=re.IGNORECASE)
         if (m and has_nis2) or (re.search(r"CELEX:32022L2555", t, flags=re.IGNORECASE)):
@@ -177,6 +206,11 @@ def resolve_links_for_citations(tokens: List[str]) -> List[Dict[str, str]]:
             # BSIG explicit context
             if mentions_bsig:
                 primary, secondary = _bsig_paragraph_link(par_n)
+                results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
+                continue
+            # TKG explicit mapping
+            if re.search(r"\bTKG\b", t, flags=re.IGNORECASE):
+                primary, secondary = _tkg_paragraph_link(par_n)
                 results.append({"token": t, "primary_url": primary, "secondary_url": secondary, "verified": "verified"})
                 continue
             # KSG
@@ -322,11 +356,13 @@ def to_canonical_sources(link_rows: List[Dict[str, str]]) -> List[Dict[str, str]
         version_date = ""
         verified = row.get("verified", "approx")
 
-        # Strengthen verification: prefer verified rows and mark others accordingly
+        # Strengthen verification conservatively: avoid downgrading official domains solely due to transient HEAD failures
         try:
             if primary and not _head_ok(primary):
-                # If primary fails HEAD, downgrade verification state unless secondary is valid
-                verified = "fallback"
+                d = _domain(primary)
+                # Do not downgrade if already verified and domain is authoritative; transient HEAD failures are common
+                if verified != "verified" or d not in (ALLOWED_DOMAINS.get("eu", []) + ALLOWED_DOMAINS.get("de", [])):
+                    verified = "fallback"
         except Exception:
             pass
 

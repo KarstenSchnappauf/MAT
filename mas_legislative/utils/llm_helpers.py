@@ -21,6 +21,7 @@ except Exception:
 try:
     from mas_legislative.config import OPENAI_API_KEY
     from mas_legislative.utils.logger import logger
+    from mas_legislative.utils.audit import record_llm_token_usage
 except Exception:  # pragma: no cover - fallback stubs
     OPENAI_API_KEY = ""
     class _Stub:
@@ -31,6 +32,8 @@ except Exception:  # pragma: no cover - fallback stubs
         def log_error(self, *a, **k):
             pass
     logger = _Stub()  # type: ignore
+    def record_llm_token_usage(prompt, response):  # type: ignore
+        return None
 
 
 # Simple in-process limiter for LLM helper calls
@@ -96,6 +99,10 @@ def parse_anchor_llm(anchor: str) -> Optional[Dict[str, Any]]:
             f"ZITAT: {anchor}"
         )
         resp = llm.invoke(prompt)  # type: ignore[attr-defined]
+        try:
+            record_llm_token_usage(prompt, resp)
+        except Exception:
+            pass
         text = (getattr(resp, "content", None) or "").strip()
         data = json.loads(text) if text and text.startswith("{") else {}
         if not isinstance(data, dict):
@@ -126,6 +133,10 @@ def intent_tiebreak_llm(topic: str, context: str = "") -> Optional[Dict[str, Any
             "Antworte als JSON {intent, confidence}."
         )
         resp = llm.invoke(prompt)  # type: ignore[attr-defined]
+        try:
+            record_llm_token_usage(prompt, resp)
+        except Exception:
+            pass
         text = (getattr(resp, "content", None) or "").strip()
         data = json.loads(text) if text and text.startswith("{") else {}
         if not isinstance(data, dict):
@@ -154,6 +165,10 @@ def pick_canonical_llm(options: List[str], anchor: str = "", context: str = "") 
             f"ANCHOR: {anchor}\nKONTEXT: {context[:200]}\nOPTIONEN: " + json.dumps(options, ensure_ascii=False)
         )
         resp = llm.invoke(prompt)  # type: ignore[attr-defined]
+        try:
+            record_llm_token_usage(prompt, resp)
+        except Exception:
+            pass
         text = (getattr(resp, "content", None) or "").strip()
         data = json.loads(text) if text and text.startswith("{") else {}
         url = data.get("url") if isinstance(data, dict) else None
@@ -228,6 +243,10 @@ def query_enrich_llm(query: str, law_hint: str = "", context: str = "") -> Optio
             f"QUERY: {query}\nLAW_HINT: {law_hint}\nCONTEXT: {context[:200]}"
         )
         resp = llm.invoke(prompt)  # type: ignore[attr-defined]
+        try:
+            record_llm_token_usage(prompt, resp)
+        except Exception:
+            pass
         text = (getattr(resp, "content", None) or "").strip()
         lines = [l.strip() for l in text.splitlines() if l.strip()]
         out = list(dict.fromkeys(lines))[:2]
@@ -257,6 +276,10 @@ def make_structured_citations_llm(text: str) -> Optional[List[Dict[str, Any]]]:
             f"TEXT:\n{text[:2000]}"
         )
         resp = llm.invoke(prompt)  # type: ignore[attr-defined]
+        try:
+            record_llm_token_usage(prompt, resp)
+        except Exception:
+            pass
         content = (getattr(resp, "content", None) or "").strip()
         data = json.loads(content) if content.startswith("[") else []
         if not isinstance(data, list):
@@ -284,6 +307,10 @@ def sentence_locator_llm(anchor: str, text: str) -> Optional[str]:
             f"ANKER: {anchor}\nTEXT:\n{text[:2000]}"
         )
         resp = llm.invoke(prompt)  # type: ignore[attr-defined]
+        try:
+            record_llm_token_usage(prompt, resp)
+        except Exception:
+            pass
         out = (getattr(resp, "content", None) or "").strip()
         if not out:
             return None
@@ -311,6 +338,10 @@ def validate_canonical_contains_anchor_llm(anchor: str, page_text: str) -> Optio
             f"ANKER: {anchor}\nTEXT:\n{page_text[:2500]}"
         )
         resp = llm.invoke(prompt)  # type: ignore[attr-defined]
+        try:
+            record_llm_token_usage(prompt, resp)
+        except Exception:
+            pass
         text = (getattr(resp, "content", None) or "").strip()
         data = json.loads(text) if text and text.startswith("{") else {}
         if not isinstance(data, dict):
@@ -338,6 +369,10 @@ def edit_clarity_llm(md_text: str) -> Optional[str]:
             "Erhalte Zitate (kursiv) und Canonical-Zeilen. Gib NUR den überarbeiteten Markdown zurück.\n\n" + md_text[:9000]
         )
         resp = llm.invoke(prompt)  # type: ignore[attr-defined]
+        try:
+            record_llm_token_usage(prompt, resp)
+        except Exception:
+            pass
         out = (getattr(resp, "content", None) or "").strip()
         if not out:
             return None
@@ -364,6 +399,10 @@ def consolidate_near_duplicates_llm(md_text: str) -> Optional[str]:
             "Behalte alle Zitate/Canonicals, gib eine kurze Begründung für die Zusammenlegung. Nur konsolidierten Markdown zurückgeben.\n\n" + md_text[:9000]
         )
         resp = llm.invoke(prompt)  # type: ignore[attr-defined]
+        try:
+            record_llm_token_usage(prompt, resp)
+        except Exception:
+            pass
         out = (getattr(resp, "content", None) or "").strip()
         if not out:
             return None

@@ -1,0 +1,4 @@
+{"type": "agent_step", "run_id": "5ea6aef5f2d0", "timestamp": "2025-09-14T00:13:40", "agent": "AdvancedTemporalLogicAgent", "decision": "retry_deep", "retrieval_confidence": null, "has_web_research": false}
+{"type": "agent_step", "run_id": "5ea6aef5f2d0", "timestamp": "2025-09-14T00:25:25", "agent": "AdvancedStructureAgent", "decision": "retry_deep", "retrieval_confidence": null, "has_web_research": false}
+{"type": "agent_step", "run_id": "5ea6aef5f2d0", "timestamp": "2025-09-14T00:44:14", "agent": "AdvancedLanguageReviewer", "decision": "abstain", "retrieval_confidence": null, "has_web_research": false}
+{"type": "validate_step", "run_id": "5ea6aef5f2d0", "timestamp": "2025-09-14T00:49:35", "profile": "balanced", "metrics": {"RFI": 0.5896, "Pinpoint": 0.6666666666666666, "Canonical": 0.7450980392156863, "Unsupported": 1.0}, "thresholds": {"rfi": 0.82, "pp": 0.58, "canon": 0.7, "uns": 0.1}, "early_exit": false, "validated_count": 255, "blocked_count": 0}

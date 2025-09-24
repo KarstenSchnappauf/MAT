@@ -12,6 +12,8 @@ OFFICIAL_DOMAINS = {
     "curia.europa.eu",
     "www.bverfg.de",
     "bverfg.de",
+    "www.bundesverfassungsgericht.de",
+    "juris.bundesverfassungsgericht.de",
     "bgbl.de",
     "juris.de",
     "dejure.org",
@@ -270,6 +272,7 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
             continue
         
         canonical_qualities = []
+        strict_disqualified = True  # assume failing until a verified official is found in strict mode
         for row in canon:
             # Normalize rows that are plain strings into a dict-like structure
             if not isinstance(row, dict):
@@ -285,10 +288,11 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
             except Exception:
                 CRR_STRICT = 1  # type: ignore
             # Strict policy: only fully verified canonicals contribute
-            if int(CRR_STRICT or 1) == 1:
-                if str(verified).lower() != "verified":
-                    crr_scores.append(0.0)
-                    continue
+            if int(CRR_STRICT or 1) == 1 and str(verified).lower() != "verified":
+                # Do not append a 0 here; decide at finding level to avoid double-counting zeros
+                pass
+            else:
+                strict_disqualified = False
             if domain in OFFICIAL_DOMAINS:
                 # Base score for official domain
                 if domain in ["www.gesetze-im-internet.de", "gesetze-im-internet.de"]:
@@ -319,8 +323,12 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
             
             canonical_qualities.append(quality)
         
-        # Best canonical source quality for this finding
-        finding_crr = max(canonical_qualities) if canonical_qualities else 0.0
+        # Best canonical source quality for this finding, with strict handling at finding level
+        if int(CRR_STRICT or 1) == 1 and canonical_qualities:
+            # If all canonicals were non-verified under strict policy, score 0; otherwise take best
+            finding_crr = 0.0 if strict_disqualified else max(canonical_qualities)
+        else:
+            finding_crr = max(canonical_qualities) if canonical_qualities else 0.0
         crr_scores.append(finding_crr)
     
     CRR = sum(crr_scores) / len(crr_scores) if crr_scores else 0.0

@@ -156,6 +156,8 @@ class ConstitutionEUVerifier(BaseAgent):
             RunnablePassthrough.assign(
                 de_context=lambda x: self._extract_de_legal_context(x["context"]),
                 eu_context=lambda x: self._extract_eu_legal_context(x["context"]),
+                # Ensure custom instructions variable is always available for downstream prompts
+                custom_instructions=lambda x: x.get("custom_instructions") or x.get("custom_prompt") or "",
                 constitutional_complexity=lambda x: self._assess_constitutional_complexity(x),
                 fundamental_rights_indicators=lambda x: self._detect_fundamental_rights_indicators(x["chunk"]),
                 eu_law_indicators=lambda x: self._detect_eu_law_indicators(x["context"])
@@ -313,6 +315,118 @@ class ConstitutionEUVerifier(BaseAgent):
             except Exception:
                 return {"canonical_suggestions": []}
         return RunnableLambda(_canon)
+
+    def _clean_json(self, text: str) -> str:
+        t = (text or "").strip()
+        try:
+            if t.startswith("```json"):
+                t = t[len("```json"):]
+            if t.startswith("```"):
+                t = t[len("```"):]
+            if t.endswith("```"):
+                t = t[:-3]
+            return t.strip()
+        except Exception:
+            return t
+
+    def _parse_constitutional_response(self, raw: str, stage: str) -> Finding:
+        try:
+            data = json.loads(self._clean_json(raw))
+        except Exception:
+            data = {"issue": f"Verfassungs-/EU-Prüfung ({stage})", "confidence": 0.5, "citations": []}
+        f = Finding(
+            issue=data.get("issue", f"Verfassungs-/EU-Prüfung ({stage})"),
+            confidence=data.get("confidence", 0.5),
+            norm_refs=data.get("norm_refs", []),
+            severity=data.get("severity", "info"),
+            details=data if isinstance(data, dict) else {"stage": stage},
+            citations=data.get("citations", []),
+            remedy=data.get("remedy", "amend"),
+            hierarchy=data.get("hierarchy", "gg_supremacy"),
+            doctrine=["verfassungsrecht"],
+            type="collision" if data.get("citations") else "note",
+        )
+        try:
+            from mas_legislative.agents.base import BaseAgent as _BA
+            f = _BA.ensure_top_level_citations(self, f)
+        except Exception:
+            pass
+        return f
+
+    def _build_constitutional_consensus(self, parallel_results: Dict[str, Any]) -> Any:
+        try:
+            primary = parallel_results.get("constitutional_analysis")
+            from mas_legislative.agents.base import Finding as _F
+            if isinstance(primary, _F):
+                finding: Finding = primary
+            elif isinstance(primary, str):
+                finding = self._parse_constitutional_response(primary, "consensus")
+            elif isinstance(primary, dict) and primary:
+                try:
+                    finding = self._parse_constitutional_response(json.dumps(primary, ensure_ascii=False), "consensus")
+                except Exception:
+                    finding = Finding(issue="Verfassungs-/EU-Prüfung (Consensus)", confidence=0.5, severity="info", details={})
+            else:
+                finding = Finding(issue="Verfassungs-/EU-Prüfung (Consensus Fallback)", confidence=0.5, severity="info", details={})
+
+            det = finding.details if isinstance(finding.details, dict) else {}
+            citation_enhancement = parallel_results.get("citation_enhancement", {}) or {}
+            web_enhancement = parallel_results.get("web_enhancement", {}) or {}
+            canonical_resolution = parallel_results.get("canonical_resolution", {}) or {}
+            precedent_research = parallel_results.get("precedent_research", {}) or {}
+
+            if citation_enhancement.get("citation_suggestions"):
+                det["citation_suggestions"] = citation_enhancement.get("citation_suggestions")
+            if web_enhancement.get("web_refs"):
+                det["web_refs"] = web_enhancement.get("web_refs")
+                try:
+                    finding.web_research_results = web_enhancement.get("web_refs")
+                except Exception:
+                    pass
+            if canonical_resolution.get("canonical_suggestions"):
+                det["canonical_suggestions"] = canonical_resolution.get("canonical_suggestions")
+            if precedent_research.get("precedents"):
+                det["precedents"] = precedent_research.get("precedents")
+
+            finding.details = det
+            return finding
+        except Exception:
+            return Finding(issue="Verfassungs-/EU-Prüfung (Consensus Error)", confidence=0.5, severity="info", details={})
+
+    def _enforce_constitutional_rfi_compliance(self, finding: Any) -> Any:
+        try:
+            payload = finding.dict() if isinstance(finding, Finding) else (finding if isinstance(finding, dict) else None)
+            if payload is None:
+                return finding
+            try:
+                from mas_legislative.tools.rfi_optimizer import rfi_optimizer
+                enforced = rfi_optimizer.force_rfi_compliance(payload)
+            except Exception:
+                if isinstance(finding, Finding):
+                    try:
+                        from mas_legislative.agents.base import BaseAgent as _BA
+                        return _BA.ensure_top_level_citations(self, finding)
+                    except Exception:
+                        return finding
+                return payload
+            try:
+                return Finding(**enforced)
+            except Exception:
+                return enforced
+        except Exception:
+            return finding
+
+    def _finalize_constitutional_finding(self, finding: Any) -> Finding:
+        if isinstance(finding, Finding):
+            return finding
+        try:
+            if isinstance(finding, dict):
+                return self._parse_constitutional_response(json.dumps(finding, ensure_ascii=False), "finalize")
+            if isinstance(finding, str):
+                return self._parse_constitutional_response(finding, "finalize")
+        except Exception:
+            pass
+        return Finding(issue="Verfassungs-/EU-Prüfung abgeschlossen (Final Fallback)", confidence=0.5, severity="info", details={})
 
     # Ensure graph picks up LCEL automatically by exposing the generic hook
     def create_lcel_analysis_chain(self):
@@ -656,7 +770,7 @@ class ConstitutionEUVerifier(BaseAgent):
         )
         try:
             from mas_legislative.agents.base import BaseAgent as _BA
-            finding = _BA.ensure_explanation(self, finding, chunk, (de_context + "\n" + eu_context)[:4000], min_sentences=3)
+            finding = _BA.ensure_explanation(self, finding, chunk, context[:4000], min_sentences=3)
         except Exception:
             pass
         return finding
@@ -756,20 +870,17 @@ class ConstitutionEUVerifier(BaseAgent):
                 finding = _BA.ensure_top_level_citations(self, finding)
             except Exception:
                 pass
-            
             # Quick confidence assessment
             finding.confidence_metrics = self.assess_confidence(finding, {
                 "query": chunk,
                 "retrieved_documents": [{"content": context, "source_collection": "unknown"}]
             })
-            
             try:
                 from mas_legislative.agents.base import BaseAgent as _BA
-                finding = _BA.ensure_explanation(self, finding, chunk, (de_context + "\n" + eu_context)[:4000], min_sentences=3)
+                finding = _BA.ensure_explanation(self, finding, chunk, context[:4000], min_sentences=3)
             except Exception:
                 pass
             return finding
-            
         except Exception as e:
             return Finding(
                 issue=raw[:200] if raw else "Analysis failed",

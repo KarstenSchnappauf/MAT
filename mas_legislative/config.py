@@ -336,7 +336,7 @@ ESC_MIN_CANONICAL = float(os.getenv("ESC_MIN_CANONICAL", "0.6"))
 MAX_AGENT_RETRIES = int(os.getenv("MAX_AGENT_RETRIES", "1"))
 
 # Diminishing-returns threshold: stop when confidence improvement falls below this delta
-IMPROVEMENT_TAU = float(os.getenv("IMPROVEMENT_TAU", "0.3"))
+IMPROVEMENT_TAU = float(os.getenv("IMPROVEMENT_TAU", "0.6"))
 
 # Consensus early-stop threshold (share of produced agent findings that agree)
 CONSENSUS_STOP_TAU = float(os.getenv("CONSENSUS_STOP_TAU", "0.64"))

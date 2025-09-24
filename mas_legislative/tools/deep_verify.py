@@ -87,6 +87,12 @@ def nli_pairwise_conflicts(claim: str, sources: List[Dict[str, Any]]) -> Dict[st
                     temperature=1,
                     max_tokens=4,
                 )
+                # Token accounting for non-LangChain path
+                try:
+                    from mas_legislative.utils.audit import record_llm_token_usage
+                    record_llm_token_usage(sys_msg + "\n\n" + user, resp)
+                except Exception:
+                    pass
                 out = (resp.choices[0].message.content or "").strip().lower()
                 if "entail" in out:
                     label, score = "entails", 0.95
