@@ -1824,6 +1824,24 @@ The system generates comprehensive reports with the following structure, optimiz
 
 ## Deep‑Research Pipeline (brief)
 
+```mermaid
+flowchart TD
+  A["Agent Finding + Metrics"] --> B{Trigger Deep Research?}
+  B -- No --> Z["Continue without Deep Research"]
+  B -- Yes --> C["robust_smart_collection_search (Qdrant)"]
+  C --> D{Confidence OK?}
+  D -- Yes --> E["Merge results; retry agent"]
+  D -- No --> F["deep_web_research (Tavily whitelist)"]
+  F --> G{Authoritative hits?}
+  G -- Yes --> E
+  G -- No --> H["TavilyLegalSearch.deep_research (multi-hop, snapshots)"]
+  H --> I["Extract CELEX/ECLI/Rn; NLI conflict check; refine"]
+  I --> E
+  E --> J["Validate Evidence + Canonicalize + CoVe"]
+  J --> K["Update finding.details (anchors, web_research_results)"]
+  K --> L["Judge re-evaluates; Router continues"]
+```
+
 **Planning and setup**
 
 Planner (AdvancedPlannerAgent) builds the sequence and scratchpad; FAISS preview of the PDF is loaded (`load_pdf_to_faiss`).
