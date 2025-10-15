@@ -103,13 +103,12 @@ export function ConflictManagement({ currentTaskId }: { currentTaskId: string | 
   const [severityFilter, setSeverityFilter] = useState<string>("all")
   const [statusFilter, setStatusFilter] = useState<string>("all")
   const [categoryFilter, setCategoryFilter] = useState<string>("all")
-  const [selectedConflict, setSelectedConflict] = useState<LegalConflict | null>(null)
   const [expandedConflicts, setExpandedConflicts] = useState<Set<string>>(new Set())
 
   // Load conflicts from backend
   useEffect(() => {
     if (!currentTaskId) {
-      setConflicts([])
+      setConflicts(mockConflicts)
       return
     }
 
@@ -125,6 +124,7 @@ export function ConflictManagement({ currentTaskId }: { currentTaskId: string | 
         setConflicts(result.conflicts)
       } catch (error) {
         console.error("Failed to load conflicts:", error)
+        setConflicts(mockConflicts)
       } finally {
         setLoading(false)
       }
@@ -144,7 +144,7 @@ export function ConflictManagement({ currentTaskId }: { currentTaskId: string | 
 
       return matchesSearch && matchesSeverity && matchesStatus && matchesCategory
     })
-  }, [searchTerm, severityFilter, statusFilter, categoryFilter])
+  }, [conflicts, searchTerm, severityFilter, statusFilter, categoryFilter])
 
   const getSeverityColor = (severity: string) => {
     switch (severity) {

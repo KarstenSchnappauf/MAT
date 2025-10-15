@@ -159,7 +159,6 @@ export function MemoryManagement() {
   const [categoryFilter, setCategoryFilter] = useState<string>("all")
   const [statusFilter, setStatusFilter] = useState<string>("all")
   const [typeFilter, setTypeFilter] = useState<string>("all")
-  const [selectedEntry, setSelectedEntry] = useState<KnowledgeEntry | null>(null)
   const [knowledge, setKnowledge] = useState<KnowledgeEntry[]>(mockKnowledge)
   const [trainingData, setTrainingData] = useState<TrainingDataEntry[]>(mockTrainingData)
 
@@ -376,7 +375,7 @@ export function MemoryManagement() {
                 <Settings className="h-5 w-5" />
                 Memory Management
               </CardTitle>
-              <CardDescription>Optimize and manage the system's knowledge base and memory</CardDescription>
+              <CardDescription>Optimize and manage the system&apos;s knowledge base and memory</CardDescription>
             </div>
             <div className="flex gap-2">
               <Button variant="outline" size="sm" onClick={handleOptimizeMemory}>

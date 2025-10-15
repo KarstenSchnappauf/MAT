@@ -1,8 +1,8 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useCallback } from "react"
 import { useRouter } from "next/navigation"
-import { Settings, Save, RotateCcw, Download, Upload, Info, ArrowLeft } from "lucide-react"
+import { Save, RotateCcw, Download, Upload, Info, ArrowLeft } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
@@ -13,7 +13,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Separator } from "@/components/ui/separator"
 import { Badge } from "@/components/ui/badge"
 import { useToast } from "@/components/ui/toast"
-import { a2aClient } from "@/lib/a2aClient"
 
 interface SettingsConfig {
   // Analysis
@@ -58,6 +57,42 @@ interface SettingsConfig {
   telemetry_enabled: boolean
 }
 
+type BackendSettings = {
+  ENABLE_REFLECTION?: number
+  MAX_REFLECTION_ITERATIONS?: number
+  REASONING_FORCE?: number
+  TOP_K?: number
+  ENABLE_RERANKER?: number
+  RERANKER_TOPN?: number
+  ENABLE_HYDE?: number
+  HYDE_BLEND_ALPHA?: number
+  REQUIRE_PINPOINT?: number
+  REQUIRE_CANONICAL?: number
+  STRICT_DUAL_EVIDENCE?: number
+  REQUIRE_ECLI_RN?: number
+  BUDGET_AUTO_APPROVE?: number
+  SUPERVISOR_PDF_CALLS?: number
+  SUPERVISOR_QDRANT_CALLS?: number
+  SUPERVISOR_WEB_CALLS?: number
+  ENABLE_MEMORY_SEMANTIC?: number
+  ENABLE_MEMORY_EPISODIC?: number
+  ENABLE_MEMORY_PROCEDURAL?: number
+  REPORT_MIN_CONFIDENCE?: number
+  REPORT_GATING_ENABLED?: number
+  REPORT_DEDUP_ENABLED?: number
+  ENABLE_DEEP_WEB?: number
+  ENABLE_SPLADE?: number
+  ENABLE_COLBERT?: number
+  TELEMETRY_ENABLED?: number
+  ANALYSIS_MODE?: SettingsConfig["analysis_mode"]
+  MAX_REFLECTION_ITERATIONS_LIMIT?: number
+}
+
+const A2A_ENDPOINT = `${process.env.NEXT_PUBLIC_A2A_BASE_URL ?? "http://localhost:8080"}/a2a`
+
+const parseBooleanFlag = (value: number | undefined, fallback: boolean) =>
+  value === undefined ? fallback : value === 1
+
 const defaultSettings: SettingsConfig = {
   analysis_mode: "intelligent",
   enable_reflection: true,
@@ -101,14 +136,39 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(false)
   const { addToast } = useToast()
 
-  // Load settings from backend
-  useEffect(() => {
-    loadSettings()
-  }, [])
+  const mapBackendToUI = useCallback((backend: BackendSettings): Partial<SettingsConfig> => ({
+    analysis_mode: (backend.ANALYSIS_MODE as SettingsConfig["analysis_mode"]) ?? defaultSettings.analysis_mode,
+    enable_reflection: parseBooleanFlag(backend.ENABLE_REFLECTION, defaultSettings.enable_reflection),
+    max_reflection_iterations: backend.MAX_REFLECTION_ITERATIONS ?? defaultSettings.max_reflection_iterations,
+    reasoning_force: parseBooleanFlag(backend.REASONING_FORCE, defaultSettings.reasoning_force),
+    top_k: backend.TOP_K ?? defaultSettings.top_k,
+    enable_reranker: parseBooleanFlag(backend.ENABLE_RERANKER, defaultSettings.enable_reranker),
+    reranker_topn: backend.RERANKER_TOPN ?? defaultSettings.reranker_topn,
+    enable_hyde: parseBooleanFlag(backend.ENABLE_HYDE, defaultSettings.enable_hyde),
+    hyde_blend_alpha: backend.HYDE_BLEND_ALPHA ?? defaultSettings.hyde_blend_alpha,
+    require_pinpoint: parseBooleanFlag(backend.REQUIRE_PINPOINT, defaultSettings.require_pinpoint),
+    require_canonical: parseBooleanFlag(backend.REQUIRE_CANONICAL, defaultSettings.require_canonical),
+    strict_dual_evidence: parseBooleanFlag(backend.STRICT_DUAL_EVIDENCE, defaultSettings.strict_dual_evidence),
+    require_ecli_rn: parseBooleanFlag(backend.REQUIRE_ECLI_RN, defaultSettings.require_ecli_rn),
+    budget_auto_approve: parseBooleanFlag(backend.BUDGET_AUTO_APPROVE, defaultSettings.budget_auto_approve),
+    supervisor_pdf_calls: backend.SUPERVISOR_PDF_CALLS ?? defaultSettings.supervisor_pdf_calls,
+    supervisor_qdrant_calls: backend.SUPERVISOR_QDRANT_CALLS ?? defaultSettings.supervisor_qdrant_calls,
+    supervisor_web_calls: backend.SUPERVISOR_WEB_CALLS ?? defaultSettings.supervisor_web_calls,
+    enable_memory_semantic: parseBooleanFlag(backend.ENABLE_MEMORY_SEMANTIC, defaultSettings.enable_memory_semantic),
+    enable_memory_episodic: parseBooleanFlag(backend.ENABLE_MEMORY_EPISODIC, defaultSettings.enable_memory_episodic),
+    enable_memory_procedural: parseBooleanFlag(backend.ENABLE_MEMORY_PROCEDURAL, defaultSettings.enable_memory_procedural),
+    report_min_confidence: backend.REPORT_MIN_CONFIDENCE ?? defaultSettings.report_min_confidence,
+    report_gating_enabled: parseBooleanFlag(backend.REPORT_GATING_ENABLED, defaultSettings.report_gating_enabled),
+    report_dedup_enabled: parseBooleanFlag(backend.REPORT_DEDUP_ENABLED, defaultSettings.report_dedup_enabled),
+    enable_deep_web: parseBooleanFlag(backend.ENABLE_DEEP_WEB, defaultSettings.enable_deep_web),
+    enable_splade: parseBooleanFlag(backend.ENABLE_SPLADE, defaultSettings.enable_splade),
+    enable_colbert: parseBooleanFlag(backend.ENABLE_COLBERT, defaultSettings.enable_colbert),
+    telemetry_enabled: parseBooleanFlag(backend.TELEMETRY_ENABLED, defaultSettings.telemetry_enabled),
+  }), [])
 
-  const loadSettings = async () => {
+  const loadSettings = useCallback(async () => {
     try {
-      const response = await fetch("http://localhost:8080/a2a", {
+      const response = await fetch(A2A_ENDPOINT, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -120,18 +180,28 @@ export default function SettingsPage() {
       const data = await response.json()
       if (data.result) {
         // Map backend settings to UI format
-        setSettings((prev) => ({ ...prev, ...mapBackendToUI(data.result) }))
+        setSettings((prev) => ({ ...prev, ...mapBackendToUI(data.result as BackendSettings) }))
       }
     } catch (error) {
       console.error("Failed to load settings:", error)
+      addToast({
+        variant: "destructive",
+        title: "Load failed",
+        description: error instanceof Error ? error.message : "Unknown error",
+      })
     }
-  }
+  }, [addToast, mapBackendToUI])
+
+  // Load settings from backend
+  useEffect(() => {
+    loadSettings()
+  }, [loadSettings])
 
   const saveSettings = async () => {
     setLoading(true)
     try {
       const backendFormat = mapUIToBackend(settings)
-      const response = await fetch("http://localhost:8080/a2a", {
+      const response = await fetch(A2A_ENDPOINT, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -190,60 +260,66 @@ export default function SettingsPage() {
       
       try {
         const text = await file.text()
-        const imported = JSON.parse(text)
-        setSettings(imported)
+        const imported = JSON.parse(text) as Partial<SettingsConfig>
+        setSettings((prev) => ({ ...prev, ...imported }))
         setHasChanges(true)
         addToast({
           variant: "success",
           title: "Settings imported",
           description: "Click Save to apply imported configuration",
         })
-      } catch (error) {
-        addToast({
-          variant: "destructive",
-          title: "Import failed",
-          description: "Invalid settings file",
-        })
-      }
+        } catch (error) {
+          addToast({
+            variant: "destructive",
+            title: "Import failed",
+            description:
+              error instanceof Error ? error.message : "Invalid settings file",
+          })
+        }
     }
     input.click()
   }
 
-  const updateSetting = (key: keyof SettingsConfig, value: any) => {
+  const updateSetting = <K extends keyof SettingsConfig>(key: K, value: SettingsConfig[K]) => {
     setSettings((prev) => ({ ...prev, [key]: value }))
     setHasChanges(true)
   }
 
-  const mapBackendToUI = (backend: any): Partial<SettingsConfig> => {
-    return {
-      enable_reflection: backend.ENABLE_REFLECTION === 1,
-      max_reflection_iterations: backend.MAX_REFLECTION_ITERATIONS || 2,
-      top_k: backend.TOP_K || 16,
-      // Add more mappings as needed
+  const handleAnalysisModeChange = (value: string) => {
+    if (value === "standard" || value === "detailed" || value === "intelligent") {
+      updateSetting("analysis_mode", value)
     }
   }
 
-  const mapUIToBackend = (ui: SettingsConfig): Record<string, any> => {
-    return {
-      ENABLE_REFLECTION: ui.enable_reflection ? 1 : 0,
-      MAX_REFLECTION_ITERATIONS: ui.max_reflection_iterations,
-      TOP_K: ui.top_k,
-      ENABLE_RERANKER: ui.enable_reranker ? 1 : 0,
-      RERANKER_TOPN: ui.reranker_topn,
-      ENABLE_HYDE: ui.enable_hyde ? 1 : 0,
-      HYDE_BLEND_ALPHA: ui.hyde_blend_alpha,
-      REQUIRE_CANONICAL: ui.require_canonical ? 1 : 0,
-      STRICT_DUAL_EVIDENCE: ui.strict_dual_evidence ? 1 : 0,
-      REQUIRE_ECLI_RN: ui.require_ecli_rn ? 1 : 0,
-      BUDGET_AUTO_APPROVE: ui.budget_auto_approve ? 1 : 0,
-      ENABLE_MEMORY_SEMANTIC: ui.enable_memory_semantic ? 1 : 0,
-      ENABLE_MEMORY_EPISODIC: ui.enable_memory_episodic ? 1 : 0,
-      ENABLE_MEMORY_PROCEDURAL: ui.enable_memory_procedural ? 1 : 0,
-      REPORT_MIN_CONFIDENCE: ui.report_min_confidence,
-      REPORT_GATING_ENABLED: ui.report_gating_enabled ? 1 : 0,
-      REPORT_DEDUP_ENABLED: ui.report_dedup_enabled ? 1 : 0,
-    }
-  }
+  const mapUIToBackend = (ui: SettingsConfig): BackendSettings => ({
+    ANALYSIS_MODE: ui.analysis_mode,
+    ENABLE_REFLECTION: ui.enable_reflection ? 1 : 0,
+    MAX_REFLECTION_ITERATIONS: ui.max_reflection_iterations,
+    REASONING_FORCE: ui.reasoning_force ? 1 : 0,
+    TOP_K: ui.top_k,
+    ENABLE_RERANKER: ui.enable_reranker ? 1 : 0,
+    RERANKER_TOPN: ui.reranker_topn,
+    ENABLE_HYDE: ui.enable_hyde ? 1 : 0,
+    HYDE_BLEND_ALPHA: ui.hyde_blend_alpha,
+    REQUIRE_PINPOINT: ui.require_pinpoint ? 1 : 0,
+    REQUIRE_CANONICAL: ui.require_canonical ? 1 : 0,
+    STRICT_DUAL_EVIDENCE: ui.strict_dual_evidence ? 1 : 0,
+    REQUIRE_ECLI_RN: ui.require_ecli_rn ? 1 : 0,
+    BUDGET_AUTO_APPROVE: ui.budget_auto_approve ? 1 : 0,
+    SUPERVISOR_PDF_CALLS: ui.supervisor_pdf_calls,
+    SUPERVISOR_QDRANT_CALLS: ui.supervisor_qdrant_calls,
+    SUPERVISOR_WEB_CALLS: ui.supervisor_web_calls,
+    ENABLE_MEMORY_SEMANTIC: ui.enable_memory_semantic ? 1 : 0,
+    ENABLE_MEMORY_EPISODIC: ui.enable_memory_episodic ? 1 : 0,
+    ENABLE_MEMORY_PROCEDURAL: ui.enable_memory_procedural ? 1 : 0,
+    REPORT_MIN_CONFIDENCE: ui.report_min_confidence,
+    REPORT_GATING_ENABLED: ui.report_gating_enabled ? 1 : 0,
+    REPORT_DEDUP_ENABLED: ui.report_dedup_enabled ? 1 : 0,
+    ENABLE_DEEP_WEB: ui.enable_deep_web ? 1 : 0,
+    ENABLE_SPLADE: ui.enable_splade ? 1 : 0,
+    ENABLE_COLBERT: ui.enable_colbert ? 1 : 0,
+    TELEMETRY_ENABLED: ui.telemetry_enabled ? 1 : 0,
+  })
 
   return (
     <div className="min-h-screen bg-background">
@@ -321,10 +397,7 @@ export default function SettingsPage() {
               <CardContent className="space-y-6">
                 <div className="space-y-2">
                   <Label htmlFor="analysis-mode">Default Analysis Mode</Label>
-                  <Select
-                    value={settings.analysis_mode}
-                    onValueChange={(value: any) => updateSetting("analysis_mode", value)}
-                  >
+                  <Select value={settings.analysis_mode} onValueChange={handleAnalysisModeChange}>
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
