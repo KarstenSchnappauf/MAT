@@ -1,0 +1,16 @@
+[
+  {
+    "id": "fb_41447f0e4ceb",
+    "task_id": "tsk_1f142d4cf6cd",
+    "conflict_id": "conf-001",
+    "feedback_type": "validation",
+    "is_correct": true,
+    "rating": 5,
+    "comment": "Unit test feedback",
+    "correction": null,
+    "suggestion": null,
+    "reviewer": "Automated Tester",
+    "created_at": "2025-10-14T20:17:25.608143",
+    "status": "pending"
+  }
+]

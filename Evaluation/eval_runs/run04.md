@@ -90,20 +90,6 @@
 Die Analyse weist auf zentrale Abstimmungsbedarfe zwischen nationalen und unionsrechtlichen Vorgaben sowie auf innerstaatliche Präzisierungsfelder hin.
 Durch gezielte Wortlautangleichungen, klare Kompetenz-/Verfahrenszuordnungen und belastbare Bewertungsmaßstäbe lässt sich die Rechts- und Vollzugssicherheit kurz- bis mittelfristig erhöhen.
 
----
-### Agenten‑Coverage
-- AdvancedHarmonizationAgent: keine Befunde
-- AdvancedCollisionDetector: keine Befunde
-- ConstitutionEUVerifier: keine Befunde
-- FundamentalRightsAgent: keine Befunde
-- CompetenceAgent: keine Befunde
-- AdvancedTemporalLogicAgent: keine Befunde
-- AdvancedStructureAgent: keine Befunde
-- AdvancedLanguageReviewer: keine Befunde
-
----
-## Technischer Hinweis
-*Diese Analyse nutzte FAISS-basierte semantische Suche mit intelligentem Chunking (Artikel/Paragraph/Randnummer) und Hybrid-Suche (dense + sparse).*
 
 ---
 ### Verwendete Normen und Quellen (autoritative Links)
@@ -130,8 +116,8 @@ Durch gezielte Wortlautangleichungen, klare Kompetenz-/Verfahrenszuordnungen und
 ---
 ## Technische Laufzeit
 Gesamtdauer der Analyse: 90.51 min
-LLM input: 81286
-LLM output: 232176
+LLM input Token: 81286
+LLM output Token: 232176
 
 ### Retrieval Fitness Index (RFI) - NEEDS_IMPROVEMENT
 **Gesamt-RFI: 0.679/1.000** (NEEDS_IMPROVEMENT)

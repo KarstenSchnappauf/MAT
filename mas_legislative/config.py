@@ -124,15 +124,15 @@ RERANKER_IN_SUBPROCESS = int(os.getenv("RERANKER_IN_SUBPROCESS", "1"))
 # Default to high-precision BGE reranker (large)
 RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-large")
 # Slightly larger TopN for improved HMQ on modern chips
-RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "32"))
+RERANKER_TOPN = int(os.getenv("RERANKER_TOPN", "15"))
 
 # PDF-specific reranker pool (falls back to global TopN)
 # Default tuned for precision (8–16 recommended); start at 12
-PDF_RERANKER_TOPN = int(os.getenv("PDF_RERANKER_TOPN", "32"))
+PDF_RERANKER_TOPN = int(os.getenv("PDF_RERANKER_TOPN", "15"))
 
 # Optional advanced retrieval arms (hybrid enhancements)
 ENABLE_SPLADE = int(os.getenv("ENABLE_SPLADE", "1"))  # lexical expansion (SPLADE-like)
-SPLADE_EXPANSION_STRENGTH = float(os.getenv("SPLADE_EXPANSION_STRENGTH", "0.5"))
+SPLADE_EXPANSION_STRENGTH = float(os.getenv("SPLADE_EXPANSION_STRENGTH", "0.3"))
 ENABLE_COLBERT = int(os.getenv("ENABLE_COLBERT", "1"))  # late-interaction rerank (ColBERT-like)
 COLBERT_TOPN = int(os.getenv("COLBERT_TOPN", "100"))
 
@@ -140,7 +140,7 @@ COLBERT_TOPN = int(os.getenv("COLBERT_TOPN", "100"))
 ENABLE_PDF_FAISS_INDEXING = int(os.getenv("ENABLE_PDF_FAISS_INDEXING", "1"))
 
 # Anchor-aware boosting knobs for PDF hybrid search
-PDF_ANCHOR_EXACT_BOOST = float(os.getenv("PDF_ANCHOR_EXACT_BOOST", "0.15"))
+PDF_ANCHOR_EXACT_BOOST = float(os.getenv("PDF_ANCHOR_EXACT_BOOST", "0.25"))
 PDF_ANCHOR_WINDOW_BOOST = float(os.getenv("PDF_ANCHOR_WINDOW_BOOST", "0.12"))
 PDF_ANCHOR_TITLE_BOOST = float(os.getenv("PDF_ANCHOR_TITLE_BOOST", "0.06"))
 
