@@ -17,6 +17,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!frontend/ui_mas_legislative/lib/
 lib64/
 parts/
 sdist/

@@ -2,7 +2,7 @@
 
 import type React from "react"
 
-import { useState, useCallback } from "react"
+import { useState, useCallback, useRef } from "react"
 import { Upload, FileText, X, CheckCircle, MessageSquare } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -37,6 +37,13 @@ export function DocumentUpload({
   const [analysisMode, setAnalysisMode] = useState<"standard" | "detailed" | "intelligent">("intelligent")
   const [isStarting, setIsStarting] = useState(false)
   const { addToast } = useToast()
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const handleAnalysisModeChange = useCallback((value: string) => {
+    if (value === "standard" || value === "detailed" || value === "intelligent") {
+      setAnalysisMode(value)
+    }
+  }, [])
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault()
@@ -54,14 +61,14 @@ export function DocumentUpload({
 
     const droppedFiles = Array.from(e.dataTransfer.files)
     handleFiles(droppedFiles)
-  }, [])
+  }, [handleFiles])
 
   const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {
       const selectedFiles = Array.from(e.target.files)
       handleFiles(selectedFiles)
     }
-  }, [])
+  }, [handleFiles])
 
   const handleFiles = useCallback(
     async (fileList: File[]) => {
@@ -210,22 +217,18 @@ export function DocumentUpload({
             </div>
             <div className="space-y-2">
               <input
+                ref={fileInputRef}
                 type="file"
                 id="file-upload"
                 className="hidden"
                 accept=".pdf,.txt,.doc,.docx"
                 multiple
                 onChange={handleFileSelect}
-                ref={(input) => {
-                  if (input) {
-                    (window as any).__fileInput = input
-                  }
-                }}
               />
               <Button 
                 size="lg" 
                 className="font-semibold cursor-pointer" 
-                onClick={() => document.getElementById('file-upload')?.click()}
+                onClick={() => fileInputRef.current?.click()}
               >
                 Choose Files
               </Button>
@@ -250,7 +253,7 @@ export function DocumentUpload({
           <div className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="analysis-mode">Analysis Mode</Label>
-              <Select value={analysisMode} onValueChange={(value: any) => setAnalysisMode(value)}>
+              <Select value={analysisMode} onValueChange={handleAnalysisModeChange}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>

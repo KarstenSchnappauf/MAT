@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useRef, useEffect } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   FileText,
   ZoomIn,
@@ -185,6 +185,8 @@ const mockSections: DocumentSection[] = [
   { id: "sec-8", title: "Final Provisions", startLine: 55, endLine: 58, level: 1 },
 ]
 
+const LINES_PER_PAGE = 20
+
 export function DocumentViewer({ currentTaskId }: { currentTaskId: string | null }) {
   const [zoomLevel, setZoomLevel] = useState(100)
   const [searchTerm, setSearchTerm] = useState("")
@@ -198,6 +200,7 @@ export function DocumentViewer({ currentTaskId }: { currentTaskId: string | null
   const [sections, setSections] = useState<DocumentSection[]>([])
   const [annotations, setAnnotations] = useState<DocumentAnnotation[]>([])
   const [loading, setLoading] = useState(false)
+  const pendingScrollLine = useRef<number | null>(null)
 
   // Load document from backend
   useEffect(() => {
@@ -205,6 +208,9 @@ export function DocumentViewer({ currentTaskId }: { currentTaskId: string | null
       setDocumentLines(mockDocumentContent.split("\n"))
       setSections(mockSections)
       setAnnotations(mockAnnotations)
+      setSelectedAnnotation(null)
+      setCurrentPage(1)
+      pendingScrollLine.current = null
       return
     }
 
@@ -218,12 +224,18 @@ export function DocumentViewer({ currentTaskId }: { currentTaskId: string | null
         setDocumentLines(docResult.lines)
         setSections(docResult.sections)
         setAnnotations(annoResult.annotations)
+        setSelectedAnnotation(null)
+        setCurrentPage(1)
+        pendingScrollLine.current = null
       } catch (error) {
         console.error("Failed to load document:", error)
         // Fallback to mock
         setDocumentLines(mockDocumentContent.split("\n"))
         setSections(mockSections)
         setAnnotations(mockAnnotations)
+        setSelectedAnnotation(null)
+        setCurrentPage(1)
+        pendingScrollLine.current = null
       } finally {
         setLoading(false)
       }
@@ -232,7 +244,15 @@ export function DocumentViewer({ currentTaskId }: { currentTaskId: string | null
     loadDocument()
   }, [currentTaskId])
 
-  const totalPages = Math.ceil(documentLines.length / 20) // 20 lines per page
+  const totalPages = Math.max(1, Math.ceil(documentLines.length / LINES_PER_PAGE))
+
+  useEffect(() => {
+    setCurrentPage((prev) => {
+      if (prev > totalPages) return totalPages
+      if (prev < 1) return 1
+      return prev
+    })
+  }, [totalPages])
 
   const getAnnotationColor = (annotation: DocumentAnnotation) => {
     if (annotation.type === "conflict") {
@@ -258,17 +278,35 @@ export function DocumentViewer({ currentTaskId }: { currentTaskId: string | null
   }
 
   const highlightText = (line: string, lineNumber: number) => {
-    const lineAnnotations = annotations.filter((ann) => ann.startLine === lineNumber && shouldShowAnnotation(ann))
+    const lineAnnotations = annotations.filter(
+      (ann) =>
+        lineNumber >= ann.startLine &&
+        lineNumber <= ann.endLine &&
+        shouldShowAnnotation(ann),
+    )
 
     if (lineAnnotations.length === 0) return line
 
     let highlightedLine = line
     lineAnnotations
-      .sort((a, b) => b.startChar - a.startChar) // Process from end to start
+      .sort((a, b) => {
+        const aStart = lineNumber === a.startLine ? a.startChar : 0
+        const bStart = lineNumber === b.startLine ? b.startChar : 0
+        return bStart - aStart
+      })
       .forEach((annotation) => {
-        const before = highlightedLine.substring(0, annotation.startChar)
-        const highlighted = highlightedLine.substring(annotation.startChar, annotation.endChar)
-        const after = highlightedLine.substring(annotation.endChar)
+        const startIndexBase = lineNumber === annotation.startLine ? annotation.startChar : 0
+        const endIndexBase = lineNumber === annotation.endLine ? annotation.endChar : highlightedLine.length
+        const safeStart = Math.max(0, Math.min(startIndexBase, highlightedLine.length))
+        const safeEnd = Math.max(safeStart, Math.min(endIndexBase ?? highlightedLine.length, highlightedLine.length))
+
+        if (safeStart === safeEnd) {
+          return
+        }
+
+        const before = highlightedLine.substring(0, safeStart)
+        const highlighted = highlightedLine.substring(safeStart, safeEnd)
+        const after = highlightedLine.substring(safeEnd)
 
         highlightedLine = `${before}<span class="annotation ${getAnnotationColor(annotation)} px-1 rounded cursor-pointer" data-annotation-id="${annotation.id}" title="${annotation.comment}">${highlighted}</span>${after}`
       })
@@ -277,10 +315,9 @@ export function DocumentViewer({ currentTaskId }: { currentTaskId: string | null
   }
 
   const jumpToSection = (section: DocumentSection) => {
-    const element = document.getElementById(`line-${section.startLine}`)
-    if (element) {
-      element.scrollIntoView({ behavior: "smooth", block: "start" })
-    }
+    const targetPage = Math.max(1, Math.ceil(section.startLine / LINES_PER_PAGE))
+    pendingScrollLine.current = section.startLine
+    setCurrentPage(targetPage)
   }
 
   const handleZoomChange = (value: number[]) => {
@@ -292,10 +329,36 @@ export function DocumentViewer({ currentTaskId }: { currentTaskId: string | null
   }
 
   const getCurrentPageLines = () => {
-    const startLine = (currentPage - 1) * 20
-    const endLine = Math.min(startLine + 20, documentLines.length)
+    const startLine = (currentPage - 1) * LINES_PER_PAGE
+    const endLine = Math.min(startLine + LINES_PER_PAGE, documentLines.length)
     return documentLines.slice(startLine, endLine)
   }
+
+  useEffect(() => {
+    if (pendingScrollLine.current === null) {
+      return
+    }
+
+    const lineId = `line-${pendingScrollLine.current}`
+    const raf = requestAnimationFrame(() => {
+      const element = document.getElementById(lineId)
+      if (element) {
+        element.scrollIntoView({ behavior: "smooth", block: "start" })
+      }
+      pendingScrollLine.current = null
+    })
+
+    return () => cancelAnimationFrame(raf)
+  }, [currentPage, documentLines])
+
+  const sectionsToRender = sections.length > 0 ? sections : mockSections
+  const annotationLookup = useMemo(() => {
+    const map = new Map<string, DocumentAnnotation>()
+    annotations.forEach((annotation) => {
+      map.set(annotation.id, annotation)
+    })
+    return map
+  }, [annotations])
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 h-[800px]">
@@ -311,7 +374,7 @@ export function DocumentViewer({ currentTaskId }: { currentTaskId: string | null
           <CardContent className="p-0">
             <ScrollArea className="h-[700px]">
               <div className="p-4 space-y-2">
-                {mockSections.map((section) => (
+                {sectionsToRender.map((section) => (
                   <Button
                     key={section.id}
                     variant="ghost"
@@ -411,26 +474,29 @@ export function DocumentViewer({ currentTaskId }: { currentTaskId: string | null
           </CardHeader>
 
           <CardContent className="p-0">
+            {loading && (
+              <div className="px-6 py-2 text-sm text-muted-foreground border-b">Loading document…</div>
+            )}
             <ScrollArea className="h-[500px]">
               <div
                 ref={documentRef}
                 className="p-6 font-mono text-sm leading-relaxed"
                 style={{ fontSize: `${zoomLevel}%` }}
               >
-                {documentLines.map((line, index) => {
-                  const lineNumber = index + 1
-                  const highlightedLine = highlightText(line, lineNumber)
+                {getCurrentPageLines().map((line, index) => {
+                  const globalLineNumber = (currentPage - 1) * LINES_PER_PAGE + index + 1
+                  const highlightedLine = highlightText(line, globalLineNumber)
                   const isSearchMatch = searchTerm && line.toLowerCase().includes(searchTerm.toLowerCase())
 
                   return (
                     <div
-                      key={lineNumber}
-                      id={`line-${lineNumber}`}
+                      key={globalLineNumber}
+                      id={`line-${globalLineNumber}`}
                       className={`flex gap-4 py-1 px-2 rounded ${
                         isSearchMatch ? "bg-yellow-100" : ""
                       } hover:bg-muted/50`}
                     >
-                      <span className="text-muted-foreground text-xs w-8 flex-shrink-0 text-right">{lineNumber}</span>
+                      <span className="text-muted-foreground text-xs w-8 flex-shrink-0 text-right">{globalLineNumber}</span>
                       <div
                         className="flex-1"
                         dangerouslySetInnerHTML={{ __html: highlightedLine }}
@@ -438,7 +504,7 @@ export function DocumentViewer({ currentTaskId }: { currentTaskId: string | null
                           const target = e.target as HTMLElement
                           if (target.classList.contains("annotation")) {
                             const annotationId = target.getAttribute("data-annotation-id")
-                            const annotation = mockAnnotations.find((ann) => ann.id === annotationId)
+                            const annotation = annotationId ? annotationLookup.get(annotationId) : undefined
                             if (annotation) {
                               setSelectedAnnotation(annotation)
                             }
@@ -506,7 +572,7 @@ export function DocumentViewer({ currentTaskId }: { currentTaskId: string | null
                       )}
                     </div>
                     <h4 className="font-semibold">Selected Text</h4>
-                    <p className="text-sm bg-muted p-2 rounded mt-1">"{selectedAnnotation.text}"</p>
+                    <p className="text-sm bg-muted p-2 rounded mt-1">“{selectedAnnotation.text}”</p>
                   </div>
 
                   <div>
@@ -576,7 +642,7 @@ export function DocumentViewer({ currentTaskId }: { currentTaskId: string | null
                               )}
                             </div>
                             <div className="text-xs text-muted-foreground">
-                              Line {annotation.startLine}: "{annotation.text}"
+                              Line {annotation.startLine}: “{annotation.text}”
                             </div>
                           </div>
                         </Button>
