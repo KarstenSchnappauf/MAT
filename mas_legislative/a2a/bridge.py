@@ -89,8 +89,9 @@ async def start_task(params: Dict[str, Any]) -> Dict[str, Any]:
             if structured_event:
                 await q.put(structured_event)
             
-            # Also emit raw log
-            msg = {"type": "log", "text": text, "ts": datetime.now().isoformat()}
+            # Also emit raw log (strip ANSI codes)
+            clean_text = _strip_ansi_codes(text)
+            msg = {"type": "log", "text": clean_text, "ts": datetime.now().isoformat()}
             state.messages.append(msg)
             
             # artifact hints
@@ -319,9 +320,18 @@ async def cancel_task(task_id: str) -> Dict[str, Any]:
     return {"status": "cancelled", "task_id": task_id}
 
 
+def _strip_ansi_codes(text: str) -> str:
+    """Remove ANSI escape codes from text."""
+    import re
+    ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+    return ansi_escape.sub('', text)
+
 def _parse_log_line_to_event(line: str, task_id: str) -> Optional[Dict[str, Any]]:
     """Parse log line and emit structured events for UI."""
     import re
+    
+    # Strip ANSI escape codes first
+    line = _strip_ansi_codes(line)
     
     # Map actual backend agents to frontend IDs
     agent_patterns = {

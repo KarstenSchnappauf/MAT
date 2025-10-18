@@ -40,9 +40,9 @@ export default function LegalAnalysisSystem() {
         })
         .catch(err => {
           console.error("Failed to validate task:", err)
-          // Keep the task ID anyway, might be network issue
-          setCurrentTaskId(savedTaskId)
-          setHasDocuments(true)
+          // Clear invalid task ID on network error too
+          localStorage.removeItem("currentTaskId")
+          console.log(`⚠️ Network error validating task ${savedTaskId}, cleared`)
         })
     }
   }, [])

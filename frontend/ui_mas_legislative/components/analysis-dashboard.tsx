@@ -178,12 +178,33 @@ export function AnalysisDashboard({
     if (!currentTaskId) return
 
     try {
-      await a2aClient.cancelTask(currentTaskId)
-      addToast({
-        variant: "default",
-        title: "Analyse abgebrochen",
-        description: "Die Analyse wurde gestoppt"
-      })
+      const result = await a2aClient.cancelTask(currentTaskId)
+
+      if (result.status === "not_found") {
+        addToast({
+          variant: "destructive",
+          title: "Aktueller Task nicht gefunden",
+          description: "Der Auftrag existiert nicht mehr oder wurde bereits beendet."
+        })
+        localStorage.removeItem("currentTaskId")
+        resetAnalysis()
+        return
+      }
+
+      if (result.status === "not_running") {
+        addToast({
+          variant: "default",
+          title: "Analyse bereits gestoppt",
+          description: "Der Auftrag war nicht mehr aktiv."
+        })
+      } else {
+        addToast({
+          variant: "default",
+          title: "Analyse abgebrochen",
+          description: "Die Analyse wurde gestoppt"
+        })
+      }
+
       resetAnalysis()
     } catch (error) {
       console.error("Failed to cancel task:", error)
