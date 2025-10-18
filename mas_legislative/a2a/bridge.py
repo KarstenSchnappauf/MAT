@@ -109,6 +109,7 @@ async def start_task(params: Dict[str, Any]) -> Dict[str, Any]:
         
         # Final KPI update
         kpis = _compute_final_kpis(state.findings)
+        await q.put({"type": "kpi_update", "data": kpis, "ts": state.finished_at})
         await q.put({"type": "completed", "data": {"success": rc == 0, "kpis": kpis}, "ts": state.finished_at})
         await q.put("__A2A_EOF__")
 
@@ -352,6 +353,18 @@ def _parse_log_line_to_event(line: str, task_id: str) -> Optional[Dict[str, Any]
         "STRUCTURE_AGENT": "structure-agent",
         "LANGUAGE_REVIEWER": "language-reviewer",
     }
+
+    agent_display_names = {
+        "harmonization-agent": "Harmonization Agent",
+        "collision-detector": "Collision Detector",
+        "constitution-eu-verifier": "Constitution/EU Verifier",
+        "fundamental-rights-agent": "Fundamental Rights",
+        "competence-agent": "Competence Agent",
+        "delegation-checker": "Delegation (Art. 80 GG)",
+        "temporal-logic-agent": "Temporal Logic",
+        "structure-agent": "Structure Agent",
+        "language-reviewer": "Language Reviewer",
+    }
     
     line_upper = line.upper().replace(" ", "").replace("_", "")
     
@@ -360,14 +373,26 @@ def _parse_log_line_to_event(line: str, task_id: str) -> Optional[Dict[str, Any]
             if "START" in line.upper() or "RUNNING" in line.upper():
                 return {
                     "type": "agent_status",
-                    "data": {"agent": agent_id, "id": agent_id, "status": "running", "progress": 50},
-                    "ts": datetime.now().isoformat()
+                    "data": {
+                        "agent": agent_id,
+                        "id": agent_id,
+                        "name": agent_display_names.get(agent_id),
+                        "status": "running",
+                        "progress": 50,
+                    },
+                    "ts": datetime.now().isoformat(),
                 }
             elif "OUTPUT" in line.upper() or "COMPLETE" in line.upper():
                 return {
                     "type": "agent_status",
-                    "data": {"agent": agent_id, "id": agent_id, "status": "completed", "progress": 100},
-                    "ts": datetime.now().isoformat()
+                    "data": {
+                        "agent": agent_id,
+                        "id": agent_id,
+                        "name": agent_display_names.get(agent_id),
+                        "status": "completed",
+                        "progress": 100,
+                    },
+                    "ts": datetime.now().isoformat(),
                 }
     
     # Don't treat "reasons" debug output as error

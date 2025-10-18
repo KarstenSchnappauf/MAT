@@ -27,6 +27,8 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Slider } from "@/components/ui/slider"
 import { a2aClient, type FeedbackEntry } from "@/lib/a2aClient"
 
+type FeedbackType = "validation" | "correction" | "suggestion" | "rating"
+
 interface FeedbackStats {
   totalFeedback: number
   accuracyRate: number
@@ -104,7 +106,7 @@ const mockStats: FeedbackStats = {
 
 export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null }) {
   const [selectedConflict, setSelectedConflict] = useState<string>("")
-  const [feedbackType, setFeedbackType] = useState<string>("validation")
+  const [feedbackType, setFeedbackType] = useState<FeedbackType>("validation")
   const [isCorrect, setIsCorrect] = useState<string>("")
   const [rating, setRating] = useState([4])
   const [comment, setComment] = useState("")
@@ -112,6 +114,12 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
   const [suggestion, setSuggestion] = useState("")
   const [showNewFeedback, setShowNewFeedback] = useState(false)
   const [feedbackList, setFeedbackList] = useState<FeedbackEntry[]>(mockFeedback)
+
+  const handleFeedbackTypeChange = (value: string) => {
+    if (value === "validation" || value === "correction" || value === "suggestion" || value === "rating") {
+      setFeedbackType(value)
+    }
+  }
 
   // Load feedback from backend
   useEffect(() => {
@@ -142,7 +150,7 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
     try {
       const newFeedback = await a2aClient.createFeedback(currentTaskId, {
         conflict_id: selectedConflict,
-        feedback_type: feedbackType as any,
+        feedback_type: feedbackType,
         is_correct: isCorrect === "true" ? true : isCorrect === "false" ? false : undefined,
         rating: rating[0],
         comment,
@@ -318,7 +326,7 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
 
                 <div className="space-y-2">
                   <Label htmlFor="feedback-type">Feedback Type</Label>
-                  <Select value={feedbackType} onValueChange={setFeedbackType}>
+                  <Select value={feedbackType} onValueChange={handleFeedbackTypeChange}>
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>

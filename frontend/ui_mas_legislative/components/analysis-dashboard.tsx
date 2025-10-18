@@ -11,8 +11,6 @@ import {
   Zap,
   Brain,
   SearchIcon,
-  Pause,
-  Play,
   RotateCcw,
   XCircle,
 } from "lucide-react"
@@ -41,10 +39,10 @@ interface AnalysisResults {
   processingTime: number
 }
 
-export function AnalysisDashboard({ 
+export function AnalysisDashboard({
   hasDocuments,
-  currentTaskId 
-}: { 
+  currentTaskId,
+}: {
   hasDocuments: boolean
   currentTaskId: string | null
 }) {
@@ -152,15 +150,47 @@ export function AnalysisDashboard({
 
   // Update KPIs from stream state
   useEffect(() => {
-    if (streamState.kpis.conflicts > 0 || streamState.kpis.qualityIssues > 0 || streamState.kpis.score > 0) {
-      setResults({
-        conflicts: streamState.kpis.conflicts,
-        qualityIssues: streamState.kpis.qualityIssues,
-        score: streamState.kpis.score,
-        processingTime: 0
-      })
-    }
+    setResults({
+      conflicts: streamState.kpis.conflicts,
+      qualityIssues: streamState.kpis.qualityIssues,
+      score: streamState.kpis.score,
+      processingTime: 0,
+    })
   }, [streamState.kpis])
+
+  // React to task lifecycle events
+  useEffect(() => {
+    if (!streamState.lastEvent) return
+
+    if (streamState.lastEvent.type === "task_started") {
+      setOverallProgress(0)
+      setResults({ conflicts: 0, qualityIssues: 0, score: 0, processingTime: 0 })
+      setAgents((prev) =>
+        prev.map((agent) => ({
+          ...agent,
+          status: "idle",
+          progress: 0,
+        })),
+      )
+      return
+    }
+
+    if (streamState.lastEvent.type === "completed") {
+      const success =
+        typeof (streamState.lastEvent.data as { success?: boolean } | undefined)?.success === "boolean"
+          ? (streamState.lastEvent.data as { success?: boolean }).success !== false
+          : true
+
+      setOverallProgress(100)
+      setAgents((prev) =>
+        prev.map((agent) => ({
+          ...agent,
+          status: success ? "completed" : "error",
+          progress: 100,
+        })),
+      )
+    }
+  }, [streamState.lastEvent])
 
   const resetAnalysis = () => {
     setOverallProgress(0)
@@ -224,6 +254,7 @@ export function AnalysisDashboard({
   }, [agents])
 
   const isAnalyzing = currentTaskId !== null && streamState.connected
+  const awaitingDocuments = !hasDocuments
 
   const getStatusColor = (status: string) => {
     switch (status) {
@@ -301,9 +332,15 @@ export function AnalysisDashboard({
               )}
             </div>
 
-            {!currentTaskId && (
+            {awaitingDocuments && (
               <p className="text-sm text-muted-foreground text-center py-2">
-                Upload a document and click "Start Analysis" to begin
+                Upload a document to enable the analysis controls.
+              </p>
+            )}
+
+            {!awaitingDocuments && !currentTaskId && (
+              <p className="text-sm text-muted-foreground text-center py-2">
+                Upload complete. Click &quot;Start Analysis&quot; in the uploader to begin.
               </p>
             )}
             

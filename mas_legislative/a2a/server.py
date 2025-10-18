@@ -80,14 +80,28 @@ async def events(task_id: str):
         raise HTTPException(status_code=404, detail="task not found")
 
     async def _event_stream():
-        # Stream Server-Sent Events for the task
-        while True:
-            event = await queue.get()
-            if event == "__A2A_EOF__":
-                yield "event: end\n\n"
-                break
-            data = json.dumps(event, ensure_ascii=False)
-            yield f"data: {data}\n\n"
+        """Stream Server-Sent Events with explicit event names."""
+        try:
+            while True:
+                event = await queue.get()
+                if event == "__A2A_EOF__":
+                    yield "event: end\n"
+                    yield "data: {}\n\n"
+                    break
+
+                event_type = "message"
+                payload = event
+
+                if isinstance(event, dict):
+                    event_type = str(event.get("type") or "message")
+                    payload = event
+
+                data = json.dumps(payload, ensure_ascii=False)
+                yield f"event: {event_type}\n"
+                yield f"data: {data}\n\n"
+        except asyncio.CancelledError:
+            # Client disconnected before the queue was exhausted; just exit cleanly
+            return
 
     return StreamingResponse(_event_stream(), media_type="text/event-stream")
 
