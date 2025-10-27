@@ -44,6 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from graph.mas_graph_faiss import build_faiss_graph
 from graph.mas_graph_faiss import build_minimal_graph
+from graph.mas_graph_faiss import CANONICAL_AGENT_KEYS
 from config import OUTPUT_REPORT, OUTPUT_DIR
 from utils.logger import logger
 from mas_legislative.utils.audit import LangChainAuditCallbackHandler, AuditManager
@@ -61,12 +62,42 @@ def main():
     parser.add_argument("--audit", choices=["none", "light", "full"], default=os.getenv("MAS_AUDIT_LOG_LEVEL", "light"), help="Audit log level for JSONL run logs (overrides MAS_AUDIT_LOG_LEVEL)")
     parser.add_argument("--mode", choices=["standard", "detailed", "intelligent"], default=os.getenv("MAS_RETRIEVAL_MODE", "intelligent"), help="Retrieval/Research mode: standard (faster), detailed (max quality), intelligent (judge-driven micro-loops)")
     parser.add_argument("--agents", choices=["auto", "all"], default=os.getenv("MAS_AGENTS", "auto"), help="Agent scheduling: auto (planner decides) or all (force full sequence)")
+    parser.add_argument("--agent-list", type=str, default="", help="Comma-separated list of analysis agents to run (e.g., AdvancedCollisionDetector,ConstitutionEUVerifier)")
     # Evaluation flags
     parser.add_argument("--eval", action="store_true", help="Run evaluation after analysis (RAGAS by default; LCGS if RAGAS=0)")
 
     parser.add_argument("--eval-pdf", type=str, default="", help="Path to a reference PDF to evaluate against (runs a second analysis and compares findings)")
     parser.add_argument("--eval-csv", type=str, default="/Users/karsten/MAT/reports/eval_results.csv", help="CSV path to append LCGS results")
     args = parser.parse_args()
+
+    # Normalize optional user-provided agent list
+    selected_agents: list[str] = []
+    if args.agent_list:
+        raw_agents = [item.strip() for item in args.agent_list.split(",") if item.strip()]
+        if raw_agents:
+            # Map frontend/CLI IDs to backend canonical agent names
+            frontend_to_backend = {
+                "harmonization-agent": "AdvancedHarmonizationAgent",
+                "collision-detector": "AdvancedCollisionDetector",
+                "constitution-eu-verifier": "ConstitutionEUVerifier",
+                "fundamental-rights-agent": "FundamentalRightsAgent",
+                "competence-agent": "CompetenceAgent",
+                "delegation-checker": "AdvancedDelegationChecker",
+                "temporal-logic-agent": "AdvancedTemporalLogicAgent",
+                "structure-agent": "AdvancedStructureAgent",
+                "language-reviewer": "AdvancedLanguageReviewer",
+            }
+            # Also support direct canonical names (case-insensitive)
+            canonical_lookup = {agent.lower(): agent for agent in CANONICAL_AGENT_KEYS}
+            
+            seen: set[str] = set()
+            for agent in raw_agents:
+                agent_lower = agent.lower()
+                # Try frontend ID first, then canonical name
+                canonical = frontend_to_backend.get(agent_lower) or canonical_lookup.get(agent_lower)
+                if canonical and canonical not in seen:
+                    selected_agents.append(canonical)
+                    seen.add(canonical)
 
     # Initialize workflow logging
     logger.log_workflow_start(args.pdf_path or "(prompt-only)", args.output)
@@ -167,7 +198,7 @@ def main():
         })
         
         # Prepare initial state supporting prompt-only
-        initial_state = {}
+        initial_state: dict = {}
         if args.pdf_path:
             initial_state["pdf_path"] = args.pdf_path
             # Expose CURRENT_PDF_PATH for downstream components (e.g., Tavily law hinting)
@@ -183,6 +214,25 @@ def main():
                 "Custom prompt integration",
                 f"User instructions: {args.prompt[:150]}{'...' if len(args.prompt) > 150 else ''}"
             )
+
+        if selected_agents:
+            initial_state["user_selected_agents"] = selected_agents
+            logger.log_agent_progress(
+                "SYSTEM",
+                "User-selected agent subset",
+                {
+                    "requested_agents": selected_agents,
+                    "count": len(selected_agents),
+                    "enforcement": "STRICT - Only these agents will run"
+                }
+            )
+            # CRITICAL LOG: User selection applied
+            print(f"\n{'='*80}")
+            print(f"🎯 USER AGENT SELECTION APPLIED")
+            print(f"   Selected: {selected_agents}")
+            print(f"   Count: {len(selected_agents)}")
+            print(f"   Mode: STRICT ENFORCEMENT")
+            print(f"{'='*80}\n")
 
         # Normal graph execution
         # Pass callback handler to LangChain runtime if supported by the compiled graph

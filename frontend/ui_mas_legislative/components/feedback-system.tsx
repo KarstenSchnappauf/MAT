@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useMemo } from "react"
 import {
   MessageSquare,
   ThumbsUp,
@@ -15,6 +15,7 @@ import {
   X,
   TrendingUp,
   Award,
+  Download,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -96,16 +97,9 @@ const mockFeedback: FeedbackEntry[] = [
   },
 ]
 
-const mockStats: FeedbackStats = {
-  totalFeedback: 24,
-  accuracyRate: 87.5,
-  avgRating: 4.2,
-  pendingReviews: 3,
-  implementedSuggestions: 8,
-}
-
 export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null }) {
   const [selectedConflict, setSelectedConflict] = useState<string>("")
+  const [selectedConflictTitle, setSelectedConflictTitle] = useState<string>("")
   const [feedbackType, setFeedbackType] = useState<FeedbackType>("validation")
   const [isCorrect, setIsCorrect] = useState<string>("")
   const [rating, setRating] = useState([4])
@@ -114,12 +108,39 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
   const [suggestion, setSuggestion] = useState("")
   const [showNewFeedback, setShowNewFeedback] = useState(false)
   const [feedbackList, setFeedbackList] = useState<FeedbackEntry[]>(mockFeedback)
+  const [conflictOptions, setConflictOptions] = useState<Array<{ id: string; title: string }>>([])
+  const [loadingExport, setLoadingExport] = useState(false)
 
   const handleFeedbackTypeChange = (value: string) => {
     if (value === "validation" || value === "correction" || value === "suggestion" || value === "rating") {
       setFeedbackType(value)
     }
   }
+
+  // Load conflicts for dropdown
+  useEffect(() => {
+    if (!currentTaskId) {
+      setConflictOptions([])
+      return
+    }
+
+    const loadConflicts = async () => {
+      try {
+        const result = await a2aClient.getConflicts(currentTaskId)
+        setConflictOptions(
+          result.conflicts.map((c) => ({
+            id: c.id,
+            title: c.title,
+          })),
+        )
+      } catch (error) {
+        console.error("Failed to load conflicts:", error)
+        setConflictOptions([])
+      }
+    }
+
+    loadConflicts()
+  }, [currentTaskId])
 
   // Load feedback from backend
   useEffect(() => {
@@ -141,6 +162,33 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
     loadFeedback()
   }, [currentTaskId])
 
+  // Calculate real statistics from feedback
+  const stats = useMemo<FeedbackStats>(() => {
+    const total = feedbackList.length
+    if (total === 0) {
+      return {
+        totalFeedback: 0,
+        accuracyRate: 0,
+        avgRating: 0,
+        pendingReviews: 0,
+        implementedSuggestions: 0,
+      }
+    }
+
+    const accuracyRate = (feedbackList.filter((f) => f.isCorrect === true).length / total) * 100
+    const avgRating = feedbackList.reduce((sum, f) => sum + (f.rating || 0), 0) / total
+    const pending = feedbackList.filter((f) => f.status === "pending").length
+    const implemented = feedbackList.filter((f) => f.status === "implemented").length
+
+    return {
+      totalFeedback: total,
+      accuracyRate: Math.round(accuracyRate * 10) / 10,
+      avgRating: Math.round(avgRating * 10) / 10,
+      pendingReviews: pending,
+      implementedSuggestions: implemented,
+    }
+  }, [feedbackList])
+
   const handleSubmitFeedback = async () => {
     if (!currentTaskId) {
       console.log("No task ID - using mock mode")
@@ -150,19 +198,21 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
     try {
       const newFeedback = await a2aClient.createFeedback(currentTaskId, {
         conflict_id: selectedConflict,
+        conflict_title: selectedConflictTitle,
         feedback_type: feedbackType,
         is_correct: isCorrect === "true" ? true : isCorrect === "false" ? false : undefined,
         rating: rating[0],
         comment,
         correction,
         suggestion,
-        reviewer: "Current User"
+        reviewer: "Current User",
       })
 
-      setFeedbackList(prev => [...prev, newFeedback])
+      setFeedbackList((prev) => [...prev, newFeedback])
 
       // Reset form
       setSelectedConflict("")
+      setSelectedConflictTitle("")
       setFeedbackType("validation")
       setIsCorrect("")
       setRating([4])
@@ -172,6 +222,25 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
       setShowNewFeedback(false)
     } catch (error) {
       console.error("Failed to submit feedback:", error)
+    }
+  }
+
+  const handleExportTrainingData = async () => {
+    if (!currentTaskId) {
+      console.log("No task ID - cannot export")
+      return
+    }
+
+    setLoadingExport(true)
+    try {
+      const result = await a2aClient.exportTrainingData(currentTaskId)
+      console.log("Training data exported:", result)
+      alert(`Training data exported successfully!\nFile: ${result.training_file}\nFindings: ${result.findings_count}\nFeedback: ${result.feedback_count}`)
+    } catch (error) {
+      console.error("Failed to export training data:", error)
+      alert("Failed to export training data. Check console for details.")
+    } finally {
+      setLoadingExport(false)
     }
   }
 
@@ -218,7 +287,7 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-muted-foreground">Total Feedback</p>
-                <p className="text-2xl font-bold">{mockStats.totalFeedback}</p>
+                <p className="text-2xl font-bold">{stats.totalFeedback}</p>
               </div>
               <MessageSquare className="h-8 w-8 text-muted-foreground" />
             </div>
@@ -230,7 +299,7 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-muted-foreground">Accuracy Rate</p>
-                <p className="text-2xl font-bold text-green-600">{mockStats.accuracyRate}%</p>
+                <p className="text-2xl font-bold text-green-600">{stats.accuracyRate}%</p>
               </div>
               <TrendingUp className="h-8 w-8 text-green-500" />
             </div>
@@ -242,7 +311,7 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-muted-foreground">Avg Rating</p>
-                <p className="text-2xl font-bold text-blue-600">{mockStats.avgRating}/5</p>
+                <p className="text-2xl font-bold text-blue-600">{stats.avgRating}/5</p>
               </div>
               <Award className="h-8 w-8 text-blue-500" />
             </div>
@@ -254,7 +323,7 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-muted-foreground">Pending Reviews</p>
-                <p className="text-2xl font-bold text-orange-600">{mockStats.pendingReviews}</p>
+                <p className="text-2xl font-bold text-orange-600">{stats.pendingReviews}</p>
               </div>
               <Clock className="h-8 w-8 text-orange-500" />
             </div>
@@ -266,7 +335,7 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-muted-foreground">Implemented</p>
-                <p className="text-2xl font-bold text-purple-600">{mockStats.implementedSuggestions}</p>
+                <p className="text-2xl font-bold text-purple-600">{stats.implementedSuggestions}</p>
               </div>
               <CheckCircle className="h-8 w-8 text-purple-500" />
             </div>
@@ -310,16 +379,29 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="space-y-2">
                   <Label htmlFor="conflict-select">Select Conflict</Label>
-                  <Select value={selectedConflict} onValueChange={setSelectedConflict}>
+                  <Select
+                    value={selectedConflict}
+                    onValueChange={(value) => {
+                      setSelectedConflict(value)
+                      const conflict = conflictOptions.find((c) => c.id === value)
+                      setSelectedConflictTitle(conflict?.title || "")
+                    }}
+                  >
                     <SelectTrigger>
                       <SelectValue placeholder="Choose a conflict to review" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="conf-001">Contradictory Penalty Provisions</SelectItem>
-                      <SelectItem value="conf-002">Ambiguous Jurisdiction Definition</SelectItem>
-                      <SelectItem value="conf-003">Inconsistent Date Formats</SelectItem>
-                      <SelectItem value="conf-004">Missing Appeal Process</SelectItem>
-                      <SelectItem value="conf-005">Overlapping Regulatory Scope</SelectItem>
+                      {conflictOptions.length > 0 ? (
+                        conflictOptions.map((conflict) => (
+                          <SelectItem key={conflict.id} value={conflict.id}>
+                            {conflict.title}
+                          </SelectItem>
+                        ))
+                      ) : (
+                        <SelectItem value="none" disabled>
+                          No conflicts found
+                        </SelectItem>
+                      )}
                     </SelectContent>
                   </Select>
                 </div>
@@ -427,8 +509,23 @@ export function FeedbackSystem({ currentTaskId }: { currentTaskId: string | null
       {/* Feedback History */}
       <Card>
         <CardHeader>
-          <CardTitle>Feedback History</CardTitle>
-          <CardDescription>Review and track all feedback provided by legal experts</CardDescription>
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle>Feedback History</CardTitle>
+              <CardDescription>Review and track all feedback provided by legal experts</CardDescription>
+            </div>
+            {currentTaskId && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleExportTrainingData}
+                disabled={loadingExport || feedbackList.length === 0}
+              >
+                <Download className="h-4 w-4 mr-2" />
+                {loadingExport ? "Exporting..." : "Export Training Data"}
+              </Button>
+            )}
+          </div>
         </CardHeader>
         <CardContent>
           <ScrollArea className="h-[600px]">

@@ -5,6 +5,7 @@ import { Download, FileText, CheckCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
+import { BASE_URL, a2aClient } from "@/lib/a2aClient"
 
 interface Artifact {
   artifact_id: string
@@ -25,34 +26,48 @@ export function ArtifactViewer({ taskId }: { taskId: string | null }) {
     const loadArtifacts = async () => {
       setLoading(true)
       try {
-        // Use JSON-RPC to list artifacts
-        const response = await fetch(`${process.env.NEXT_PUBLIC_A2A_BASE_URL || "http://localhost:8080"}/a2a`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: "artifacts_" + Date.now(),
-            method: "artifacts.list",
-            params: { task_id: taskId }
-          })
-        })
-
-        const result = await response.json()
-        if (result.result?.artifacts) {
-          setArtifacts(result.result.artifacts)
+        const response = await a2aClient.listArtifacts(taskId)
+        if (response?.result?.artifacts) {
+          setArtifacts(response.result.artifacts)
+        } else {
+          setArtifacts([])
         }
       } catch (error) {
         console.error("Failed to load artifacts:", error)
+        setArtifacts([])
       } finally {
         setLoading(false)
       }
     }
 
     loadArtifacts()
+
+    // Listen for artifacts-ready events to auto-reload
+    const handleArtifactsReady = (event: CustomEvent<{ taskId?: string }>) => {
+      if (event.detail?.taskId === taskId) {
+        console.log('[ArtifactViewer] Artifacts ready, reloading...')
+        loadArtifacts()
+      }
+    }
+
+    const handleTaskCompleted = (event: CustomEvent<{ taskId?: string }>) => {
+      if (event.detail?.taskId === taskId) {
+        console.log('[ArtifactViewer] Task completed, reloading artifacts...')
+        setTimeout(() => loadArtifacts(), 1000) // Slight delay to ensure files are written
+      }
+    }
+
+    window.addEventListener('artifacts-ready', handleArtifactsReady as EventListener)
+    window.addEventListener('task-completed', handleTaskCompleted as EventListener)
+
+    return () => {
+      window.removeEventListener('artifacts-ready', handleArtifactsReady as EventListener)
+      window.removeEventListener('task-completed', handleTaskCompleted as EventListener)
+    }
   }, [taskId])
 
   const downloadArtifact = (artifactId: string) => {
-    const url = `${process.env.NEXT_PUBLIC_A2A_BASE_URL || "http://localhost:8080"}/a2a/download/${taskId}/${artifactId}`
+    const url = `${BASE_URL}/a2a/download/${taskId}/${artifactId}`
     window.open(url, "_blank")
   }
 
@@ -64,6 +79,7 @@ export function ArtifactViewer({ taskId }: { taskId: string | null }) {
 
   const getArtifactName = (artifactId: string) => {
     const names: Record<string, string> = {
+      "pdf_input": "Original Input Document (PDF)",
       "report_md": "Analysis Report (Markdown)",
       "report_pdf": "Analysis Report (PDF)",
       "audit_jsonl": "Audit Log (JSONL)",

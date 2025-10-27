@@ -2,7 +2,7 @@
 
 import type React from "react"
 
-import { useState, useCallback, useRef } from "react"
+import { useMemo, useState, useCallback, useRef, useEffect } from "react"
 import { Upload, FileText, X, CheckCircle, MessageSquare } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -10,8 +10,10 @@ import { Progress } from "@/components/ui/progress"
 import { Badge } from "@/components/ui/badge"
 import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
+import { Toggle } from "@/components/ui/toggle"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { a2aClient } from "@/lib/a2aClient"
+import { loadSession, updateSession } from "@/lib/sessionManager"
 import { useToast } from "@/components/ui/toast"
 
 interface UploadedFile {
@@ -29,47 +31,118 @@ export function DocumentUpload({
   onAnalysisStart 
 }: { 
   onFileUploaded?: (file: UploadedFile) => void
-  onAnalysisStart?: (taskId: string, prompt: string) => void
+  onAnalysisStart?: (taskId: string, prompt: string, selectedAgents: string[]) => void
 }) {
   const [files, setFiles] = useState<UploadedFile[]>([])
   const [isDragOver, setIsDragOver] = useState(false)
   const [analysisPrompt, setAnalysisPrompt] = useState("")
   const [analysisMode, setAnalysisMode] = useState<"standard" | "detailed" | "intelligent">("intelligent")
+  const canonicalAgents = useMemo(
+    () => ([
+    {
+      id: "harmonization-agent",
+      label: "Harmonization",
+      description: "EU opening clauses & harmonization"
+    },
+    {
+      id: "collision-detector",
+      label: "Collision",
+      description: "Detect vertical/horizontal conflicts"
+    },
+    {
+      id: "constitution-eu-verifier",
+      label: "EU/Constitution",
+      description: "GG & EU compliance analysis"
+    },
+    {
+      id: "fundamental-rights-agent",
+      label: "Rights",
+      description: "Fundamental rights & proportionality"
+    },
+    {
+      id: "competence-agent",
+      label: "Competence",
+      description: "Bund/Länder/EU competence checks"
+    },
+    {
+      id: "delegation-checker",
+      label: "Delegation",
+      description: "Art. 80 GG delegation review"
+    },
+    {
+      id: "temporal-logic-agent",
+      label: "Temporal",
+      description: "Lex posterior & timelines"
+    },
+    {
+      id: "structure-agent",
+      label: "Structure",
+      description: "Definitions & cross references"
+    },
+    {
+      id: "language-reviewer",
+      label: "Language",
+      description: "Terminology & manipulation"
+    },
+    ]),
+    []
+  )
+
+  const [selectedAgents, setSelectedAgents] = useState<string[]>(
+    canonicalAgents.map(agent => agent.id)
+  )
+  const [agentError, setAgentError] = useState<string>("")
   const [isStarting, setIsStarting] = useState(false)
   const { addToast } = useToast()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
+  useEffect(() => {
+    const session = loadSession()
+
+    if (session.analysisPrompt) {
+      setAnalysisPrompt(session.analysisPrompt)
+    }
+
+    if (session.analysisMode === "standard" || session.analysisMode === "detailed" || session.analysisMode === "intelligent") {
+      setAnalysisMode(session.analysisMode)
+    }
+
+    if (session.selectedAgents && session.selectedAgents.length > 0) {
+      setSelectedAgents(session.selectedAgents)
+    }
+
+    if (session.uploadedFiles && session.uploadedFiles.length > 0) {
+      setFiles(
+        session.uploadedFiles.map((file) => ({
+          id: file.id,
+          name: file.name,
+          size: file.size,
+          type: "application/pdf",
+          uploadProgress: file.status === "completed" ? 100 : 0,
+          status: file.status,
+          fileId: file.fileId,
+        }))
+      )
+    }
+  }, [])
+
   const handleAnalysisModeChange = useCallback((value: string) => {
     if (value === "standard" || value === "detailed" || value === "intelligent") {
       setAnalysisMode(value)
+      updateSession({ analysisMode: value })
     }
   }, [])
-
-  const handleDragOver = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    setIsDragOver(true)
-  }, [])
-
-  const handleDragLeave = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    setIsDragOver(false)
-  }, [])
-
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    setIsDragOver(false)
-
-    const droppedFiles = Array.from(e.dataTransfer.files)
-    handleFiles(droppedFiles)
-  }, [handleFiles])
-
-  const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files) {
-      const selectedFiles = Array.from(e.target.files)
-      handleFiles(selectedFiles)
-    }
-  }, [handleFiles])
-
+ 
+   const toggleAgentSelection = useCallback((agentId: string) => {
+     setSelectedAgents(prev => {
+       const exists = prev.includes(agentId)
+       const next = exists ? prev.filter(id => id !== agentId) : [...prev, agentId]
+       updateSession({ selectedAgents: next })
+       return next
+     })
+     setAgentError("")
+   }, [])
+ 
   const handleFiles = useCallback(
     async (fileList: File[]) => {
       const validFiles = fileList.filter(
@@ -96,17 +169,36 @@ export function DocumentUpload({
           // Real upload to backend
           const result = await a2aClient.uploadFile(file)
           
+          const completedUpload = { ...uploadedFile, uploadProgress: 100, status: "completed", fileId: result.file_id }
           setFiles((prev) =>
             prev.map((f) =>
               f.id === uploadedFile.id
-                ? { ...f, uploadProgress: 100, status: "completed", fileId: result.file_id }
+                ? completedUpload
                 : f
             )
           )
 
           if (onFileUploaded) {
-            onFileUploaded({ ...uploadedFile, uploadProgress: 100, status: "completed", fileId: result.file_id })
+            onFileUploaded(completedUpload)
           }
+
+          const session = loadSession()
+          const nextUploadedFiles = [
+            ...session.uploadedFiles.filter((f) => f.fileId !== completedUpload.fileId && f.id !== completedUpload.id),
+            {
+              id: completedUpload.id,
+              name: completedUpload.name,
+              size: completedUpload.size,
+              fileId: completedUpload.fileId!,
+              status: "completed" as const,
+            },
+          ]
+
+          updateSession({
+            uploadedFiles: nextUploadedFiles,
+            analysisMode,
+            analysisPrompt,
+          })
 
           addToast({
             variant: "success",
@@ -131,11 +223,45 @@ export function DocumentUpload({
         }
       }
     },
-    [onFileUploaded, addToast],
+    [onFileUploaded, addToast, analysisMode, analysisPrompt],
   )
 
+  const handleDragOver = useCallback((e: React.DragEvent) => {
+    e.preventDefault()
+    setIsDragOver(true)
+  }, [])
+
+  const handleDragLeave = useCallback((e: React.DragEvent) => {
+    e.preventDefault()
+    setIsDragOver(false)
+  }, [])
+
+  const handleDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault()
+    setIsDragOver(false)
+
+    const droppedFiles = Array.from(e.dataTransfer.files)
+    handleFiles(droppedFiles)
+  }, [handleFiles])
+
+  const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files) {
+      const selectedFiles = Array.from(e.target.files)
+      handleFiles(selectedFiles)
+    }
+  }, [handleFiles])
+
   const removeFile = useCallback((fileId: string) => {
-    setFiles((prev) => prev.filter((f) => f.id !== fileId))
+    setFiles((prev) => {
+      const nextFiles = prev.filter((f) => f.id !== fileId)
+      const session = loadSession()
+      const updatedUploads = session.uploadedFiles.filter((f) => f.id !== fileId && f.fileId !== fileId)
+      updateSession({
+        uploadedFiles: updatedUploads,
+        status: updatedUploads.length === 0 ? "idle" : session.status,
+      })
+      return nextFiles
+    })
   }, [])
 
   const formatFileSize = (bytes: number) => {
@@ -150,6 +276,16 @@ export function DocumentUpload({
     const completedFiles = files.filter(f => f.status === "completed" && f.fileId)
     if (completedFiles.length === 0) return
 
+    if (selectedAgents.length === 0) {
+      setAgentError("Bitte wählen Sie mindestens einen Analyse-Agenten aus.")
+      addToast({
+        variant: "destructive",
+        title: "Agentenauswahl erforderlich",
+        description: "Wählen Sie mindestens einen Agenten aus, um die Analyse zu starten."
+      })
+      return
+    }
+
     setIsStarting(true)
     try {
       const result = await a2aClient.startTask({
@@ -159,12 +295,31 @@ export function DocumentUpload({
           pdf: true, 
           audit: "full",
           mode: analysisMode
-        }
+        },
+        selected_agents: selectedAgents
       })
 
       if (onAnalysisStart) {
-        onAnalysisStart(result.task_id, analysisPrompt)
+        onAnalysisStart(result.task_id, analysisPrompt, selectedAgents)
       }
+
+      const completedFilesForSession = completedFiles.map((f) => ({
+        id: f.id,
+        name: f.name,
+        size: f.size,
+        fileId: f.fileId!,
+        status: "completed" as const,
+      }))
+
+      updateSession({
+        currentTaskId: result.task_id,
+        selectedAgents,
+        analysisPrompt,
+        analysisMode,
+        uploadedFiles: completedFilesForSession,
+        startTime: new Date().toISOString(),
+        status: "analyzing",
+      })
 
       addToast({
         variant: "success",
@@ -274,12 +429,44 @@ export function DocumentUpload({
                 id="analysis-prompt"
                 placeholder="e.g., 'Focus on contract termination clauses and liability limitations' or 'Analyze compliance with GDPR requirements' or 'Check for conflicts in intellectual property sections'"
                 value={analysisPrompt}
-                onChange={(e) => setAnalysisPrompt(e.target.value)}
+                onChange={(e) => {
+                  const nextPrompt = e.target.value
+                  setAnalysisPrompt(nextPrompt)
+                  updateSession({ analysisPrompt: nextPrompt })
+                }}
                 className="min-h-[100px] resize-none"
               />
               <p className="text-xs text-muted-foreground">
                 This prompt will guide the analysis agents to focus on specific legal aspects or requirements
               </p>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Analysis Agents</Label>
+              <p className="text-xs text-muted-foreground">
+                Wählen Sie die Agenten aus, die für diese Analyse aktiv sein sollen. Mindestens ein Agent ist erforderlich.
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {canonicalAgents.map(agent => {
+                  const active = selectedAgents.includes(agent.id)
+                  return (
+                    <Toggle
+                      key={agent.id}
+                      pressed={active}
+                      onPressedChange={() => toggleAgentSelection(agent.id)}
+                      className={`justify-start h-auto py-3 px-4 text-left border ${active ? "bg-primary text-primary-foreground" : "bg-muted"}`}
+                    >
+                      <div className="flex flex-col gap-1">
+                        <span className="text-sm font-medium leading-tight">{agent.label}</span>
+                        <span className={`text-xs ${active ? "text-primary-foreground/80" : "text-muted-foreground"}`}>
+                          {agent.description}
+                        </span>
+                      </div>
+                    </Toggle>
+                  )
+                })}
+              </div>
+              {agentError && <p className="text-xs text-destructive">{agentError}</p>}
             </div>
           </div>
         </CardContent>

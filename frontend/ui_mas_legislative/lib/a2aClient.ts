@@ -1,4 +1,20 @@
-const BASE_URL = process.env.NEXT_PUBLIC_A2A_BASE_URL ?? "http://localhost:8080"
+function resolveBaseUrl(): string {
+  const explicit = process.env.NEXT_PUBLIC_A2A_BASE_URL?.trim()
+  if (explicit) {
+    return explicit
+  }
+
+  if (typeof window !== "undefined") {
+    const { protocol, hostname } = window.location
+    const apiPort = process.env.NEXT_PUBLIC_A2A_PORT?.trim() || "8080"
+    return `${protocol}//${hostname}:${apiPort}`
+  }
+
+  return "http://localhost:8080"
+}
+
+const BASE_URL = resolveBaseUrl()
+export { BASE_URL }
 
 type RequestOptions = RequestInit & { expectJson?: boolean }
 
@@ -15,19 +31,33 @@ function buildUrl(path: string, params?: Record<string, string | number | boolea
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { expectJson = true, ...fetchOptions } = options
-  const response = await fetch(path, {
-    ...fetchOptions,
-    headers: {
-      ...(fetchOptions.headers || {}),
-      ...(fetchOptions.body instanceof FormData
-        ? {}
-        : { "Content-Type": "application/json", Accept: "application/json" }),
-    },
-  })
+  let response: Response
+  try {
+    response = await fetch(path, {
+      ...fetchOptions,
+      headers: {
+        ...(fetchOptions.headers || {}),
+        ...(fetchOptions.body instanceof FormData
+          ? {}
+          : { "Content-Type": "application/json", Accept: "application/json" }),
+      },
+    })
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    throw new Error(`Network error reaching ${BASE_URL}. ${msg}. Configure NEXT_PUBLIC_A2A_BASE_URL or ensure backend is running.`)
+  }
 
   if (!response.ok) {
-    const message = await response.text().catch(() => response.statusText)
-    throw new Error(message || `Request failed with status ${response.status}`)
+    // Try to parse error response as JSON first
+    let errorMessage: string
+    try {
+      const errorData = await response.json()
+      errorMessage = errorData.detail || errorData.message || JSON.stringify(errorData)
+    } catch {
+      // Fallback to text if JSON parsing fails
+      errorMessage = await response.text().catch(() => response.statusText)
+    }
+    throw new Error(errorMessage || `Request failed with status ${response.status}`)
   }
 
   if (!expectJson) {
@@ -50,6 +80,7 @@ export interface StartTaskPayload {
   pdf_ids: string[]
   analysis_prompt?: string
   flags?: Record<string, unknown>
+  selected_agents?: string[]
 }
 
 export interface StartTaskResponse {
@@ -74,6 +105,37 @@ export interface KPIState {
   conflicts: number
   qualityIssues: number
   score: number
+}
+
+export interface HistoryRun {
+  task_id: string
+  status: string
+  pdf_path?: string
+  prompt?: string
+  mode?: string
+  selected_agents: string[]
+  started_at?: string
+  finished_at?: string
+  duration_seconds?: number
+  findings_count: number
+  artifacts_count: number
+  kpis: KPIState & Record<string, number>
+  rfi?: Record<string, number>
+  metadata?: Record<string, unknown>
+  artifacts: { artifact_id: string; path: string }[]
+}
+
+export interface HistoryListResponse {
+  analyses: HistoryRun[]
+}
+
+export interface RerunResponse {
+  task_id: string
+  status: string
+}
+
+export interface HistoryFilters {
+  status?: string
 }
 
 export interface LegalConflictLocation {
@@ -189,15 +251,39 @@ export interface TrainingDataResponse {
   training_data: TrainingDataEntry[]
 }
 
-export interface SSEEvent<T = unknown> {
-  type: string
-  data?: T
-  ts?: string
-}
+export type SSEEvent =
+  | { type: "heartbeat"; ts?: string; event_id?: number }
+  | { type: "task_started"; data: { task_id: string; selected_agents?: string[] }; ts?: string; event_id?: number }
+  | { type: "agent_selected"; data: { agents: string[] }; ts?: string; event_id?: number }
+  | { type: "agent_status"; data: { agent: string; id: string; name: string; status: string; progress?: number }; ts?: string; event_id?: number }
+  | { type: "workflow_progress"; data: { percent: number }; ts?: string; event_id?: number }
+  | { type: "workflow_step"; data: { current: number; total: number }; ts?: string; event_id?: number }
+  | { type: "kpi_update"; data: KPIState; ts?: string; event_id?: number }
+  | { type: "completed"; data: { success?: boolean; kpis?: KPIState; findings_count?: number; artifacts_count?: number; duration_seconds?: number }; ts?: string; event_id?: number }
+  | { type: "artifacts_ready"; data: { artifacts: string[] }; ts?: string; event_id?: number }
+  | { type: "warning"; data: { title?: string; message?: string; action?: string; category?: string }; ts?: string; event_id?: number }
+  | { type: "sequence"; data: { sequence: string[] }; ts?: string; event_id?: number }
+  | { type: "log"; text?: string; data?: { text?: string }; ts?: string; event_id?: number }
+  | { type: "command"; cmd?: string; data?: { cmd?: string }; ts?: string; event_id?: number }
+  | { type: "error"; data: { error?: string; message?: string }; ts?: string; event_id?: number }
+  | { type: "message"; data?: unknown; ts?: string; event_id?: number }
+  | { type: "end"; data?: unknown; ts?: string; event_id?: number }
+  | { type: string; [key: string]: unknown }
 
 export interface StreamHandlers {
   onEvent?: (event: SSEEvent) => void
   onError?: (event: Event) => void
+}
+
+export interface ArtifactListResponse {
+  result?: {
+    artifacts: { artifact_id: string; path: string; exists: boolean }[]
+  }
+}
+
+export interface JsonRpcResponse<T> {
+  result?: T
+  error?: { code: number; message: string }
 }
 
 class A2AClient {
@@ -207,6 +293,18 @@ class A2AClient {
     return request<UploadResponse>(`${BASE_URL}/a2a/upload`, {
       method: "POST",
       body: formData,
+    })
+  }
+
+  listArtifacts(taskId: string) {
+    return request<JsonRpcResponse<{ artifacts: { artifact_id: string; path: string; exists: boolean }[] }>>(`${BASE_URL}/a2a`, {
+      method: "POST",
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: `artifacts_${Date.now()}`,
+        method: "artifacts.list",
+        params: { task_id: taskId },
+      }),
     })
   }
 
@@ -221,6 +319,10 @@ class A2AClient {
     return request<CancelTaskResponse>(`${BASE_URL}/a2a/task/${taskId}/cancel`, {
       method: "POST",
     })
+  }
+
+  getTaskSnapshot(taskId: string) {
+    return request<{ task_id: string; status: string; [key: string]: unknown }>(`${BASE_URL}/a2a/task/${taskId}`)
   }
 
   getConflicts(taskId: string, params: Partial<Record<"severity" | "status" | "category" | "q", string>> = {}) {
@@ -244,6 +346,7 @@ class A2AClient {
     taskId: string,
     payload: Partial<{
       conflict_id: string
+      conflict_title?: string
       feedback_type: string
       is_correct?: boolean
       rating?: number
@@ -256,6 +359,43 @@ class A2AClient {
     return request<FeedbackEntry>(`${BASE_URL}/a2a/task/${taskId}/feedback`, {
       method: "POST",
       body: JSON.stringify(payload),
+    })
+  }
+
+  getFeedbackStats(taskId: string) {
+    return request<{
+      totalFeedback: number
+      accuracyRate: number
+      avgRating: number
+      pendingReviews: number
+      implementedSuggestions: number
+    }>(`${BASE_URL}/a2a/task/${taskId}/feedback/stats`)
+  }
+
+  exportTrainingData(taskId: string) {
+    return request<{
+      status: string
+      task_id: string
+      training_file: string
+      findings_count: number
+      feedback_count: number
+    }>(`${BASE_URL}/a2a/task/${taskId}/export_training`, {
+      method: "POST",
+    })
+  }
+
+  getHistory(filters: HistoryFilters = {}) {
+    const url = buildUrl("/a2a/history", filters)
+    return request<HistoryListResponse>(url)
+  }
+
+  getHistoryRun(taskId: string) {
+    return request<HistoryRun>(`${BASE_URL}/a2a/history/${taskId}`)
+  }
+
+  rerunHistory(taskId: string) {
+    return request<RerunResponse>(`${BASE_URL}/a2a/history/${taskId}/rerun`, {
+      method: "POST",
     })
   }
 
@@ -290,6 +430,7 @@ class A2AClient {
 
     const dispatch = (event: MessageEvent<string>, explicitType?: string) => {
       let eventType = explicitType ?? event.type ?? "message"
+      const eventId = Number(event.lastEventId ?? NaN)
       try {
         const parsed = event.data ? JSON.parse(event.data) : {}
         const isObject = typeof parsed === "object" && parsed !== null
@@ -305,9 +446,17 @@ class A2AClient {
           ? { ...(parsed as Record<string, unknown>), type: eventType }
           : { type: eventType, data: parsed }
 
+        if (!Number.isNaN(eventId)) {
+          payload.event_id = eventId
+        }
+
         handlers.onEvent?.(payload)
       } catch {
-        handlers.onEvent?.({ type: eventType, data: event.data })
+        const fallback: SSEEvent = { type: eventType, data: event.data }
+        if (!Number.isNaN(eventId)) {
+          fallback.event_id = eventId
+        }
+        handlers.onEvent?.(fallback)
       }
     }
 
@@ -321,6 +470,9 @@ class A2AClient {
       "completed",
       "error",
       "heartbeat",
+      "warning",
+      "sequence",
+      "log",
       "end",
     ]
     namedEvents.forEach((eventName) => {
@@ -337,4 +489,4 @@ class A2AClient {
 
 export const a2aClient = new A2AClient()
 
-export type { KnowledgeEntry as KnowledgeEntry, TrainingDataEntry as TrainingDataEntry }
+export type { KnowledgeEntry as KnowledgeEntry, TrainingDataEntry as TrainingDataEntry, HistoryRun }

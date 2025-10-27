@@ -12,40 +12,97 @@ import { DocumentViewer } from "@/components/document-viewer"
 import { FeedbackSystem } from "@/components/feedback-system"
 import { MemoryManagement } from "@/components/memory-management"
 import { ArtifactViewer } from "@/components/artifact-viewer"
+import { a2aClient } from "@/lib/a2aClient"
+import { loadSession, clearSession, validateSession } from "@/lib/sessionManager"
 
 export default function LegalAnalysisSystem() {
   const router = useRouter()
   const [hasDocuments, setHasDocuments] = useState(false)
   const [currentTaskId, setCurrentTaskId] = useState<string | null>(null)
+  const [selectedAgents, setSelectedAgents] = useState<string[]>([])
   const [activeView, setActiveView] = useState<
     "dashboard" | "conflicts" | "quality" | "viewer" | "feedback" | "memory"
   >("dashboard")
 
-  // Restore task ID from localStorage on mount and validate
+  // Restore complete session from localStorage on mount
   useEffect(() => {
-    const savedTaskId = localStorage.getItem("currentTaskId")
-    if (savedTaskId) {
-      // Validate that task still exists in backend
-      fetch(`http://localhost:8080/a2a/task/${savedTaskId}`)
-        .then(res => {
-          if (res.ok) {
-            setCurrentTaskId(savedTaskId)
-            setHasDocuments(true)
-            console.log(`✅ Restored task: ${savedTaskId}`)
-          } else {
-            // Task doesn't exist anymore, clear localStorage
-            localStorage.removeItem("currentTaskId")
-            console.log(`⚠️ Task ${savedTaskId} not found in backend, cleared`)
-          }
-        })
-        .catch(err => {
-          console.error("Failed to validate task:", err)
-          // Clear invalid task ID on network error too
-          localStorage.removeItem("currentTaskId")
-          console.log(`⚠️ Network error validating task ${savedTaskId}, cleared`)
-        })
+    console.log(`[Init] Loading session...`)
+    const session = loadSession()
+    
+    if (!session.currentTaskId) {
+      console.log(`[Init] No saved session, starting fresh`)
+      return
     }
+
+    console.log(`[Init] Found session:`, {
+      taskId: session.currentTaskId,
+      agents: session.selectedAgents,
+      status: session.status
+    })
+    
+    // Validate session with backend
+    validateSession(session.currentTaskId)
+      .then(valid => {
+        if (valid) {
+          console.log(`✅ Session restored successfully`)
+          setCurrentTaskId(session.currentTaskId)
+          setSelectedAgents(session.selectedAgents)
+          setHasDocuments(true)
+          
+          // Also update localStorage for backward compatibility
+          localStorage.setItem("currentTaskId", session.currentTaskId)
+        } else {
+          console.log(`⚠️ Session invalid, clearing`)
+          clearSession()
+          localStorage.removeItem("currentTaskId")
+          setCurrentTaskId(null)
+        }
+      })
+      .catch(err => {
+        console.log(`⚠️ Session validation failed:`, err)
+        clearSession()
+        localStorage.removeItem("currentTaskId")
+        setCurrentTaskId(null)
+      })
   }, [])
+
+  // Periodic validation of current task (every 10 seconds)
+  useEffect(() => {
+    if (!currentTaskId) return
+
+    const validateTask = async () => {
+      try {
+        const res = await a2aClient.getTaskSnapshot(currentTaskId)
+        if (!res || !res.task_id) {
+          // Task no longer exists (e.g., backend restarted)
+          console.log(`⚠️ Task ${currentTaskId} no longer exists, clearing...`)
+          localStorage.removeItem("currentTaskId")
+          setCurrentTaskId(null)
+          setHasDocuments(false)
+        }
+      } catch (err) {
+        // Check if it's an "unknown task" error (backend restarted)
+        const isUnknownTask = err instanceof Error && err.message.includes("unknown task")
+        if (isUnknownTask) {
+          console.log(`⚠️ Task ${currentTaskId} no longer exists (backend restarted), clearing...`)
+          localStorage.removeItem("currentTaskId")
+          setCurrentTaskId(null)
+          setHasDocuments(false)
+        } else {
+          // Network error or backend down - don't clear task yet
+          console.warn("Task validation failed (backend might be restarting):", err)
+        }
+      }
+    }
+
+    // Validate immediately
+    validateTask()
+
+    // Then validate every 10 seconds
+    const interval = setInterval(validateTask, 10000)
+
+    return () => clearInterval(interval)
+  }, [currentTaskId])
 
   const renderActiveView = () => {
     switch (activeView) {
@@ -68,9 +125,10 @@ export default function LegalAnalysisSystem() {
                   console.log("File uploaded:", file)
                   setHasDocuments(true)
                 }}
-                onAnalysisStart={(taskId, prompt) => {
-                  console.log("Analysis started:", taskId, prompt)
+                onAnalysisStart={(taskId, prompt, agents) => {
+                  console.log("Analysis started:", taskId, prompt, "agents:", agents)
                   setCurrentTaskId(taskId)
+                  setSelectedAgents(agents)
                   // Save to localStorage for persistence across navigation
                   localStorage.setItem("currentTaskId", taskId)
                 }}
@@ -82,6 +140,7 @@ export default function LegalAnalysisSystem() {
               <AnalysisDashboard 
                 hasDocuments={hasDocuments} 
                 currentTaskId={currentTaskId}
+                selectedAgents={selectedAgents}
               />
             </div>
 

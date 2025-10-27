@@ -10,6 +10,7 @@ __all__ = [
     "artifacts",
     "settings",
     "agent_card",
+    "history_store",
 ]
 
 

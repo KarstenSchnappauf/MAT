@@ -703,6 +703,20 @@ Erstelle eine detaillierte logische Begründung für die erkannte Rechtskollisio
                 f"Lösungsprinzip: {', '.join(finding.collision_data.applicable_principles)}"
             ]
             self.update_scratchpad(scratchpad, insights, finding.collision_data)
+        else:
+            fallback_insights: List[str] = []
+            try:
+                if isinstance(finding.details, dict):
+                    analysis = str(finding.details.get("analysis", "") or "").strip()
+                    if analysis:
+                        fallback_insights.append(analysis[:200])
+                    reasoning = str(finding.details.get("collision_reasoning", "") or "").strip()
+                    if reasoning:
+                        fallback_insights.append(reasoning[:200])
+            except Exception:
+                fallback_insights = []
+            if fallback_insights:
+                self.update_scratchpad(scratchpad, fallback_insights)
 
         # Track performance
         duration = time.time() - start_time

@@ -1,0 +1,30 @@
+[
+  {
+    "id": "fb_753322a9f22d",
+    "task_id": "tsk_test",
+    "conflict_id": "conf-001",
+    "feedback_type": "validation",
+    "is_correct": true,
+    "rating": 5,
+    "comment": "Unit test feedback",
+    "correction": null,
+    "suggestion": null,
+    "reviewer": "Automated Tester",
+    "created_at": "2025-10-18T17:32:09.604108",
+    "status": "pending"
+  },
+  {
+    "id": "fb_a613a4a08e7a",
+    "task_id": "tsk_test",
+    "conflict_id": "conf-001",
+    "feedback_type": "validation",
+    "is_correct": true,
+    "rating": 5,
+    "comment": "Unit test feedback",
+    "correction": null,
+    "suggestion": null,
+    "reviewer": "Automated Tester",
+    "created_at": "2025-10-18T17:34:36.357308",
+    "status": "pending"
+  }
+]

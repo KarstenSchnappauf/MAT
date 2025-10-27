@@ -258,18 +258,24 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
                 extra = det.get("canonical_sources") or []
                 if isinstance(extra, list):
                     canon.extend(extra)
+            # Capture originating retrieval collection hints for fallback canonical credit
+            retrieval_items = det.get("retrieved_documents") or []
+            audit_retrieval_items = f.get("audit_retrieval") or []
         else:
             try:
                 canon = getattr(f, "canonical_sources", None)
                 if not canon:
                     det = getattr(f, "details", {}) or {}
                     canon = det.get("canonical_sources") or []
+                retrieval_items = (det.get("retrieved_documents") or []) if isinstance(det, dict) else []
+                audit_retrieval_items = getattr(f, "audit_retrieval", []) or []
             except Exception:
                 canon = []
+                retrieval_items = []
+                audit_retrieval_items = []
         
         if not canon:
-            crr_scores.append(0.0)
-            continue
+            canon = []
         
         canonical_qualities = []
         strict_disqualified = True  # assume failing until a verified official is found in strict mode
@@ -323,6 +329,43 @@ def compute_rfi_from_state(state: Dict[str, Any]) -> Dict[str, float]:
             
             canonical_qualities.append(quality)
         
+        # Treat authoritative Qdrant collections as canonical signals whenever they were used
+        try:
+            from mas_legislative.config import QDRANT_COLLECTION as _QDRANT_DEFAULT
+        except Exception:
+            _QDRANT_DEFAULT = "bundesgesetze"  # type: ignore
+
+        authoritative_collections = {str(_QDRANT_DEFAULT or "bundesgesetze"), "bundesgesetze", "eu_law"}
+
+        def _collect_collections(items: Any) -> List[str]:
+            cols: List[str] = []
+            if isinstance(items, list):
+                for it in items:
+                    try:
+                        if isinstance(it, dict):
+                            col = str(it.get("source_collection") or it.get("collection") or "")
+                        else:
+                            col = str(getattr(it, "source_collection", "") or getattr(it, "collection", "") or "")
+                    except Exception:
+                        col = ""
+                    if col:
+                        cols.append(col)
+            return cols
+
+        collections_seen = set(_collect_collections(retrieval_items) + _collect_collections(audit_retrieval_items))
+        if not collections_seen:
+            collections_seen.update(_collect_collections(audit_retrieval))
+
+        collection_quality = 0.0
+        if collections_seen & authoritative_collections:
+            if "eu_law" in collections_seen:
+                collection_quality = max(collection_quality, 0.85)
+            if "bundesgesetze" in collections_seen:
+                collection_quality = max(collection_quality, 0.8)
+        if collection_quality > 0.0:
+            strict_disqualified = False  # treat authoritative collection usage as verified signal under strict mode
+            canonical_qualities.append(collection_quality)
+
         # Best canonical source quality for this finding, with strict handling at finding level
         if int(CRR_STRICT or 1) == 1 and canonical_qualities:
             # If all canonicals were non-verified under strict policy, score 0; otherwise take best

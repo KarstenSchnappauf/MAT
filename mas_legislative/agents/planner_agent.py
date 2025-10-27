@@ -151,7 +151,7 @@ class AdvancedPlannerAgent(BaseAgent):
         ])
 
     def plan_comprehensive_with_scratchpad(self, task: str, document_preview: str = None, 
-                                          custom_prompt: str = "") -> Tuple[Dict[str, Any], AgentScratchpad]:
+                                          custom_prompt: str = "", user_selected_agents: List[str] = None) -> Tuple[Dict[str, Any], AgentScratchpad]:
         """
         Advanced comprehensive planning with scratchpad initialization
         
@@ -159,10 +159,50 @@ class AdvancedPlannerAgent(BaseAgent):
             task: Description of the analysis task
             document_preview: Preview of document content for collection decision
             custom_prompt: Custom user instructions
+            user_selected_agents: Optional list of user-selected agents to enforce (bypasses AI planning)
             
         Returns:
             Tuple of (planning_result, initialized_scratchpad)
         """
+        start_time = time.time()
+        
+        # CRITICAL: If user explicitly selected agents, respect that choice!
+        if user_selected_agents and isinstance(user_selected_agents, list) and len(user_selected_agents) > 0:
+            # COMPREHENSIVE LOGGING
+            print(f"\n{'='*80}")
+            print(f"✅ PLANNER: USER AGENT SELECTION ENFORCED")
+            print(f"   Input: {user_selected_agents}")
+            print(f"   Count: {len(user_selected_agents)}")
+            print(f"   Bypassing AI planning completely")
+            print(f"{'='*80}\n")
+            
+            logger.log_agent_progress("ADVANCED_PLANNER", "USER_AGENT_SELECTION_ENFORCED", {
+                "selected_agents": user_selected_agents,
+                "count": len(user_selected_agents),
+                "message": "Bypassing AI planner - using user-selected agents only",
+                "effective_sequence": user_selected_agents
+            })
+            
+            # Return simple plan with only user-selected agents
+            scratchpad = AgentScratchpad(initiated_by="AdvancedPlannerAgent", task_description=task, custom_prompt=custom_prompt)
+            planning_result = {
+                "collections": ["bundesgesetze", "eu_law"],  # Keep both collections available
+                "research_mode": "intelligent",
+                "agent_sequence": user_selected_agents,  # Use ONLY user-selected agents
+                "collision_focus_areas": ["vertical", "horizontal", "cross_system"],
+                "dashboard_config": {"realtime": True, "detailed_metrics": True},
+                "reasoning": f"User-selected {len(user_selected_agents)} agent(s): {', '.join(user_selected_agents)}",
+                "expected_complexity": "intelligent",
+                "collection_weights": {"bundesgesetze": 0.5, "eu_law": 0.5}
+            }
+            
+            # VERIFICATION LOG
+            print(f"✅ PLANNER OUTPUT:")
+            print(f"   agent_sequence: {planning_result['agent_sequence']}")
+            print(f"   reasoning: {planning_result['reasoning']}\n")
+            
+            return (planning_result, scratchpad)
+        
         start_time = time.time()
         
         logger.log_agent_start("ADVANCED_PLANNER", "comprehensive_planning", {
@@ -183,7 +223,12 @@ class AdvancedPlannerAgent(BaseAgent):
             if not document_preview:
                 document_preview = ""
             # Decide collections using preview as additional signal
-            doc_cols = self.decide_collections(document_preview)
+            try:
+                doc_cols = self.decide_collections(document_preview)
+            except Exception as e:
+                # Fallback if collection decision fails
+                logger.log_error("PLANNER", e, {"action": "decide_collections_fallback"})
+                doc_cols = []
             # Merge and dedup
             merged = []
             for c in (collections + doc_cols):

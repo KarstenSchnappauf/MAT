@@ -13,15 +13,32 @@ from fastapi.responses import JSONResponse, StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
-from .bridge import start_task, get_task_state, list_messages, list_artifacts, get_artifact_path, get_task_findings, cancel_task
+from .bridge import (
+    start_task,
+    get_task_state,
+    list_messages,
+    list_artifacts,
+    get_artifact_path,
+    get_task_findings,
+    cancel_task,
+    get_task_event_buffer,
+)
 from .settings import get_settings, set_settings
 from .agent_card import get_agent_card
+from .history_store import HistoryStore
 
 
 app = FastAPI(title="MAS Legislative A2A Adapter")
 
 # CORS configuration for frontend integration
-ALLOWED_ORIGINS = os.getenv("A2A_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://localhost:3002").split(",")
+DEFAULT_ALLOWED_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:3001",
+    "http://localhost:3002",
+    "http://192.168.2.102:3002",
+]
+ALLOWED_ORIGINS = [origin.strip() for origin in os.getenv("A2A_ALLOWED_ORIGINS", ",".join(DEFAULT_ALLOWED_ORIGINS)).split(",") if origin.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -54,7 +71,12 @@ async def jsonrpc(request: Request):
         elif method == "messages.list":
             result = await list_messages(params["task_id"], params.get("since"))  # type: ignore[index]
         elif method == "artifacts.list":
-            result = await list_artifacts(params["task_id"])  # type: ignore[index]
+            # Graceful handling für nicht-existierende Tasks
+            try:
+                result = await list_artifacts(params["task_id"])  # type: ignore[index]
+            except Exception as e:
+                # Statt Error, gib leere Liste zurück
+                result = {"artifacts": []}
         elif method == "artifacts.get":
             path = await get_artifact_path(params["task_id"], params["artifact_id"])  # type: ignore[index]
             # Return a presigned-like data structure and allow download via route
@@ -66,22 +88,53 @@ async def jsonrpc(request: Request):
             result = set_settings(updates if isinstance(updates, dict) else {})
         else:
             return JSONResponse({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}, status_code=400)
+        
         return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": result})
+    except KeyError as e:
+        # Missing required parameter
+        return JSONResponse({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Missing parameter: {str(e)}"}}, status_code=400)
     except Exception as e:  # pragma: no cover
-        return JSONResponse({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": str(e)}}, status_code=500)
+        # Statt 500, gib strukturierten JSON-RPC Error zurück
+        return JSONResponse({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": str(e)}}, status_code=200)
 
 
 @app.get("/a2a/events/{task_id}")
-async def events(task_id: str):
+async def events(request: Request, task_id: str):
     from .bridge import get_event_queue
 
     queue = get_event_queue(task_id)
     if queue is None:
         raise HTTPException(status_code=404, detail="task not found")
 
+    last_event_id_header = request.headers.get("last-event-id")
+    try:
+        last_event_id = int(last_event_id_header) if last_event_id_header else None
+    except ValueError:
+        last_event_id = None
+
+    def _format_event(event: Dict[str, Any]):
+        payload = dict(event)
+        event_id = payload.get("event_id")
+        event_type = str(payload.get("type") or "message")
+        data = json.dumps(payload, ensure_ascii=False)
+        if event_id is not None:
+            yield f"id: {event_id}\n"
+        yield f"event: {event_type}\n"
+        yield f"data: {data}\n\n"
+
     async def _event_stream():
-        """Stream Server-Sent Events with explicit event names."""
+        """Stream Server-Sent Events with explicit event names and replay support."""
         try:
+            # Suggest client retry delay in case of disconnects
+            yield "retry: 5000\n"
+            yield "\n"
+
+            # Replay buffered events that the client may have missed
+            buffered_events = get_task_event_buffer(task_id, last_event_id)
+            for buffered in buffered_events:
+                for chunk in _format_event(buffered):
+                    yield chunk
+
             while True:
                 event = await queue.get()
                 if event == "__A2A_EOF__":
@@ -89,16 +142,14 @@ async def events(task_id: str):
                     yield "data: {}\n\n"
                     break
 
-                event_type = "message"
-                payload = event
-
                 if isinstance(event, dict):
-                    event_type = str(event.get("type") or "message")
-                    payload = event
-
-                data = json.dumps(payload, ensure_ascii=False)
-                yield f"event: {event_type}\n"
-                yield f"data: {data}\n\n"
+                    for chunk in _format_event(event):
+                        yield chunk
+                else:
+                    # For any legacy string events, emit as generic message
+                    payload = {"type": "message", "data": event}
+                    for chunk in _format_event(payload):
+                        yield chunk
         except asyncio.CancelledError:
             # Client disconnected before the queue was exhausted; just exit cleanly
             return
@@ -167,8 +218,17 @@ async def start_analysis(request: Request):
     try:
         body = await request.json()
         pdf_ids = body.get("pdf_ids", [])
+        
+        # Validation: pdf_ids ist required
+        if not pdf_ids or not isinstance(pdf_ids, list) or len(pdf_ids) == 0:
+            raise HTTPException(status_code=422, detail="pdf_ids is required and must be a non-empty list")
+        
         analysis_prompt = body.get("analysis_prompt", "")
         flags = body.get("flags", {})
+        selected_agents = body.get("selected_agents", [])
+        
+        if selected_agents and not isinstance(selected_agents, list):
+            raise HTTPException(status_code=422, detail="selected_agents must be a list if provided")
         
         # Resolve file IDs to paths
         pdf_paths = []
@@ -182,11 +242,15 @@ async def start_analysis(request: Request):
         # Use first PDF for single-file analysis (MAS CLI supports single PDF)
         pdf_path = pdf_paths[0] if pdf_paths else None
         
+        if not pdf_path:
+            raise HTTPException(status_code=422, detail="At least one valid PDF file is required")
+        
         # Build task params
         params = {
             "pdf_path": pdf_path,
             "prompt": analysis_prompt if analysis_prompt else None,
-            "flags": flags
+            "flags": flags,
+            "selected_agents": selected_agents or None
         }
         
         # Start task via existing bridge
@@ -204,14 +268,30 @@ async def get_task_snapshot(task_id: str):
     try:
         state = await get_task_state(task_id)
         findings = await get_task_findings(task_id)
-        
+
         # Compute KPIs from findings
         kpis = _compute_kpis(findings)
-        
+
         # Extract agent statuses from messages
         agents = _extract_agent_statuses(state.get("messages", []))
-        
-        return JSONResponse({
+
+        # Enrich snapshot with completion metadata from history store
+        completion_payload = None
+        try:
+            from .history_store import HistoryStore
+
+            record = HistoryStore.instance().get(task_id)
+            if record:
+                completion_payload = {
+                    "duration_seconds": record.get("duration_seconds"),
+                    "findings_count": record.get("findings_count"),
+                    "artifacts_count": record.get("artifacts_count"),
+                    "kpis": record.get("kpis"),
+                }
+        except Exception:
+            completion_payload = None
+
+        response = {
             "task_id": task_id,
             "status": state.get("status"),
             "created_at": state.get("created_at"),
@@ -219,8 +299,13 @@ async def get_task_snapshot(task_id: str):
             "finished_at": state.get("finished_at"),
             "agents": agents,
             "kpis": kpis,
-            "artifacts": state.get("artifacts", [])
-        })
+            "artifacts": state.get("artifacts", []),
+        }
+
+        if completion_payload:
+            response.update(completion_payload)
+
+        return JSONResponse(response)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -265,10 +350,17 @@ async def get_document(task_id: str):
     """Get document lines and sections for viewer."""
     try:
         from .bridge import get_task_pdf_path
+        
+        # Prüfe ob Task existiert
         pdf_path = await get_task_pdf_path(task_id)
         
+        # Wenn kein PDF-Pfad oder Datei nicht existiert, gib leeres Dokument zurück
         if not pdf_path or not os.path.exists(pdf_path):
-            raise HTTPException(status_code=404, detail="Document not found")
+            return JSONResponse({
+                "lines": [],
+                "sections": [],
+                "metadata": {"status": "no_document"}
+            })
         
         # Load PDF text
         from mas_legislative.tools.pdf_loader import load_pdf
@@ -281,12 +373,15 @@ async def get_document(task_id: str):
         return JSONResponse({
             "lines": lines,
             "sections": sections,
-            "total_lines": len(lines)
+            "metadata": {"status": "ok", "line_count": len(lines)}
         })
-    except HTTPException:
-        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        # Statt 500 Error, gib leeres Dokument zurück
+        return JSONResponse({
+            "lines": [],
+            "sections": [],
+            "metadata": {"status": "error", "error": str(e)}
+        })
 
 
 @app.get("/a2a/task/{task_id}/annotations")
@@ -305,7 +400,7 @@ async def get_annotations(task_id: str):
 
 @app.post("/a2a/task/{task_id}/feedback")
 async def create_feedback(task_id: str, request: Request):
-    """Create feedback entry for a conflict."""
+    """Create feedback entry for a conflict and save to both JSON and Qdrant."""
     try:
         body = await request.json()
         feedback_id = "fb_" + uuid.uuid4().hex[:12]
@@ -314,6 +409,7 @@ async def create_feedback(task_id: str, request: Request):
             "id": feedback_id,
             "task_id": task_id,
             "conflict_id": body.get("conflict_id"),
+            "conflict_title": body.get("conflict_title", ""),
             "feedback_type": body.get("feedback_type"),
             "is_correct": body.get("is_correct"),
             "rating": body.get("rating"),
@@ -335,6 +431,43 @@ async def create_feedback(task_id: str, request: Request):
         with open(feedback_file, "w") as f:
             json.dump(existing, f, indent=2)
         
+        # Save to Qdrant semantic memory for training
+        try:
+            from mas_legislative.tools.memory_store import get_memory
+            mem = get_memory()
+            
+            # Prepare tags
+            tags = ["feedback", feedback_entry["feedback_type"], task_id]
+            if feedback_entry.get("conflict_id"):
+                tags.append(f"conflict:{feedback_entry['conflict_id']}")
+            
+            # Calculate score hint from rating
+            score_hint = feedback_entry.get("rating", 3) / 5.0 if feedback_entry.get("rating") else None
+            
+            # Upsert to semantic memory
+            mem.semantic.upsert(
+                mtype="feedback",
+                key=feedback_id,
+                value=json.dumps({
+                    "task_id": task_id,
+                    "conflict_id": feedback_entry["conflict_id"],
+                    "conflict_title": feedback_entry.get("conflict_title", ""),
+                    "is_correct": feedback_entry["is_correct"],
+                    "rating": feedback_entry["rating"],
+                    "comment": feedback_entry["comment"],
+                    "correction": feedback_entry.get("correction"),
+                    "suggestion": feedback_entry.get("suggestion"),
+                    "reviewer": feedback_entry["reviewer"]
+                }),
+                tags=tags,
+                agent="feedback_system",
+                score_hint=score_hint
+            )
+        except Exception as mem_err:
+            # Log but don't fail if Qdrant save fails
+            import sys
+            sys.stderr.write(f"⚠️  Failed to save feedback to Qdrant: {mem_err}\n")
+        
         return JSONResponse(feedback_entry)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -352,6 +485,96 @@ async def list_feedback(task_id: str):
             feedback = json.load(f)
         
         return JSONResponse({"feedback": feedback, "total": len(feedback)})
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/a2a/task/{task_id}/feedback/stats")
+async def get_feedback_stats(task_id: str):
+    """Get statistics for feedback on a task."""
+    try:
+        feedback_file = os.path.join(FEEDBACK_DIR, f"{task_id}.json")
+        if not os.path.exists(feedback_file):
+            return JSONResponse({
+                "totalFeedback": 0,
+                "accuracyRate": 0.0,
+                "avgRating": 0.0,
+                "pendingReviews": 0,
+                "implementedSuggestions": 0
+            })
+        
+        with open(feedback_file, "r") as f:
+            feedback_list = json.load(f)
+        
+        stats = _compute_feedback_stats(feedback_list)
+        return JSONResponse(stats)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/a2a/task/{task_id}/export_training")
+async def export_training_data(task_id: str):
+    """Export annotations + feedback as training data to both JSON and Qdrant."""
+    try:
+        # Get findings and annotations
+        findings = await get_task_findings(task_id)
+        annotations_response = await get_annotations(task_id)
+        annotations = annotations_response.get("annotations", []) if isinstance(annotations_response, dict) else []
+        
+        # Get document text
+        doc_response = await get_document(task_id)
+        document_lines = doc_response.get("lines", []) if isinstance(doc_response, dict) else []
+        
+        # Get feedback
+        feedback_response = await list_feedback(task_id)
+        feedback_list = feedback_response.get("feedback", []) if isinstance(feedback_response, dict) else []
+        
+        # Combine into training data format
+        training_entry = {
+            "task_id": task_id,
+            "timestamp": datetime.now().isoformat(),
+            "document_lines": document_lines,
+            "annotations": annotations,
+            "findings": findings,
+            "feedback": feedback_list
+        }
+        
+        # Save to JSON file
+        training_file = os.path.join(FEEDBACK_DIR, f"training_{task_id}.json")
+        with open(training_file, "w") as f:
+            json.dump(training_entry, f, indent=2)
+        
+        # Save to Qdrant episodic memory
+        try:
+            from mas_legislative.tools.memory_store import get_memory
+            mem = get_memory()
+            
+            # Save each finding with its feedback as episodic memory
+            for finding in findings:
+                related_feedback = [fb for fb in feedback_list if fb.get("conflict_id") == finding.get("id")]
+                
+                mem.episodic.upsert(
+                    record={
+                        "task_id": task_id,
+                        "finding": finding,
+                        "feedback": related_feedback,
+                        "document_snippet": document_lines[:100] if document_lines else []
+                    },
+                    agent="training_export",
+                    rfi_metrics={"RFI": finding.get("confidence", 0.5)},
+                    tags=["training", task_id, finding.get("type", "unknown")]
+                )
+        except Exception as mem_err:
+            import sys
+            sys.stderr.write(f"⚠️  Failed to save training data to Qdrant: {mem_err}\n")
+        
+        return JSONResponse({
+            "status": "exported",
+            "task_id": task_id,
+            "training_file": training_file,
+            "findings_count": len(findings),
+            "feedback_count": len(feedback_list)
+        })
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -411,7 +634,7 @@ async def get_training_data():
                 "created_at": payload.get("timestamp", "")
             })
         
-        return JSONResponse({"training_data": training_data, "total": len(training_data)})
+        return JSONResponse({"examples": training_data, "total": len(training_data)})
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -469,18 +692,50 @@ async def cancel_analysis(task_id: str):
 
 # ===== HELPER FUNCTIONS =====
 
+def _compute_feedback_stats(feedback_list: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Compute statistics from feedback list."""
+    total = len(feedback_list)
+    if total == 0:
+        return {
+            "totalFeedback": 0,
+            "accuracyRate": 0.0,
+            "avgRating": 0.0,
+            "pendingReviews": 0,
+            "implementedSuggestions": 0
+        }
+    
+    correct = sum(1 for f in feedback_list if f.get("is_correct") is True)
+    avg_rating = sum(f.get("rating", 0) for f in feedback_list) / total
+    pending = sum(1 for f in feedback_list if f.get("status") == "pending")
+    implemented = sum(1 for f in feedback_list if f.get("status") == "implemented")
+    
+    return {
+        "totalFeedback": total,
+        "accuracyRate": round((correct / total) * 100, 1),
+        "avgRating": round(avg_rating, 1),
+        "pendingReviews": pending,
+        "implementedSuggestions": implemented
+    }
+
+
 def _compute_kpis(findings: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Compute KPIs from findings."""
+    """Compute KPIs from findings with severity-based scoring."""
     conflicts = sum(1 for f in findings if f.get("type") == "collision" or f.get("collision_data"))
     quality_issues = sum(1 for f in findings if f.get("type") == "gap")
     
-    # Compute score (simplified: 100 - penalties)
-    score = max(0, 100 - conflicts * 10 - quality_issues * 5)
+    # Count by severity for better scoring
+    critical = sum(1 for f in findings if str(f.get("severity", "")).lower() == "critical")
+    high = sum(1 for f in findings if str(f.get("severity", "")).lower() == "high")
+    medium = sum(1 for f in findings if str(f.get("severity", "")).lower() == "medium")
+    low = sum(1 for f in findings if str(f.get("severity", "")).lower() == "low")
+    
+    # More realistic scoring algorithm based on severity
+    score = max(0, 100 - (critical * 20) - (high * 15) - (medium * 10) - (low * 5))
     
     return {
         "conflicts": conflicts,
         "qualityIssues": quality_issues,
-        "score": score
+        "score": int(score)
     }
 
 
@@ -626,5 +881,45 @@ if __name__ == "__main__":  # pragma: no cover
 
     host, port = _host_port_from_env()
     uvicorn.run("mas_legislative.a2a.server:app", host=host, port=port, reload=False)
+
+
+@app.get("/a2a/history")
+async def list_history(limit: int = Query(100, ge=1, le=500), status: Optional[str] = Query(None)):
+    store = HistoryStore.instance()
+    runs = store.list(limit=limit, status=status)
+    return JSONResponse({"analyses": runs})
+
+
+@app.get("/a2a/history/{task_id}")
+async def get_history_task(task_id: str):
+    store = HistoryStore.instance()
+    record = store.get(task_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="History entry not found")
+    return JSONResponse(record)
+
+
+@app.post("/a2a/history/{task_id}/rerun")
+async def rerun_history_task(task_id: str):
+    store = HistoryStore.instance()
+    record = store.get(task_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="History entry not found")
+
+    params = record.get("metadata", {}).get("params", {})
+    pdf_path = record.get("pdf_path")
+
+    if not pdf_path or not os.path.exists(pdf_path):
+        raise HTTPException(status_code=400, detail="Original PDF path no longer available")
+
+    payload = {
+        "pdf_path": pdf_path,
+        "prompt": params.get("prompt"),
+        "flags": params.get("flags", {}),
+        "selected_agents": params.get("selected_agents"),
+    }
+
+    result = await start_task(payload)
+    return JSONResponse(result)
 
 

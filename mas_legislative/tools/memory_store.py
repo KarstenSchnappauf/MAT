@@ -420,9 +420,35 @@ class MemoryStore:
     """
 
     def __init__(self) -> None:
-        self.client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=25.0)
-        self.helper = _QdrantVectorsHelper(self.client)
+        # Try to connect to Qdrant, but gracefully degrade if not available
+        self.client = None
+        self.helper = None
+        self._qdrant_available = False
+        
+        try:
+            self.client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=5.0)
+            # Test connection
+            self.client.get_collections()
+            self.helper = _QdrantVectorsHelper(self.client)
+            self._qdrant_available = True
+            logger.info("✅ Qdrant connection established")
+        except Exception as e:
+            logger.warning(f"⚠️ Qdrant not available ({e}), running in DEGRADED MODE (no semantic memory)")
+            logger.warning("   → Start Docker and Qdrant for full functionality")
+            # Set dummy client to None - methods will check _qdrant_available
+            self.client = None
+            self.helper = None
 
+        # Skip collection resolution if Qdrant is not available
+        if not self._qdrant_available:
+            self.semantic_collection = None
+            self.episodic_collection = None
+            # Create no-op memory interfaces that won't crash
+            self.semantic = None
+            self.episodic = None  
+            self.procedural = ProceduralMemory()  # File-based, always works
+            return
+        
         # Resolve collection names robustly (handle different hyphen characters)
         def _normalize_hyphens(s: str) -> str:
             if not isinstance(s, str):
@@ -498,7 +524,7 @@ class MemoryStore:
         - retrieval_priors: Dict[str, Any]
         """
         hints: Dict[str, Any] = {"canonical_sources": [], "known_collisions": [], "glossary_terms": [], "retrieval_priors": {}}
-        if not ENABLE_MEMORY_SEMANTIC:
+        if not ENABLE_MEMORY_SEMANTIC or not self._qdrant_available or not self.semantic:
             return hints
         try:
             # canonical citations

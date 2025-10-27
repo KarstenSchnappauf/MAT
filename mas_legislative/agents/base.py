@@ -1092,6 +1092,9 @@ class BaseAgent(ABC):
         """Update shared scratchpad with agent insights"""
         with self.scratchpad_lock:
             scratchpad.agent_insights[self.agent_name] = insights
+            if hasattr(scratchpad, "shared_context") and isinstance(scratchpad.shared_context, dict):
+                shared_track = scratchpad.shared_context.setdefault("insight_feed", {})
+                shared_track[self.agent_name] = insights
             if collision_data:
                 scratchpad.collision_findings.append(collision_data)
                 # Telemetry: emit collision_event (agent-side, pre-validation)

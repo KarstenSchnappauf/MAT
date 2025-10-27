@@ -13,6 +13,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Separator } from "@/components/ui/separator"
 import { Badge } from "@/components/ui/badge"
 import { useToast } from "@/components/ui/toast"
+import { HistoryPanel } from "@/components/history/history-panel"
 
 interface SettingsConfig {
   // Analysis
@@ -88,7 +89,7 @@ type BackendSettings = {
   MAX_REFLECTION_ITERATIONS_LIMIT?: number
 }
 
-const A2A_ENDPOINT = `${process.env.NEXT_PUBLIC_A2A_BASE_URL ?? "http://localhost:8080"}/a2a`
+const A2A_ENDPOINT = "http://localhost:8080/a2a"
 
 const parseBooleanFlag = (value: number | undefined, fallback: boolean) =>
   value === undefined ? fallback : value === 1
@@ -131,10 +132,10 @@ const defaultSettings: SettingsConfig = {
 
 export default function SettingsPage() {
   const router = useRouter()
+  const { addToast } = useToast()
   const [settings, setSettings] = useState<SettingsConfig>(defaultSettings)
   const [hasChanges, setHasChanges] = useState(false)
   const [loading, setLoading] = useState(false)
-  const { addToast } = useToast()
 
   const mapBackendToUI = useCallback((backend: BackendSettings): Partial<SettingsConfig> => ({
     analysis_mode: (backend.ANALYSIS_MODE as SettingsConfig["analysis_mode"]) ?? defaultSettings.analysis_mode,
@@ -191,6 +192,42 @@ export default function SettingsPage() {
       })
     }
   }, [addToast, mapBackendToUI])
+
+  const handleHistoryRerun = useCallback(
+    async (taskId: string) => {
+      try {
+        const response = await fetch(`http://localhost:8080/a2a/history/${taskId}/rerun`, {
+          method: "POST",
+        })
+        if (!response.ok) {
+          throw new Error(`Re-run request failed (${response.status})`)
+        }
+        const result = await response.json()
+        const newTaskId = result?.task_id
+        if (newTaskId) {
+          localStorage.setItem("currentTaskId", newTaskId)
+          // updateSession({ // This line was removed as per the new_code, as it's not part of the HistoryPanel component
+          //   currentTaskId: newTaskId,
+          //   status: "analyzing",
+          //   startTime: new Date().toISOString(),
+          // })
+          addToast({
+            variant: "success",
+            title: "Analysis restarted",
+            description: "Redirecting to dashboard to monitor progress",
+          })
+          router.push("/")
+        }
+      } catch (error) {
+        addToast({
+          variant: "destructive",
+          title: "Re-run failed",
+          description: error instanceof Error ? error.message : "Unknown error",
+        })
+      }
+    },
+    [addToast, router],
+  )
 
   // Load settings from backend
   useEffect(() => {
@@ -376,12 +413,13 @@ export default function SettingsPage() {
       {/* Settings Content */}
       <div className="container mx-auto px-4 py-8">
         <Tabs defaultValue="analysis" className="space-y-6">
-          <TabsList className="grid w-full grid-cols-6 max-w-4xl">
+          <TabsList className="grid w-full grid-cols-7 max-w-5xl">
             <TabsTrigger value="analysis">Analysis</TabsTrigger>
             <TabsTrigger value="retrieval">Retrieval</TabsTrigger>
             <TabsTrigger value="evidence">Evidence</TabsTrigger>
             <TabsTrigger value="budget">Budget</TabsTrigger>
             <TabsTrigger value="memory">Memory</TabsTrigger>
+            <TabsTrigger value="history">History</TabsTrigger>
             <TabsTrigger value="advanced">Advanced</TabsTrigger>
           </TabsList>
 
@@ -754,6 +792,21 @@ export default function SettingsPage() {
                     onCheckedChange={(checked) => updateSetting("enable_memory_procedural", checked)}
                   />
                 </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* History Tab */}
+          <TabsContent value="history" className="space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle>Run History</CardTitle>
+                <CardDescription>
+                  Review past analyses, metrics, and artifacts
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <HistoryPanel onReRun={handleHistoryRerun} />
               </CardContent>
             </Card>
           </TabsContent>

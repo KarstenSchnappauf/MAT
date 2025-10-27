@@ -86,6 +86,42 @@ MAT (Multi-Agent Legislative Analysis System) is an advanced AI-powered system d
 └─────────────────────────────────────────────────────────────┘
 ```
 
+### Workflow Execution Diagram
+
+To complement the layered overview, the following Mermaid flowchart outlines the end-to-end analysis pipeline, highlighting how each agent coordinates with the shared toolchain to deliver validated findings and reports. Visual schematics such as this are shown to improve collaborative understanding of complex software workflows (Storey & Šašinka, 2011).
+
+```mermaid
+flowchart TD
+    start([CLI Entry<br/>main.py]) --> preprocess[[Preprocessing<br/>pdf_loader.py<br/>faiss_pdf_store.py<br/>memory_store.py]]
+    preprocess --> planner[[AdvancedPlannerAgent<br/>planner_agent.py<br/>query_planner.py]]
+    planner --> scratchpad[[Scratchpad & Budgets<br/>AgentScratchpad<br/>_RetrievalSupervisor]]
+
+    scratchpad --> constitution[[ConstitutionEUVerifier<br/>retrieval.py<br/>tavily_search.py<br/>deep_verify.py]]
+    scratchpad --> collision[[AdvancedCollisionDetector<br/>retrieval.py<br/>tavily_search.py<br/>deep_verify.py]]
+    scratchpad --> harmonization[[AdvancedHarmonizationAgent<br/>retrieval.py]]
+    scratchpad --> delegation[[AdvancedDelegationChecker<br/>retrieval.py<br/>tavily_search.py<br/>deep_verify.py]]
+    scratchpad --> temporal[[AdvancedTemporalLogicAgent<br/>retrieval.py<br/>tavily_search.py]]
+    scratchpad --> structure[[AdvancedStructureAgent<br/>retrieval.py<br/>tavily_search.py]]
+    scratchpad --> language[[AdvancedLanguageReviewer<br/>retrieval.py<br/>tavily_search.py]]
+    scratchpad --> rights[[FundamentalRightsAgent<br/>retrieval.py<br/>tavily_search.py]]
+    scratchpad --> competence[[CompetenceAgent<br/>retrieval.py<br/>tavily_search.py]]
+
+    constitution --> validation[[Validation & Canonicalization<br/>quality_gates.py<br/>deep_verify.py<br/>link_resolver.py]]
+    collision --> validation
+    harmonization --> validation
+    delegation --> validation
+    temporal --> validation
+    structure --> validation
+    language --> validation
+    rights --> validation
+    competence --> validation
+
+    validation --> rfi[[RFI Optimization<br/>rfi_optimizer.py<br/>rfi_metrics.py]]
+    rfi --> explainer[[ExplainerAgent<br/>explainer.py<br/>tavily_search.py]]
+    explainer --> evaluation[[Evaluation & Export<br/>eval_agent.py<br/>eval_lcgs.py<br/>md_to_pdf.py]]
+    evaluation --> outputs([Outputs<br/>reports/*.md<br/>reports/*.pdf<br/>eval_results_RFI.csv])
+```
+
 ### Core Design Principles
 
 **Atomic Design Pattern**: The system follows Eric Frost's atomic design methodology:
@@ -2195,6 +2231,7 @@ pytest tests/integration/
 - Qdrant Documentation: https://qdrant.tech/documentation/
 - FAISS Documentation: https://faiss.ai/
 - OpenAI API Reference: https://platform.openai.com/docs/api-reference
+- Storey, M.-A., & Šašinka, C. (2011). Guidelines for software visualization. In H. C. Purchase, R. P. dos Santos, & A. J. Howse (Eds.), *Diagrammatic representation and inference* (pp. 157–172). Springer. https://doi.org/10.1007/978-3-642-23123-0_14
 
 ---
 

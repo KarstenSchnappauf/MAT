@@ -465,6 +465,7 @@ WEB_SEARCH_DOMAIN_WHITELIST: list[str] = _parse_domain_list(
         "site:landesrecht-bw.de",
         "site:justiz.de",
         "site:buzer.de",
+        "site:normenkontrollrat.bund.de",
     ],
 )
 

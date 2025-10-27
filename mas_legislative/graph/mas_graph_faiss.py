@@ -4,10 +4,11 @@ Eliminates chunk iteration recursion and enables direct PDF-to-Qdrant comparison
 """
 
 from langgraph.graph import StateGraph, START, END
-from typing import Dict, List, Any, Optional, Tuple, TypedDict, Annotated
+from typing import Dict, List, Any, Optional, Tuple, TypedDict, Annotated, Literal
 import operator
 import sys
 import os
+from datetime import datetime
 
 # LCEL Imports for Enhanced Workflow Orchestration
 from langchain_core.runnables import (
@@ -281,6 +282,32 @@ class _RetrievalSupervisor:
             return False
 
 # Typed graph state to avoid root-channel multi-writes
+class SharedAgentOutput(TypedDict, total=False):
+    agent: str
+    issue: str
+    severity: str
+    confidence: float
+    citations: List[str]
+    collision_type: Optional[str]
+    principles: List[str]
+    timestamp: str
+
+
+class SharedInsight(TypedDict, total=False):
+    agent: str
+    insights: List[str]
+    topics: List[str]
+    timestamp: str
+
+
+class SharedMetric(TypedDict, total=False):
+    agent: str
+    metric: str
+    value: Any
+    unit: Optional[str]
+    timestamp: str
+
+
 class GraphState(TypedDict, total=False):
     pdf_path: str
     custom_prompt: str
@@ -302,6 +329,10 @@ class GraphState(TypedDict, total=False):
     ablation_disable_evidence: bool
     ablation_disable_hierarchy: bool
     audit_retrieval: List[Any]
+    user_selected_agents: List[str]  # ✅ User-selected agents from frontend/CLI
+    agent_outputs: Annotated[List[SharedAgentOutput], operator.add]
+    insight_feed: Annotated[List[SharedInsight], operator.add]
+    agent_metrics: Annotated[List[SharedMetric], operator.add]
 
 # Enhanced Agent Map with new collision-aware agents
 # Instantiate only canonical keys to avoid duplicate initialization logs.
@@ -466,6 +497,8 @@ def build_faiss_graph():
             "draft_anchors": (extract_pdf_anchors(text) if text else []),
             # Extract a light-weight title hint (e.g., EU directive/regulation label) for anchoring queries
             "pdf_title_hint": "",
+            # ✅ Pass through user-selected agents from initial state
+            "user_selected_agents": state.get("user_selected_agents", []),
         }
 
         # Derive pdf_title_hint from the first lines of the PDF text
@@ -531,11 +564,13 @@ def build_faiss_graph():
 
         logger.log_agent_progress("PLANNER", "Enhanced planning with FAISS architecture")
         # Use enhanced planner with scratchpad
+        user_selected_agents = state.get("user_selected_agents", [])
         try:
             planning_result, scratchpad = planner.plan_comprehensive_with_scratchpad(
                 task=enhanced_task,
                 document_preview=text[:3000] if text else None,
-                custom_prompt=custom_prompt
+                custom_prompt=custom_prompt,
+                user_selected_agents=user_selected_agents
             )
         except Exception as e:
             # Fallback to legacy planner
@@ -628,11 +663,13 @@ def build_faiss_graph():
             base_task += " mit direkter PDF-Suche (gesamte PDF in FAISS geladen)"
         enhanced_task = f"{base_task}\n\nSpezifische Benutzeranweisungen: {custom_prompt}" if custom_prompt else base_task
 
+        user_selected_agents = state.get("user_selected_agents", [])
         try:
             planning_result, _scratch = planner.plan_comprehensive_with_scratchpad(
                 task=enhanced_task,
                 document_preview=text[:3000] if text else None,
                 custom_prompt=custom_prompt,
+                user_selected_agents=user_selected_agents
             )
         except Exception:
             planning_result = planner.plan_comprehensive(
@@ -663,6 +700,31 @@ def build_faiss_graph():
                 })
         except Exception:
             pass
+        
+        # ✅ USER AGENT SELECTION VERIFICATION
+        user_selected_agents = state.get("user_selected_agents", [])
+        if user_selected_agents and isinstance(user_selected_agents, list) and len(user_selected_agents) > 0:
+            # CRITICAL: Planner already handles user_selected_agents!
+            # We just verify here and log for transparency
+            planner_sequence = planning_result["agent_sequence"][:]
+            
+            # COMPREHENSIVE VERIFICATION LOGGING
+            print(f"\n{'='*80}")
+            print(f"🔍 GRAPH: Verifying User Agent Selection")
+            print(f"   User requested: {user_selected_agents}")
+            print(f"   Planner returned: {planner_sequence}")
+            print(f"   Match: {set(planner_sequence) == set(user_selected_agents)}")
+            print(f"{'='*80}\n")
+            
+            logger.log_agent_progress("PLANNER", "User agent selection verification", {
+                "user_requested": user_selected_agents,
+                "planner_output": planner_sequence,
+                "effective_sequence": planner_sequence,
+                "verification_passed": set(planner_sequence) == set(user_selected_agents)
+            })
+            
+            # NO FILTERING - Planner already returned correct sequence!
+        
         # Planner audit: record sequence decision and agents that won't run
         try:
             logger.log_agent_output(
@@ -740,6 +802,13 @@ def build_faiss_graph():
             },
         )
 
+        def _initial_shared_state() -> Dict[str, Any]:
+            return {
+                "agent_outputs": [],
+                "insight_feed": [],
+                "agent_metrics": [],
+            }
+
         logger.log_agent_start(
             "WORKFLOW",
             "enhanced_collision_analysis",
@@ -782,11 +851,24 @@ def build_faiss_graph():
         except Exception:
             pass
 
-        return {
+        shared_defaults = (
+            "agent_outputs" not in state
+            or "insight_feed" not in state
+            or "agent_metrics" not in state
+        )
+        updates: Dict[str, Any] = {
             "scratchpad": scratchpad,
             "findings": list(state.get("findings") or []),
             "agent_index": 0,
         }
+        if shared_defaults:
+            updates.update({
+                "agent_outputs": [],
+                "insight_feed": [],
+                "agent_metrics": [],
+            })
+
+        return updates
     def _run_agent(agent_key: str):
         """Create LCEL-enhanced node callable that runs a single agent with conditional processing."""
         def _lcel_enhanced_node(state):
@@ -3199,15 +3281,69 @@ def build_faiss_graph():
                 updated_findings = list(state.get("findings") or []) + [error_finding]
 
             # advance index regardless of success (return only diffs)
-            return {
+            try:
+                counts = dict(state.get("agent_run_counts", {}) or {})
+            except Exception:
+                counts = {}
+            counts_key = str(agent_key)
+            counts[counts_key] = int(counts.get(counts_key, 0) or 0) + 1
+
+            # Aggregate shared insight/metrics payloads
+            agent_output_payload = {
+                "agent": str(agent_key),
+                "issue": str(getattr(finding, "issue", "") if not isinstance(finding, dict) else finding.get("issue", "")),
+                "severity": str(getattr(finding, "severity", "info") if not isinstance(finding, dict) else finding.get("severity", "info")),
+                "confidence": float(confidence_val),
+                "citations": citations[:6] if "citations" in locals() else [],
+                "collision_type": getattr(getattr(finding, "collision_data", None), "collision_type", None) if not isinstance(finding, dict) else ((finding.get("collision_data") or {}).get("collision_type") if isinstance(finding.get("collision_data"), dict) else None),
+                "principles": list(getattr(getattr(finding, "collision_data", None), "applicable_principles", []) if not isinstance(finding, dict) else ((finding.get("collision_data") or {}).get("applicable_principles", []))),
+                "timestamp": datetime.now().isoformat(),
+            }
+
+            agent_insights_payload: List[str] = []
+            try:
+                if isinstance(scratchpad, AgentScratchpad):
+                    agent_insights_payload = scratchpad.agent_insights.get(agent.agent_name, [])
+            except Exception:
+                agent_insights_payload = []
+
+            shared_updates = {
                 "findings": updated_findings,
                 "agent_index": state.get("agent_index", 0) + 1,
                 "scratchpad": scratchpad,
                 "audit_retrieval": retrieval_items_for_audit or state.get("audit_retrieval", []),
-                # Expose judge/eval guidance for downstream tools (best-effort)
-                # Note: kept optional; consumers should guard access
-                # "last_eval": eval_result if 'eval_result' in locals() else state.get("last_eval"),
+                "agent_run_counts": counts,
             }
+
+            # Merge agent outputs into shared state lists
+            outputs = list(state.get("agent_outputs", []) or [])
+            outputs.append(agent_output_payload)
+            shared_updates["agent_outputs"] = outputs
+
+            insights_feed = list(state.get("insight_feed", []) or [])
+            if agent_insights_payload:
+                insights_feed.append({
+                    "agent": str(agent_key),
+                    "insights": agent_insights_payload,
+                    "topics": list({t.split(":")[0] for t in agent_insights_payload if isinstance(t, str)}),
+                    "timestamp": datetime.now().isoformat(),
+                })
+            shared_updates["insight_feed"] = insights_feed
+
+            metrics_feed = list(state.get("agent_metrics", []) or [])
+            perf = getattr(finding, "performance_metrics", None)
+            if isinstance(perf, dict):
+                for metric_name, metric_value in perf.items():
+                    metrics_feed.append({
+                        "agent": str(agent_key),
+                        "metric": metric_name,
+                        "value": metric_value,
+                        "unit": None,
+                        "timestamp": datetime.now().isoformat(),
+                    })
+            shared_updates["agent_metrics"] = metrics_feed
+
+            return shared_updates
 
         return _lcel_enhanced_node
 
@@ -4558,25 +4694,60 @@ def build_faiss_graph():
                         return True
                 return False
 
-            need_more = (not validated_findings) or (not _has_pinpoint(validated_findings)) or (not _has_eu_vertical(validated_findings)) or (not _has_canonical(validated_findings))
+            missing_pinpoint = not _has_pinpoint(validated_findings)
+            missing_eu_vertical = not _has_eu_vertical(validated_findings)
+            missing_canonical = not _has_canonical(validated_findings)
+            need_more = (not validated_findings) or missing_pinpoint or missing_eu_vertical or missing_canonical
 
-            if need_more:
+            repair_already_done = bool(state.get("report_repair_attempted"))
+
+            if need_more and not repair_already_done:
+                state["report_repair_attempted"] = True
                 # Improve retrieval context first
+
                 try:
                     _ret_updates = execute_retrieval_plan(state)
                     if isinstance(_ret_updates, dict):
                         state.update(_ret_updates)
                 except Exception:
                     pass
-                # Ask responsible agents for missing info
-                for agent_key in ("ConstitutionEUVerifier", "AdvancedTemporalLogicAgent", "AdvancedStructureAgent"):
+
+                # Determine which agents should be retriggered based on missing evidence
+                try:
+                    run_counts = state.get("agent_run_counts", {}) or {}
+                except Exception:
+                    run_counts = {}
+                targeted_agents: List[str] = []
+                if missing_eu_vertical or not validated_findings:
+                    targeted_agents.append("ConstitutionEUVerifier")
+                if missing_pinpoint:
+                    targeted_agents.append("AdvancedTemporalLogicAgent")
+                if missing_canonical:
+                    targeted_agents.append("AdvancedStructureAgent")
+
+                # Enforce deterministic order and avoid duplicates
+                seen_agents: set[str] = set()
+                for agent_key in targeted_agents:
+                    if agent_key in seen_agents:
+                        continue
+                    seen_agents.add(agent_key)
+                    # Allow at most two total runs per agent during a session (initial + one repair)
+                    if int(run_counts.get(agent_key, 0) or 0) >= 2:
+                        try:
+                            logger.log_agent_progress(agent_key.upper(), "report_repair_skipped", "Max repair runs reached; skipping post-explainer retry")
+                        except Exception:
+                            pass
+                        continue
                     try:
                         node = _run_agent(agent_key)
                         upd = node(state)
                         if isinstance(upd, dict):
                             state.update(upd)
+                            if isinstance(upd.get("agent_run_counts"), dict):
+                                run_counts.update(upd["agent_run_counts"])
                     except Exception:
                         continue
+
                 # Re-validate to enforce gates and canonical linking
                 try:
                     vupd = validate_findings(state)

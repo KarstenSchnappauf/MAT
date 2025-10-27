@@ -40,6 +40,7 @@ venv.bak/
 *.swp
 *.swo
 *~
+*.playwright-mcp
 
 # OS
 .DS_Store
