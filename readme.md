@@ -2205,15 +2205,15 @@ pytest tests/integration/
 
 ## License
 
-[Specify license - not provided in codebase]
+Apache 2.0
 
 ---
 
 ## Contact & Support
 
 **Project Maintainer**: MAT Legislative Team  
-**Email**: team@mas-legislative.com  
-**Repository**: [Specify repository URL]
+**Email**: karstenschnappauf@gmail.com
+
 
 ---
 
